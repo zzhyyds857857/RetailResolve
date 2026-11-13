@@ -242,6 +242,8 @@ class RetailWorkflow:
     async def _route_agent(self, state):
         # 默认情况下，当前请求是普通业务
         context = self._call.get()["context"]
+        if context["withdrawal"] is not None:
+            return self._step(state, "route_agent", route="cancel", phase="routed")
         pending = context["pending_before"] or self._call.get()["pending_at_entry"]
         text = context["request"].message
         route = "normal"
@@ -257,13 +259,13 @@ class RetailWorkflow:
             else:
                 action = analyze_message(text, has_pending=True).return_flow_action
             call = self._call.get()
-            # 本轮已有确认判定且批准时优先视为确认，避免“确认取消订单”被当成撤回待确认详情。
+            # 无法确定撤回范围时优先澄清，不能把分类器批准当成继续执行的授权。
             decisions = [self.service.store.confirmation_decision(call["user"], call["conv"], context["turn"],
                                                                   str(p["op_id"])) for p in pending if p.get("op_id")]
-            if any(d and d["approved"] for d in decisions):
-                route = "confirm"
-            elif action == "cancel":
+            if action == "cancel":
                 route = "cancel"
+            elif any(d and d["approved"] for d in decisions):
+                route = "confirm"
             elif action == "human":
                 # 仍有未提醒的可办请求时不先作废待确认详情，交由业务角色说明后再决定是否转接。
                 plan = getattr(context["request"], "retail_plan", None) or []
@@ -286,12 +288,15 @@ class RetailWorkflow:
     # 撤回待确认操作
     async def _cancel_return(self, state):
         call = self._call.get()
-        self.service.store.cancel_pending(call["user"], call["conv"], "workflow_cancel")
-        call["response"] = AgentResponse(agent_type=AgentType.RETAIL, content=(
-            "The pending request was withdrawn; nothing was changed." if self.service.language == "en"
-            else "已撤回待确认详情，未做任何修改，旧详情不能再用于确认。"
-        ), success=True, latency_ms=0)
-        return self._step(state, "cancel_return", pending_refs=[], phase="cancelled")
+        context = call["context"]
+        response = context["withdrawal"]
+        if response is None:
+            # The optional support rules classify return-flow intent without
+            # resolving order scope. Leave the records intact and ask for it.
+            response = self.service._withdraw_pending(call["user"], call["conv"], [])
+        call["response"] = response
+        return self._step(state, "cancel_return",
+                          phase="cancelled" if response.success else "withdrawal_incomplete")
 
     async def _run_agent(self, state):
         call = self._call.get()

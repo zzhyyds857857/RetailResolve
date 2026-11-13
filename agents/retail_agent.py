@@ -34,7 +34,7 @@ from agents.retail_support import (
 from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, retail_tool_scope, retail_tools
 from agents.retail_hooks import single_agent_hooks
 from agents.retail_response_guard import constrain_response
-from mcp_tools.retail_store import RetailStore, SupportStateError
+from mcp_tools.retail_store import RetailStore, SupportStateError, withdrawal_targets
 from monitor import live_events
 
 logger = logging.getLogger(__name__)
@@ -492,11 +492,17 @@ class RetailService:
         turn = self.store.begin_turn(client_user_id, conv_id)
         memory_error = ""
         pending_before = self.store.active_pending(client_user_id, conv_id)
+        target_ids = withdrawal_targets(message, pending_before)
+        withdrawal = None
+        if target_ids is not None:
+            withdrawal = self._withdraw_pending(client_user_id, conv_id, target_ids)
+            pending_before = self.store.active_pending(client_user_id, conv_id)
         bound_user_id = self.store.bound_user_id(client_user_id, conv_id)
         pending_brief = self._pending_brief(pending_before)
         # 确认判定、事实抽取与请求清单互不依赖，并行执行以免增加轮延迟。
         _, facts_update, plan_update = await asyncio.gather(
-            self._judge_confirmations(message, client_user_id, conv_id, turn, pending_before),
+            self._judge_confirmations(message, client_user_id, conv_id, turn,
+                                      [] if withdrawal is not None else pending_before),
             self._update_facts(message, client_user_id, conv_id, turn),
             self._update_plan(message, client_user_id, conv_id, turn, first_event_id))
         # 根据已有业务事件和待确认记录刷新请求清单
@@ -533,8 +539,9 @@ class RetailService:
         if (
             self.support_enabled
             and not support_blocked
+            and withdrawal is None
             and analysis.return_flow_action
-            in ("cancel", "switch_to_troubleshooting", "human")
+            in ("switch_to_troubleshooting", "human")
             and pending_before
         ):
             try:
@@ -685,6 +692,7 @@ class RetailService:
             "turn": turn,
             "memory_error": memory_error,
             "pending_before": pending_before,
+            "withdrawal": withdrawal,
             "support_record": support_record,
             "support_state_error": support_state_error,
             "support_blocked": support_blocked,
@@ -696,7 +704,33 @@ class RetailService:
                            **({"plan_update": plan_update} if plan_update else {})},
         }
 
+    def _withdraw_pending(self, client_user_id, conv_id, op_ids):
+        english = self.language == "en"
+        withdrawn = self.store.cancel_pending(client_user_id, conv_id, "user_withdrawal", op_ids=op_ids)
+        complete = bool(op_ids) and withdrawn == len(op_ids)
+        if complete:
+            text = "The pending request was withdrawn." if english else "已撤回待确认操作。"
+        elif not op_ids:
+            text = ("Please specify which pending request to withdraw."
+                    if english else "请指明要撤回的待确认操作。")
+        else:
+            events = self.store.list_events(client_user_id, conv_id)
+            executed = any(event["op_id"] in op_ids and
+                           (event["event_type"].endswith("_executed") or event["event_type"] == "return_requested")
+                           for event in events)
+            text = ("The requested withdrawal could not be completed because an operation was already executed."
+                    if english else "部分或全部操作已执行，无法完成全部撤回。") if executed else (
+                    "The requested withdrawal could not be completed because the pending state changed."
+                    if english else "待确认状态已变化，无法完成全部撤回。")
+            if withdrawn:
+                text += (f" Pending requests withdrawn: {withdrawn}." if english
+                         else f"已撤回 {withdrawn} 项待确认操作。")
+        return AgentResponse(agent_type=AgentType.RETAIL, content=text,
+                             success=complete, latency_ms=0.0)
+
     async def _execute_turn(self, context):
+        if context["withdrawal"] is not None:
+            return context["withdrawal"]
         request = context["request"]
         support_blocked = context["support_blocked"]
         if support_blocked:
