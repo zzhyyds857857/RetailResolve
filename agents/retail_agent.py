@@ -798,6 +798,8 @@ class RetailService:
             user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
             language=self.language,
         )
+        if "unknown_action_result" in guarded.record["findings"]:
+            response.success = False
         guarded.record["facts_read_ms"] = round(facts_read_ms, 3)
         live_events.emit("guard", "response_guard", draft=text, final=guarded.text, record=guarded.record)
         text = guarded.text

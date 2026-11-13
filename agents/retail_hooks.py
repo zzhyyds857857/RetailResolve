@@ -19,6 +19,7 @@ class UnknownResultHook(LoopHook):
     """状态工具结果不明后，本请求不再调用任何工具，防止重放未知写入。"""
 
     name = "unknown_result"
+    not_executed = True
 
     def pre_tool(self, ctx, name, args) -> Optional[str]:
         if not ctx.state.get("unknown_result"):
@@ -188,8 +189,8 @@ class PublishCheckHook(LoopHook):
 
 
 def single_agent_hooks():
-    return [SkillGateHook(), SameTurnExecutionHook(), OpenRequestsHandoffHook(), ConfirmationStopHook(),
-            PublishCheckHook()]
+    return [UnknownResultHook(), SkillGateHook(), SameTurnExecutionHook(), OpenRequestsHandoffHook(),
+            ConfirmationStopHook(), PublishCheckHook()]
 
 
 def role_hooks():
