@@ -3,7 +3,9 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 from agents.agent_loop import run_tool_loop
 from agents.agent_orchestrator import AgentResponse, AgentType
@@ -170,3 +172,212 @@ def test_turn_streams_nodes_model_tool_and_db_change(tmp_path):
         replay = client.get(f"/api/web/replays/recorded/{created['id']}").text.splitlines()
         assert json.loads(replay[0])["type"] == "session" and len(replay) == len(events) + 1
         assert client.get(f"/api/web/sessions/{created['id']}/snapshots").json()["turns"] == [0, 1]
+
+
+@pytest.fixture
+def web_mcp_runtime(tmp_path, monkeypatch):
+    from agents import retail_runtime
+    from evaluation.harness import config as cfg
+    from mcp.client import stdio
+
+    if not cfg.SEED_PATH.is_file() or not cfg.POLICY_PATH.is_file():
+        pytest.skip("requires the local public retail seed and policy")
+
+    processes = []
+    runtimes = []
+    open_process = stdio._create_platform_compatible_process
+
+    async def track_process(*args, **kwargs):
+        process = await open_process(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    class ScriptedClient(_Inner):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(stdio, "_create_platform_compatible_process", track_process)
+    monkeypatch.setattr(web_console, "asset_paths", lambda: (cfg.SEED_PATH, cfg.POLICY_PATH))
+    monkeypatch.setattr(cfg, "model_settings", lambda: {
+        "model": "scripted", "base_url": "", "settlement_policy": "legacy",
+    })
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
+
+    def fake_client(**kwargs):
+        return BudgetedClient(ScriptedClient(), kwargs["ledger"], kwargs["stage"])
+
+    monkeypatch.setattr(retail_runtime, "build_budgeted_client", fake_client)
+
+    async def factory(folder, mode, language):
+        runtime = await web_console.build_session_runtime(folder, mode, language)
+        runtimes.append(runtime)
+        # The isolated scenario uses identity lookup only.
+        runtime.service.plan_client = None
+        return runtime
+
+    return web_console.SessionManager(tmp_path / "sessions", runtime_factory=factory), runtimes, processes
+
+
+def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog):
+    manager, runtimes, processes = web_mcp_runtime
+    with TestClient(web_console.create_app(manager)) as client:
+        for _ in range(5):
+            created = client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
+            assert created.status_code == 200
+            session_id = created.json()["id"]
+            url = f"/api/web/sessions/{session_id}"
+            response = client.post(url + "/turns", json={"message": f"My email is {EMAIL}"})
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            assert events[-1]["type"] == "turn_end" and events[-1]["success"]
+            assert runtimes[-1].mcp_client.call_count == 1
+            assert client.get(url + "/db").json()["bound_user"] == "sofia_li_9219"
+            assert client.get(url + "/snapshots").json()["turns"] == [0, 1]
+            assert client.delete(url).json() == {"closed": session_id}
+            assert client.delete(url).json() == {"closed": session_id}
+            assert client.post(url + "/turns", json={"message": "Any updates?"}).status_code == 404
+            assert client.get(f"/api/web/replays/recorded/{session_id}").status_code == 200
+            assert runtimes[-1].service.workflow._connection is None
+            assert runtimes[-1].client._inner.closed
+        assert not manager.sessions
+        assert len(processes) == 5 and all(p.returncode is not None for p in processes)
+        assert "different task than it was entered in" not in caplog.text
+        assert "MCP 客户端关闭出现问题" not in caplog.text
+
+
+@pytest.mark.parametrize("fault", ["normal", "process-exit", "broken-pipe"])
+def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, monkeypatch, caplog, fault):
+    manager, runtimes, processes = web_mcp_runtime
+    app = web_console.create_app(manager)
+
+    async def scenario():
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            created = await client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
+            assert created.status_code == 200
+            session_id = created.json()["id"]
+            url = f"/api/web/sessions/{session_id}"
+            session = manager.get(session_id)
+            runtime, process = runtimes[0], processes[0]
+            started = asyncio.Event()
+            resume = asyncio.Event()
+            handle_turn = runtime.service.handle_turn
+
+            async def pause_turn(*args):
+                started.set()
+                await resume.wait()
+                return await handle_turn(*args)
+
+            monkeypatch.setattr(runtime.service, "handle_turn", pause_turn)
+            runtime.mcp_client.call_timeout = 2
+            if fault == "broken-pipe":
+                send = process.stdin.send
+
+                async def exit_during_send(payload):
+                    process.kill()
+                    await process.wait()
+                    await send(payload)
+
+                monkeypatch.setattr(process.stdin, "send", exit_during_send)
+            turn = asyncio.create_task(client.post(url + "/turns", json={"message": f"My email is {EMAIL}"}))
+            delete = duplicate = None
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                delete = asyncio.create_task(client.delete(url))
+                await asyncio.wait_for(session.close_requested.wait(), 5)
+                assert not delete.done()
+                assert (await client.post(url + "/turns", json={"message": "another turn"})).status_code == 404
+                duplicate = asyncio.create_task(client.delete(url))
+                await asyncio.sleep(0)
+                assert not duplicate.done()
+                assert runtime.service.workflow._connection is not None
+                if fault == "process-exit":
+                    process.kill()
+                    assert await asyncio.wait_for(process.wait(), 5) != 0
+                else:
+                    assert process.returncode is None
+                    delete.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await delete
+                    assert not session.owner.done()
+            finally:
+                resume.set()
+            response = await asyncio.wait_for(turn, 20)
+            events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+            assert response.status_code == 200 and events[-1]["type"] == "turn_end"
+            assert runtime.mcp_client.call_count == 1
+            assert session.snapshot["bound_user"] == ("sofia_li_9219" if fault == "normal" else None)
+            if fault != "normal":
+                assert "find_user_id_by_email" in caplog.text and "执行失败" in caplog.text
+            if fault == "process-exit":
+                assert (await asyncio.wait_for(delete, 20)).json() == {"closed": session_id}
+            assert (await asyncio.wait_for(duplicate, 20)).json() == {"closed": session_id}
+            if fault == "broken-pipe":
+                assert "MCP 客户端关闭出现问题" in caplog.text
+            assert session.task.done() and session.owner.done()
+            assert process.returncode is not None
+            assert runtime.service.workflow._connection is None and runtime.client._inner.closed
+            assert runtime.mcp_client._session_cm is None and runtime.mcp_client._stdio_cm is None
+            assert runtime.mcp_client._stderr_handle is None
+            assert not manager.sessions and not manager._closing
+            assert "different task than it was entered in" not in caplog.text
+
+    asyncio.run(scenario())
+
+
+
+def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypatch, caplog):
+    manager, runtimes, processes = web_mcp_runtime
+    app = web_console.create_app(manager)
+    monkeypatch.setattr(web_console, "MAX_SESSIONS", 1)
+    settings = {"mode": "single", "language": "en"}
+    path = "/api/web/sessions"
+
+    async def scenario():
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = await client.post(path, json=settings)
+            assert first.status_code == 200
+            session_id = first.json()["id"]
+            first_session = manager.get(session_id)
+            first_runtime, first_process = runtimes[0], processes[0]
+            closing = asyncio.Event()
+            resume = asyncio.Event()
+            close_runtime = first_runtime.close
+
+            async def pause_close():
+                closing.set()
+                await resume.wait()
+                await close_runtime()
+
+            monkeypatch.setattr(first_runtime, "close", pause_close)
+            delete = asyncio.create_task(client.delete(f"{path}/{session_id}"))
+            try:
+                await asyncio.wait_for(closing.wait(), 5)
+                assert first_process.returncode is None
+                entries = set(manager.root.iterdir())
+                create = asyncio.create_task(client.post(path, json=settings))
+                await asyncio.sleep(0)
+                assert not create.done()
+                assert set(manager.root.iterdir()) == entries
+            finally:
+                resume.set()
+            assert (await asyncio.wait_for(delete, 20)).json() == {"closed": session_id}
+            second = await asyncio.wait_for(create, 60)
+            assert second.status_code == 200
+            assert first_session.owner.done() and first_process.returncode == 0
+            second_session = manager.get(second.json()["id"])
+            assert processes[1].returncode is None
+
+        assert second_session.owner.done()
+        assert len(processes) == 2 and all(process.returncode == 0 for process in processes)
+        assert all(runtime.service.workflow._connection is None and runtime.client._inner.closed for runtime in runtimes)
+        assert not manager.sessions and not manager._closing
+        assert "different task than it was entered in" not in caplog.text
+
+    asyncio.run(scenario())

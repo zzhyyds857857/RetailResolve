@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sys
@@ -136,6 +137,9 @@ class RetailMCPClient:
             # 获取服务端支持的工具定义
             listed = await self._session.list_tools()
             self._tools = self._verify_tools(listed)
+        except asyncio.CancelledError:
+            await self.close()
+            raise
         except TimeoutError as ex:
             await self._close_transport()
             raise RetailMCPTransportError("MCP 工具服务启动超时") from ex
@@ -315,7 +319,9 @@ class RetailMCPClient:
             self._session = None
             try:
                 await session_cm.__aexit__(None, None, None)
-            except Exception as ex:
+            except (Exception, asyncio.CancelledError) as ex:
+                # A broken stdio task can cancel this inner exit. The outer
+                # stdio context still needs to unwind on the same task.
                 errors.append(f"关闭 MCP 会话失败: {type(ex).__name__}: {ex}")
         if self._stdio_cm is not None:
             stdio_cm = self._stdio_cm

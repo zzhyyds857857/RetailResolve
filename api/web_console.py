@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from anyio import CancelScope  # noqa: E402
 from fastapi import APIRouter, FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -287,6 +288,8 @@ class WebSession:
     turn_snapshots: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     task: Optional[asyncio.Task] = None
     template: Optional[Path] = None
+    owner: Optional[asyncio.Task] = None
+    close_requested: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def db_path(self) -> Path:
@@ -321,6 +324,7 @@ class SessionManager:
         self.sessions: Dict[str, WebSession] = {}
         self._factory = runtime_factory or build_session_runtime
         self._create_lock = asyncio.Lock()
+        self._closing: Dict[str, asyncio.Task] = {}
 
     def template_for(self, language: str) -> Path:
         """首次使用时由种子导入一份模板库，之后每个会话直接复制文件。"""
@@ -335,24 +339,90 @@ class SessionManager:
 
     async def create(self, mode: str, language: str) -> WebSession:
         async with self._create_lock:
-            while len(self.sessions) >= MAX_SESSIONS:
-                oldest = min(self.sessions.values(), key=lambda s: s.created)
-                await self.close(oldest.id)
+            while True:
+                closing = [owner for owner in self._closing.values() if not owner.done()]
+                if len(self.sessions) + len(closing) < MAX_SESSIONS:
+                    break
+                if closing:
+                    await asyncio.shield(closing[0])
+                else:
+                    oldest = min(self.sessions.values(), key=lambda s: s.created)
+                    await self.close(oldest.id)
             session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
             folder = self.root / session_id
             folder.mkdir(parents=True)
             template = await asyncio.to_thread(self.template_for, language)
             shutil.copyfile(template, folder / "retail.sqlite")
+            ready = asyncio.get_running_loop().create_future()
+            close_requested = asyncio.Event()
+            owner = asyncio.create_task(
+                self._own_session(session_id, folder, template, mode, language, ready, close_requested),
+                name=f"web-session:{session_id}",
+            )
+            try:
+                session = await asyncio.shield(ready)
+            except asyncio.CancelledError:
+                ready.cancel()
+                close_requested.set()
+                self.sessions.pop(session_id, None)
+                self._track_close(session_id, owner)
+                raise
+            except Exception:
+                await asyncio.shield(owner)
+                raise
+            return session
+
+    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested):
+        # AnyIO requires the same task to enter and exit the MCP task groups.
+        runtime = None
+        session = None
+        try:
             runtime = await self._factory(folder, mode, language)
             session = WebSession(id=session_id, mode=mode, language=language, folder=folder, runtime=runtime,
-                                 client_id=f"web-{session_id}", conv_id=f"conv-{session_id}", template=template)
+                                 client_id=f"web-{session_id}", conv_id=f"conv-{session_id}", template=template,
+                                 close_requested=close_requested)
             session.snapshot = session.read_snapshot()
             session.turn_snapshots[0] = session.snapshot
             session.log({"type": "session", "id": session_id, "mode": mode, "language": language,
                          "greeting": GREETING, "graph": graph_spec(mode), "ts": time.time(),
                          "snapshot": session.snapshot})
-            self.sessions[session_id] = session
-            return session
+            if not ready.done():
+                session.owner = asyncio.current_task()
+                self.sessions[session_id] = session
+                ready.set_result(session)
+                await close_requested.wait()
+        except asyncio.CancelledError:
+            if not ready.done():
+                ready.set_exception(RuntimeError("Web session startup was interrupted"))
+        except Exception as ex:
+            if not ready.done():
+                ready.set_exception(ex)
+            else:
+                logger.exception("Web 会话 %s 运行时异常", session_id)
+        finally:
+            if self.sessions.pop(session_id, None) is not None:
+                self._track_close(session_id, session.owner)
+            try:
+                if session is not None and session.task is not None:
+                    # The MCP task group may cancel its owner on a broken pipe.
+                    # Let the business turn finish before closing its checkpoint.
+                    with CancelScope(shield=True):
+                        await asyncio.shield(session.task)
+            except asyncio.CancelledError:
+                if session.task is None or not session.task.cancelled():
+                    raise
+            except Exception:
+                logger.exception("会话 %s 关闭前本轮未正常结束", session_id)
+            finally:
+                if runtime is not None:
+                    try:
+                        await runtime.close()
+                    except Exception:
+                        logger.exception("关闭会话 %s 运行时失败", session_id)
+
+    def _track_close(self, session_id: str, owner: asyncio.Task) -> None:
+        self._closing[session_id] = owner
+        owner.add_done_callback(lambda _: self._closing.pop(session_id, None))
 
     def get(self, session_id: str) -> WebSession:
         session = self.sessions.get(session_id)
@@ -362,22 +432,19 @@ class SessionManager:
 
     async def close(self, session_id: str) -> None:
         session = self.sessions.pop(session_id, None)
-        if session is None:
-            return
-        if session.task is not None and not session.task.done():
-            # 不取消进行中的写操作，等待本轮结束再关闭。
-            try:
-                await asyncio.wait_for(asyncio.shield(session.task), timeout=120)
-            except Exception:
-                logger.warning("会话 %s 关闭前本轮未正常结束", session_id)
-        try:
-            await session.runtime.close()
-        except Exception:
-            logger.exception("关闭会话运行时失败")
+        if session is not None:
+            self._track_close(session_id, session.owner)
+            session.close_requested.set()
+        owner = self._closing.get(session_id)
+        if owner is not None:
+            await asyncio.shield(owner)
 
     async def close_all(self) -> None:
-        for session_id in list(self.sessions):
-            await self.close(session_id)
+        async with self._create_lock:
+            for session_id in list(self.sessions):
+                await self.close(session_id)
+            for owner in list(self._closing.values()):
+                await asyncio.shield(owner)
 
 
 async def build_session_runtime(folder: Path, mode: str, language: str) -> Any:
@@ -452,9 +519,9 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
 
     async def work() -> None:
         started = time.monotonic()
-        spent_before = session.runtime.ledger.summary()["spent_cny"]
-        push({"type": "turn_start", "message": message})
         try:
+            spent_before = session.runtime.ledger.summary()["spent_cny"]
+            push({"type": "turn_start", "message": message})
             with live_events.capture(sink):
                 result = await session.runtime.service.handle_turn(message, session.client_id, session.conv_id)
             refresh({"turn_end": True})
@@ -623,8 +690,10 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
 
         cfg.load_env()
         manager.root.mkdir(parents=True, exist_ok=True)
-        yield
-        await manager.close_all()
+        try:
+            yield
+        finally:
+            await manager.close_all()
 
     app = FastAPI(title="OrderWeave Console", lifespan=lifespan, docs_url="/api/docs")
     app.state.sessions = manager
