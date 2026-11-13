@@ -38,6 +38,8 @@ class _ScriptedModel:
     def __init__(self):
         self.approved = False
         self.tool = None
+        self.tool_repeats = 0
+        self.tool_name = "cancel_pending_order"
         self.sequence = 0
         self.confirmation_inputs = []
 
@@ -62,8 +64,11 @@ class _ScriptedModel:
                 text = '{"intent":"refund","confidence":1,"reasoning":"scripted test"}'
             elif self.tool is not None:
                 block = SimpleNamespace(type="tool_use", id=f"tool-{self.sequence}",
-                                        name="cancel_pending_order", input=self.tool)
-                self.tool = None
+                                        name=self.tool_name, input=self.tool)
+                if self.tool_repeats:
+                    self.tool_repeats -= 1
+                else:
+                    self.tool = None
             else:
                 text = "Please review the requested operation."
             return SimpleNamespace(
@@ -401,3 +406,179 @@ def test_withdrawal_and_write_transactions_report_the_winner(cancellation_runtim
             await runtime.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["single", "multi"])
+@pytest.mark.parametrize("fault", ["before_forward", "lost_response", "normal", "lost_address_response"])
+def test_confirmed_write_is_not_retried_after_transport_failure(cancellation_runtime, monkeypatch, mode, fault):
+    from mcp import types
+    from mcp.shared.exceptions import McpError
+
+    from mcp_tools.retail_client import PROTOCOL_ERROR_TIMEOUT
+
+    build, model, order, email = cancellation_runtime
+    address_change = fault == "lost_address_response"
+    if address_change:
+        # Account-address writes have no order ID in the response-loss trace.
+        args = {"user_id": order["user_id"], "address1": "12 Test Street", "address2": "",
+                "city": "Austin", "state": "TX", "country": "USA", "zip": "78701"}
+        tool, kind = "modify_user_address", "modify_user_address"
+        initial_request = "Please update my default address."
+    else:
+        args = {"order_id": order["order_id"], "reason": "ordered by mistake"}
+        tool, kind = "cancel_pending_order", "cancel"
+        initial_request = f"Please cancel order {order['order_id']}."
+    model.tool_name = tool
+
+    async def run():
+        runtime = build(mode)
+        await runtime.start()
+        try:
+            runtime.store.begin_turn("client", "conv")
+            assert runtime.store.find_user_by_email("client", "conv", email)["success"]
+            model.tool = args
+            prepared = await runtime.service.handle_turn(
+                initial_request, "client", "conv",
+            )
+            assert len(prepared.prepared_op_ids) == 1
+            op_id = prepared.prepared_op_ids[0]
+            assert runtime.store.active_pending("client", "conv")[0]["status"] == "displayed"
+
+            session = runtime.mcp_client._session
+            original_send = session.send_request
+            attempts = forwarded = 0
+
+            async def send_request(request, *pos, **kw):
+                nonlocal attempts, forwarded
+                if not isinstance(request.root, types.CallToolRequest) or request.root.params.name != tool:
+                    return await original_send(request, *pos, **kw)
+                attempts += 1
+                if fault == "before_forward" and attempts == 1:
+                    raise McpError(types.ErrorData(code=PROTOCOL_ERROR_TIMEOUT, message="simulated timeout before stdio forwarding"))
+                forwarded += 1
+                response = await original_send(request, *pos, **kw)
+                if fault in {"lost_response", "lost_address_response"} and attempts == 1:
+                    assert response.structuredContent["action_status"] == "executed"
+                    assert response.structuredContent["op_id"] == op_id
+                    raise McpError(types.ErrorData(code=PROTOCOL_ERROR_TIMEOUT, message="simulated lost response"))
+                return response
+
+            def executed_ids():
+                return [e["op_id"] for e in runtime.store.list_events("client", "conv")
+                        if e["event_type"] == runtime.store.executed_event(kind)]
+
+            before = runtime.mcp_client.call_count
+            model.approved = True
+            model.tool = args
+            model.tool_repeats = int(fault != "normal")
+            with monkeypatch.context() as patch:
+                patch.setattr(session, "send_request", send_request)
+                result = await runtime.service.handle_turn("Yes, please proceed.", "client", "conv")
+            expected_events = [] if fault == "before_forward" else [op_id]
+            assert attempts == runtime.mcp_client.call_count - before
+            assert (attempts, forwarded, executed_ids()) == (1, int(fault != "before_forward"), expected_events)
+            business = runtime.store.business_snapshot()
+            if address_change:
+                assert business["users"][order["user_id"]]["address"]["address1"] == args["address1"]
+            else:
+                expected_status = "pending" if fault == "before_forward" else "cancelled"
+                assert business["orders"][order["order_id"]]["status"] == expected_status
+
+            writes = [trace for trace in result.tool_traces if trace["tool_name"] == tool]
+            if fault != "normal":
+                assert len(writes) == 2 and writes[0]["success"] is False
+                assert writes[1].get("blocked_by") == "unknown_result" and writes[1]["not_executed"]
+                assert not any(fact["kind"] == "failed" for fact in result.response_guard["facts"])
+
+            if fault == "before_forward":
+                assert not result.success
+                assert "cannot currently be confirmed" in result.response
+                assert "unknown_action_result" in result.response_guard["findings"]
+                assert [p["op_id"] for p in runtime.store.active_pending("client", "conv")] == [op_id]
+                await runtime.close()
+                runtime = build(mode)
+                await runtime.start()
+                model.tool = args
+                recovered = await runtime.service.handle_turn("What happened to my cancellation?", "client", "conv")
+                assert recovered.workflow["recovered"]
+                assert recovered.workflow["model_calls"] == 0
+                assert runtime.mcp_client.call_count == 0 and not executed_ids()
+                assert "no tools were replayed" in recovered.response
+                assert runtime.store.business_snapshot()["orders"][order["order_id"]]["status"] == "pending"
+
+                # One read times out before forwarding. A second read in this
+                # new turn must still reach the real MCP server and succeed.
+                session = runtime.mcp_client._session
+                original_send = session.send_request
+                reads = forwarded_reads = 0
+
+                async def read_timeout(request, *pos, **kw):
+                    nonlocal reads, forwarded_reads
+                    if isinstance(request.root, types.CallToolRequest) and request.root.params.name == "get_order_details":
+                        reads += 1
+                        if reads == 1:
+                            raise McpError(types.ErrorData(code=PROTOCOL_ERROR_TIMEOUT, message="simulated read timeout"))
+                        forwarded_reads += 1
+                    return await original_send(request, *pos, **kw)
+
+                model.approved = False
+                model.tool_name = "get_order_details"
+                model.tool = {"order_id": order["order_id"]}
+                model.tool_repeats = 1
+                with monkeypatch.context() as patch:
+                    patch.setattr(session, "send_request", read_timeout)
+                    queried = await runtime.service.handle_turn("Please check my order status.", "client", "conv")
+                assert not queried.workflow["recovered"]
+                assert reads == runtime.mcp_client.call_count == 2 and forwarded_reads == 1
+                assert [trace["success"] for trace in queried.tool_traces] == [False, True]
+                assert queried.tool_traces[1]["result"]["order"]["status"] == "pending"
+                assert "unknown_action_result" not in queried.response_guard["findings"]
+                assert not executed_ids()
+
+                model.tool_name = tool
+                model.tool = args
+                unapproved = await runtime.service.handle_turn("Please wait. Do not proceed yet.", "client", "conv")
+                denied = unapproved.tool_traces[0]
+                assert denied["success"] and denied["result_success"] is False
+                assert denied["result"]["error_code"] == "confirmation_required"
+                assert "unknown_action_result" not in unapproved.response_guard["findings"]
+                assert runtime.mcp_client.call_count == 3 and not executed_ids()
+                assert not runtime.store.confirmation_decision("client", "conv", unapproved.turn, op_id)["approved"]
+
+                model.approved = True
+                model.tool = args
+                confirmed = await runtime.service.handle_turn("Yes, please proceed.", "client", "conv")
+                assert confirmed.success and confirmed.tool_traces[0]["result"]["op_id"] == op_id
+                assert runtime.mcp_client.call_count == 4 and executed_ids() == [op_id]
+            else:
+                assert result.success and "was carried out as confirmed" in result.response
+                assert "unknown_action_result" not in result.response_guard["findings"]
+                if fault in {"lost_response", "lost_address_response"}:
+                    assert "event_overrides_tool_error" in result.response_guard["findings"]
+                assert not runtime.store.active_pending("client", "conv")
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+def test_unknown_write_does_not_claim_another_operations_event():
+    from agents.retail_response_guard import constrain_response
+
+    order_id = "#W0000123"
+    completed_args = {"order_id": order_id, "reason": "no longer needed"}
+    pending = {"op_id": "OP-1", "kind": "cancel", "status": "displayed",
+               "order_id": order_id, "args": completed_args}
+    event = {"event_type": "cancel_executed", "event_id": 1, "op_id": "OP-1", "order_id": order_id,
+             "payload": {"kind": "cancel", "args": completed_args}}
+    trace = {"tool_name": "cancel_pending_order", "input": {**completed_args, "reason": "ordered by mistake"},
+             "success": False, "result": {"success": False, "error": "transport timeout"}}
+
+    result = constrain_response(
+        "The order was cancelled.", traces=[trace], events=[event], pending_before=[pending], pending_after=[],
+        turn=2, bound_user_id="client", language="en",
+    )
+
+    assert "unknown_action_result" in result.record["findings"]
+    assert "event_overrides_tool_error" not in result.record["findings"]
+    assert "cannot currently be confirmed" in result.text

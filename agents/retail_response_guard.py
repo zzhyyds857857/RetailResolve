@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from mcp_tools.retail_domain import WRITE_KINDS
+from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 
 
 # 写工具成功执行时对应的事务事件；退货沿用原事件名。
@@ -295,7 +295,19 @@ def constrain_response(
         order_id = _order_id(args.get("order_id") or result.get("order_id"))
         op_id = result.get("op_id") or result.get("handoff_id")
         blocked = bool(trace.get("skipped") or trace.get("blocked_by_guard"))
-        matching = [e for e in events if not blocked and (order_id or op_id) and e.get("event_type") == _ACTIONS[name]
+        lost_write_result = not blocked and trace.get("success") is False and name in WRITE_KINDS
+        if lost_write_result and not op_id:
+            # 响应丢失时按原展示详情核对操作编号，避免归入同一订单的其他执行事件。
+            kind = WRITE_KINDS[name]
+            try:
+                canonical = canonical_args(kind, args)
+            except DomainError:
+                canonical = None
+            op_id = next((p["op_id"] for p in pending_before if canonical is not None
+                          and p.get("kind") == kind and p.get("status") == "displayed"
+                          and p.get("args") == canonical), None)
+        can_match = op_id if lost_write_result else order_id or op_id
+        matching = [e for e in events if not blocked and can_match and e.get("event_type") == _ACTIONS[name]
                     and (not order_id or e.get("order_id") == order_id)
                     and (not op_id or e.get("op_id") == op_id)]
         # 旧 pending 可被本轮明确拒绝；仅当前 prepare 或当前事件构成新成功。
@@ -330,9 +342,9 @@ def constrain_response(
         else:
             blocks.append(
                 f"{label}: the result cannot currently be confirmed; do not assume success or no write. "
-                "No operation was replayed to correct this reply."
+                "Please verify the current state before requesting another operation."
                 if english else f"{label}：目前无法确认结果，不能判定成功或未写入。"
-                "不会为了修正回复而重放业务操作。"
+                "请先核实当前状态，再请求新的操作。"
             )
             findings.append("unknown_action_result")
 
