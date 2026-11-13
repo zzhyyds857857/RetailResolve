@@ -91,7 +91,9 @@
 !/web/replays/
 
 # 运行与评测资料不分发；忽略规则不会清除旧Git历史。
-/docs/
+!/docs/
+/docs/*
+!/docs/baseline-test-report.md
 /data/
 /evaluation/data/
 /evaluation/results/
