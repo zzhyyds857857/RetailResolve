@@ -496,6 +496,95 @@ def _evaluate_confirmation_en(
     )
 
 
+# Match complete withdrawal commands so quoted language, questions and a
+# request to carry out an order cancellation cannot retire a pending action.
+_WITHDRAW_COMMANDS = re.compile(
+    r"(?:please )?(?:"
+    r"(?P<all>withdraw all (?:my |the )?(?:pending )?requests)|"
+    r"(?P<generic>never ?mind|forget (?:it|that)|withdraw (?:it|that|"
+    r"(?:my |the |that )?(?:pending )?request)|(?:don't|do not) proceed)|"
+    r"(?:withdraw|revoke) (?:my |the |that )?"
+    r"(?P<request_kind>cancellation|return|exchange|address change|payment change|item change) request|"
+    r"(?:don't|do not) (?P<verb>cancel|return|exchange|change|modify|update) "
+    r"(?P<target>(?:my |the |this )?(?:order|items?|(?:shipping |default )?address|payment(?: method)?)|#?w\d{7})"
+    r")(?: (?:for |on )?(?:order )?(?P<order>#?w\d{7}))?(?: please)?"
+)
+_WITHDRAW_ACTIONS = {
+    "cancellation": {"cancel"},
+    "cancel": {"cancel"},
+    "return": {"return"},
+    "exchange": {"exchange"},
+    "address change": {"modify_address", "modify_user_address"},
+    "payment change": {"modify_payment"},
+    "item change": {"modify_items"},
+}
+_WITHDRAW_ZH = re.compile(
+    r"(?:请)?(?:撤销|撤回|取消)(?:刚才|之前|这次|这笔)?(?:的)?(?:申请|请求|操作|待确认操作)"
+    r"|算了|(?P<cancel_order>(?:请)?(?:不要|别)(?:再)?取消(?:这笔|该|我的)?订单"
+    r"(?:\s*#?w\d{7})?\s*了?)"
+    r"|(?P<return_order>(?:请)?(?:不要|别|取消|撤回|撤销)退货(?:\s*#?w\d{7})?\s*了?)"
+)
+
+
+def withdrawal_targets(message: str, pending: List[Dict[str, Any]]) -> Optional[List[str]]:
+    """Return None for other messages, or the matching operation IDs for a withdrawal."""
+    text = _normalize_text(message).lower().replace("’", "'")
+    if not pending or "?" in text or _EN_QUOTE_RE.search(text):
+        return None
+    # An order ID followed by a period ends the command, not a decimal amount.
+    text = re.sub(r"(#?w\d{7})\.(?=\s|$)", r"\1;", text)
+    clauses = [clause.rstrip(".").rstrip() for clause in _clauses(text)]
+    commands = [clause for clause in clauses
+                if clause not in {"actually", "no", "please", "thanks", "thank you", "不", "谢谢"}]
+    if not commands:
+        return None
+
+    orders = set(_order_ids_in(text))
+    chinese = [_WITHDRAW_ZH.fullmatch(clause) for clause in commands]
+    if all(chinese):
+        if len(orders) > 1:
+            return []
+        kinds = set()
+        if any(match["cancel_order"] for match in chinese):
+            kinds.add("cancel")
+        if any(match["return_order"] for match in chinese):
+            kinds.add("return")
+        targets = [item for item in pending
+                   if (not orders or item["order_id"] in orders)
+                   and (not kinds or item["kind"] in kinds)]
+        return [str(targets[0]["op_id"])] if len(targets) == 1 else []
+
+    matches = [_WITHDRAW_COMMANDS.fullmatch(clause) for clause in commands]
+    if any(match is None for match in matches):
+        return None
+    if len(orders) > 1:
+        return []
+    if any(match["all"] for match in matches):
+        return [str(item["op_id"]) for item in pending
+                if not orders or item["order_id"] in orders]
+
+    kinds = set()
+    for match in matches:
+        action = match["request_kind"] or match["verb"]
+        if action in _WITHDRAW_ACTIONS:
+            kinds.update(_WITHDRAW_ACTIONS[action])
+        elif action:
+            target = match["target"]
+            if target.endswith("address"):
+                kinds.update(_WITHDRAW_ACTIONS["address change"])
+            elif "payment" in target:
+                kinds.add("modify_payment")
+            elif target.endswith(("item", "items")):
+                kinds.add("modify_items")
+            else:
+                return []
+    targets = [item for item in pending
+               if (not orders or item["order_id"] in orders)
+               and (not kinds or item["kind"] in kinds)]
+    # A singular or unqualified command should not remove several operations.
+    return [str(targets[0]["op_id"])] if len(targets) == 1 else []
+
+
 def evaluate_confirmation(
     message: str,
     pending: Dict[str, Any],
@@ -517,6 +606,11 @@ def evaluate_confirmation(
 
     target = normalize_order_id(pending.get("order_id", ""))
     mentioned = _order_ids_in(text)
+    if re.fullmatch(r"确认取消订单(?:\s*#?w\d{7})?[.!]?", text, re.IGNORECASE):
+        approved = pending.get("kind") == "cancel" and (
+            target in mentioned if mentioned else len(displayed) == 1
+        )
+        return ConfirmationDecision(approved, "single", "确认取消指定订单" if approved else "取消操作或订单范围不明确")
     if len(displayed) <= 1:
         if _has_any(text, _NEGATIVE_WORDS):
             return ConfirmationDecision(False, "none", "消息包含否定或暂缓表达")
@@ -1660,21 +1754,27 @@ class RetailStore:
             result.append(item)
         return result
 
-    def cancel_pending(self, client_user_id: str, conv_id: str, reason: str = "user_cancelled") -> int:
+    def cancel_pending(self, client_user_id: str, conv_id: str, reason: str = "user_cancelled",
+                       *, op_ids: Optional[Sequence[str]] = None) -> int:
         """取消本会话尚未执行的待确认动作；不修改订单或用户资料。"""
+        if op_ids is not None and not op_ids:
+            return 0
+        scope = " WHERE client_user_id=? AND conv_id=? AND status IN ('prepared', 'displayed')"
+        params = (client_user_id, conv_id)
+        if op_ids is not None:
+            scope += " AND op_id IN (" + ", ".join("?" for _ in op_ids) + ")"
+            params += tuple(op_ids)
         now = _now()
         try:
             with self._tx() as connection:
                 rows = connection.execute(
-                    "SELECT op_id, retail_user_id, order_id, kind FROM pending_actions"
-                    " WHERE client_user_id=? AND conv_id=? AND status IN ('prepared', 'displayed')",
-                    (client_user_id, conv_id)).fetchall()
+                    "SELECT op_id, retail_user_id, order_id, kind FROM pending_actions" + scope,
+                    params).fetchall()
                 if not rows:
                     return 0
                 connection.execute(
                     "UPDATE pending_actions SET status='cancelled', updated_at=?, note=?"
-                    " WHERE client_user_id=? AND conv_id=? AND status IN ('prepared', 'displayed')",
-                    (now, f"cancelled: {str(reason or 'user_cancelled')[:120]}", client_user_id, conv_id))
+                    + scope, (now, f"cancelled: {str(reason or 'user_cancelled')[:120]}", *params))
                 for row in rows:
                     self._event(connection, client_user_id, conv_id, row["retail_user_id"],
                                 f"{self._EVENT_PREFIX[row['kind']]}_cancelled",
@@ -1738,6 +1838,22 @@ class RetailStore:
                     "SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?"
                     " AND args_json=? AND status='displayed' ORDER BY created_at DESC LIMIT 1",
                     (client_user_id, conv_id, kind, args_json)).fetchone()
+                if displayed is None:
+                    withdrawn = connection.execute(
+                        "SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?"
+                        " AND args_json=? AND status='cancelled' AND note='cancelled: user_withdrawal'"
+                        " ORDER BY created_at DESC LIMIT 1",
+                        (client_user_id, conv_id, kind, args_json)).fetchone()
+                    if withdrawn is not None and evaluate_confirmation(
+                        user_message, dict(withdrawn), [dict(withdrawn)], language=self.language,
+                    ).approved:
+                        return {
+                            "success": False,
+                            "error": self._t(
+                                "该操作已撤回。若仍需办理，请重新提出具体请求。",
+                                "That operation was withdrawn. Please state a new request if you still want it.",
+                            ),
+                        }
         except (RetailStoreError, DomainError) as ex:
             return {"success": False, "error": str(ex)}
         if displayed is not None and allow_execute and int(displayed["displayed_turn"] or turn) < turn:
