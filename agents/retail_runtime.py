@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from anyio import CancelScope
+
 from agents.agent_orchestrator import AgentOrchestrator, ResponseComposer
 from agents.retail_agent import RetailAgent, RetailService
 from agents.retail_support import (
@@ -654,7 +656,7 @@ class RetailRuntime:
             # 初始化 LangGraph
             if self.service.workflow is not None:
                 await self.service.workflow.start()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self.close()
             raise
         self._started = True
@@ -665,18 +667,20 @@ class RetailRuntime:
             return
         self._closed = True
         self._started = False
-        router = getattr(getattr(getattr(self, "agent", None), "orchestrator", None), "_retail_semantic_router", None)
-        if router is not None:
-            try:
-                await asyncio.to_thread(router.close)
-            except Exception:
-                logger.exception("关闭语义路由编码器失败")
-        workflow = getattr(getattr(self, "service", None), "workflow", None)
-        if workflow is not None:
-            try:
-                await workflow.close()
-            except Exception:
-                logger.exception("关闭工作图 checkpoint 失败")
+        # A failed stdio task may have cancelled this task through its AnyIO scope.
+        with CancelScope(shield=True):
+            router = getattr(getattr(getattr(self, "agent", None), "orchestrator", None), "_retail_semantic_router", None)
+            if router is not None:
+                try:
+                    await asyncio.to_thread(router.close)
+                except Exception:
+                    logger.exception("关闭语义路由编码器失败")
+            workflow = getattr(getattr(self, "service", None), "workflow", None)
+            if workflow is not None:
+                try:
+                    await workflow.close()
+                except Exception:
+                    logger.exception("关闭工作图 checkpoint 失败")
         try:
             await self.mcp_client.close()
         except Exception:
