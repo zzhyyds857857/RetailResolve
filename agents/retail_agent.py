@@ -634,6 +634,7 @@ class RetailService:
             request.retail_plan = open_goals(plan)
         if self.publish_revision:
             def publish_check(text, traces):
+                # Keep the existing revision trigger set. New checks run on the final reply only.
                 pending_now = self.store.active_pending(client_user_id, conv_id)
                 session = self.store.list_events(client_user_id, conv_id)
                 bound_now = self.store.bound_user_id(client_user_id, conv_id)
@@ -642,7 +643,8 @@ class RetailService:
                     events=[e for e in session if int(e["event_id"]) > first_event_id],
                     pending_before=pending_before, pending_after=pending_now, turn=turn, bound_user_id=bound_now,
                     language=self.language, session_events=session,
-                    user_order_ids=self._user_order_ids(client_user_id, conv_id, message))
+                    user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
+                    check_business_claims=False)
                 return list(checked.record.get("findings") or [])
 
             request.publish_check = publish_check
@@ -796,6 +798,7 @@ class RetailService:
             bound_user_id=current_bound_user,
             session_events=self.store.list_events(client_user_id, conv_id),
             user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
+            claim_order_ids=self._mentioned_order_ids(message),
             language=self.language,
         )
         if "unknown_action_result" in guarded.record["findings"]:
@@ -994,16 +997,20 @@ class RetailService:
                         names.append(value["skill"])
         return names
 
-    def _user_order_ids(self, client_user_id, conv_id, message) -> set:
-        """本会话用户消息中出现过的订单号（含本轮），只用于允许复述，不作为订单事实证据。"""
+    @staticmethod
+    def _mentioned_order_ids(text):
         from agents.retail_response_guard import _ORDER_ID, _order_id
 
+        return {_order_id(match.group()) for match in _ORDER_ID.finditer(text or "")}
+
+    def _user_order_ids(self, client_user_id, conv_id, message) -> set:
+        """本会话用户消息中出现过的订单号（含本轮），只用于允许复述，不作为订单事实证据。"""
         texts = [message] + [h["content"] for h in self.store.visible_history(client_user_id, conv_id)
                              if h.get("role") == "user"]
         for row in self.store.conversation_log(client_user_id, conv_id):
             if row["kind"] == "user":
                 texts += [b.get("text", "") for b in row["content"] if b.get("type") == "text"]
-        return {_order_id(m.group()) for text in texts for m in _ORDER_ID.finditer(text or "")}
+        return self._mentioned_order_ids("\n".join(text for text in texts if text))
 
     def _order_evidence(self, client_user_id, conv_id, text, bound_user_id, pending):
         """回复中提到的本人订单以业务库当前记录作为核对证据。
@@ -1013,9 +1020,7 @@ class RetailService:
         """
         if not bound_user_id:
             return []
-        from agents.retail_response_guard import _ORDER_ID, _order_id
-
-        ids = {_order_id(m.group()) for m in _ORDER_ID.finditer(text or "")}
+        ids = self._mentioned_order_ids(text)
         ids |= {str(p.get("order_id")) for p in pending or [] if p.get("order_id")}
         evidence = []
         for order_id in sorted(i for i in ids if i):

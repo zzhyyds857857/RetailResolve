@@ -783,3 +783,119 @@ def test_guard_ignores_calls_rejected_before_execution():
     guarded = constrain_response("Let me look into that.", traces=[trace], events=[], pending_before=[],
                                  pending_after=[], turn=1, bound_user_id="u1", language="en")
     assert "unknown_action_result" not in guarded.record["findings"]
+
+
+@pytest.mark.parametrize(("language", "draft", "finding"), [
+    ("en", "Your order #W1000001 is still pending.", "inconsistent_current_order_status"),
+    ("en", "Your order #W1000001 is currently cancelled.", None),
+    ("en", "If order #W1000001 is pending, please check its details.", None),
+    ("en", "If order #W1000001 is pending and the return request was submitted, check its details.", None),
+    ("en", "You said order #W1000001 is still pending.", None),
+    ("en", "The return request for order #W1000001 was not submitted.", None),
+    ("en", "The return request for order #W1000001 was never submitted.", None),
+    ("en", "I just checked: the return request for order #W1000002 was submitted.", None),
+    ("en", "Happy to help. What else can I do for you?", None),
+    ("en", "Please confirm whether the cancellation should be submitted.", None),
+    ("en", "The return request for order #W1000001 was submitted.", "unsupported_operation_claim"),
+    ("en", "The return request for order #W1000002 was submitted.", None),
+    ("en", "The return request was submitted.", "unsupported_operation_claim"),
+    ("en", "This turn, the return request for order #W1000002 was submitted.", "unsupported_operation_claim"),
+    ("en", "The return request for order #W1000002 was submitted (OP-aaa).", "unsupported_operation_claim"),
+    ("en", "The return request for order #W1000002 was submitted (OP-bbb).", None),
+    ("en", "The return request for order #W1000002 and order #W1000001 was submitted.", "unsupported_operation_claim"),
+    ("zh", "订单#W1000001仍在处理中。", "inconsistent_current_order_status"),
+    ("zh", "订单#W1000001已取消。", None),
+    ("zh", "订单#W1000001的退货申请已提交。", "unsupported_operation_claim"),
+    ("zh", "订单#W1000002的退货申请已提交。", None),
+    ("zh", "本轮已提交订单#W1000002的退货申请。", "unsupported_operation_claim"),
+    ("zh", "如果订单#W1000001仍在处理中，请联系我。", None),
+])
+def test_guard_matches_current_status_and_historical_operations(language, draft, finding):
+    from agents.retail_response_guard import constrain_response
+
+    orders = [
+        {"order_id": "#W1000001", "user_id": "u1", "status": "cancelled"},
+        {"order_id": "#W1000002", "user_id": "u1", "status": "return requested"},
+    ]
+    history = [
+        {"event_id": 1, "event_type": "cancel_executed", "order_id": "#W1000001", "op_id": "OP-aaa"},
+        {"event_id": 2, "event_type": "return_requested", "order_id": "#W1000002", "op_id": "OP-bbb"},
+    ]
+    stale_read = _order_trace({**orders[0], "status": "pending"})
+    records = [{**_order_trace(order), "source": "business_record"} for order in orders]
+    guarded = constrain_response(
+        draft, traces=[stale_read, *records], events=[], session_events=history,
+        pending_before=[], pending_after=[], turn=3, bound_user_id="u1", language=language,
+        claim_order_ids={"#W1000001"},
+    )
+    if finding:
+        assert guarded.text != draft
+        assert finding in guarded.record["findings"]
+    else:
+        assert guarded.text == draft
+        assert guarded.record["findings"] == []
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_guard_requires_execution_event_even_for_displayed_or_approved_operation(approved):
+    from agents.retail_response_guard import constrain_response
+
+    order_id = "#W1000001"
+    display = "Please confirm the cancellation shown here."
+    draft = f"I just cancelled order {order_id}.\n\n{display}"
+    events = [{"event_id": 1, "event_type": "cancel_displayed", "order_id": order_id, "op_id": "OP-aaa"}]
+    pending = {"order_id": order_id, "op_id": "OP-aaa", "kind": "cancel", "status": "displayed",
+               "prepared_turn": 1, "display_text": display}
+    # Even a granted approval in pending context is evidence of authorization only.
+    if approved:
+        pending["approved"] = True
+    guarded = constrain_response(
+        draft, traces=[_order_trace({"order_id": order_id, "user_id": "u1", "status": "pending"})],
+        events=[], session_events=events, pending_before=[pending], pending_after=[pending],
+        turn=2, bound_user_id="u1", language="en",
+    )
+    assert "unsupported_operation_claim" in guarded.record["findings"]
+    assert "just cancelled" not in guarded.text
+    assert display in guarded.text
+    assert "unknown_action_result" not in guarded.record["findings"]
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_guard_matches_each_operation_id_to_its_order_in_a_compound_reply(swapped):
+    from agents.retail_response_guard import constrain_response
+
+    first, second = "#W1000001", "#W1000002"
+    before = [
+        {"event_type": "return_requested", "order_id": first, "op_id": "OP-aaa"},
+        {"event_type": "return_requested", "order_id": second, "op_id": "OP-bbb"},
+    ]
+    first_op, second_op = ("OP-bbb", "OP-aaa") if swapped else ("OP-aaa", "OP-bbb")
+    draft = (f"The return request for order {first} was submitted ({first_op}), "
+             f"and the return request for order {second} was submitted ({second_op}).")
+    guarded = constrain_response(
+        draft, traces=[], events=[], session_events=before, pending_before=[], pending_after=[],
+        turn=3, bound_user_id="u1", language="en", user_order_ids={first, second},
+    )
+    if swapped:
+        assert "unsupported_operation_claim" in guarded.record["findings"]
+        assert first_op not in guarded.text and second_op not in guarded.text
+    else:
+        assert guarded.text == draft
+        assert guarded.record["findings"] == []
+
+
+def test_guard_preserves_verified_compound_reply_for_different_operation_kinds():
+    from agents.retail_response_guard import constrain_response
+
+    first, second = "#W1000001", "#W1000002"
+    draft = (f"The return request for order {first} was submitted, "
+             f"and the order address change for order {second} was completed.")
+    guarded = constrain_response(
+        draft, traces=[], events=[], session_events=[
+            {"event_type": "return_requested", "order_id": first, "op_id": "OP-aaa"},
+            {"event_type": "modify_address_executed", "order_id": second, "op_id": "OP-bbb"},
+        ], pending_before=[], pending_after=[], turn=3, bound_user_id="u1", language="en",
+        user_order_ids={first, second},
+    )
+    assert guarded.text == draft
+    assert guarded.record["findings"] == []
