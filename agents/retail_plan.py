@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from memory.task_facts import quoted
@@ -35,13 +36,180 @@ _LABELS = {
 _SYSTEM = """You keep the checklist of changes a customer has asked for in a retail support conversation.
 Given the current checklist, the agent's previous message and the customer's latest message, propose changes caused by the latest message only.
 
-- add: a change the customer asks for: return, exchange, cancel (a pending order), modify_items (a pending order), modify_address (a pending order's shipping address), modify_payment (a pending order), modify_user_address (the account's default address). Use one entry per order and change type. Add it even if details are still missing. Do not add an entry that is already on the checklist.
-- drop: the customer no longer wants an earlier entry (they withdraw it, or accept that it cannot be done). When they switch to a different change (for example an exchange instead of a return), drop the old entry and add the new one.
-- link: it has become clear which order an entry refers to; give the entry id and the order id exactly as written in the messages.
-Each add and drop needs "quote": an exact, verbatim substring of the customer's latest message that supports it. Questions, requests for information, and confirmations of details already shown add nothing. If nothing changes, return empty lists.
+- add: a change the customer asks for: return, exchange, cancel (a pending order), modify_items (a pending order), modify_address (a pending order's shipping address), modify_payment (a pending order), modify_user_address (the account's default address). Keep one entry per order and change type. For expressly separate orders, keep separate entries even before their order numbers are known. For example, "return both of my delivered orders" supports two entries using the same verbatim quote. A repetition or first identification of an existing request is not a new entry.
+- drop: the customer no longer wants a specific earlier entry. If they switch to a different change, drop the earlier entry and add the new one. Quote their identifying words when multiple entries have the same change type.
+- link: the customer has identified the order for a specific unlinked entry. Give the entry id and the order id exactly as written in the messages. The checklist position can ground a reference such as "the second return"; a bare order number may answer a previous question about one specific entry. Leave an existing link intact.
+- clarify: if you cannot tell whether a request is additional ("scope") or which entry an order or withdrawal refers to ("target"), return a reason and an exact quote instead of guessing the operation.
+Each add, drop and clarify needs "quote": an exact, verbatim substring of the latest customer message that supports it. Questions, requests for information, and confirmations of details already shown add nothing. If nothing changes, return empty lists.
 
 Return only JSON: {"add": [{"kind": "...", "order_id": "#W... or null", "summary": "short description", "quote": "..."}],
-"drop": [{"id": "...", "quote": "..."}], "link": [{"id": "...", "order_id": "#W..."}]}"""
+"drop": [{"id": "...", "quote": "..."}], "link": [{"id": "...", "order_id": "#W..."}],
+"clarify": {"reason": "scope or target", "quote": "..."} or null}"""
+
+
+# Order-level scope must be present in the customer's own words. Item counts
+# and model-generated summaries do not identify separate orders.
+_CARDINALS = dict(zip(("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), range(2, 11)))
+_CARDINALS.update({"both": 2, **dict(zip("两二三四五六七八九十", (2, 2, 3, 4, 5, 6, 7, 8, 9, 10)))})
+_PLURAL_ORDERS = re.compile(
+    r"\b(both|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})"
+    r"(?:\s+(?:of|my|the|these|those|our|delivered|pending|separate|different|recent|last))*\s+orders\b"
+    r"|([两二三四五六七八九十]|\d{1,2})\s*(?:单|(?:笔|个|张)[^，。！？；,.;!?\d]{0,12}?订单)",
+    re.I,
+)
+_EXTRA_ORDER = re.compile(r"\b(?:another|one more|a (?:different|separate))\s+order\b|另(?:外(?:的)?)?一?(?:笔|单|个|张)(?:订单)?", re.I)
+_NEGATED_SCOPE = re.compile(
+    r"\b(?:not|never|(?:is|are|was|were|do|does|did|should|would|ca|could)n['’]t)\b|并非|不(?:退|是|用|想|要|需要)|别(?:退|取消)",
+    re.I,
+)
+_SAME_ORDER = re.compile(r"\b(?:the|that|this) same (?:order|request)\b|同一(?:笔|单|个|张)|同一个请求|还是那(?:笔|单)", re.I)
+_ORDINALS = dict(zip(("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"), range(1, 11)))
+_ORDINALS.update(dict(zip("一二三四五六七八九十", range(1, 11))))
+_POSITION = re.compile(
+    r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d{1,2}(?=st|nd|rd|th))"
+    r"(?:st|nd|rd|th)?\s+(?:return|exchange|cancellation|order|request|one)\b"
+    r"|第([一二三四五六七八九十]|\d{1,2})\s*(?:单|笔|项|个|张)",
+    re.I,
+)
+_CLAUSE = re.compile(r"[.!?;，。！？；,\n]|\b(?:and|but)\b|以及", re.I)
+_DROP_INTENT = re.compile(
+    r"\b(?:drop|withdraw|skip|never mind|(?:don['’]t|do not|no longer)\s+(?:want to\s+)?(?:return|exchange|cancel|change)"
+    r"|instead of\s+(?:returning|exchanging|cancell?ing|changing)"
+    r"|cancel\s+(?:\w+\s+){0,3}(?:return|exchange|request))\b"
+    r"|撤回|撤销|作废|取消[^，。！？；,.;!?\d]{0,8}(?:退货|换货|请求|申请)|(?:不(?:是|想|要|用|再)?|别)(?:退|换|取消|改)",
+    re.I,
+)
+_KEEP_INTENT = re.compile(
+    r"\b(?:keep|retain|(?:don['’]t|do not|never)\s+(?:drop|withdraw|skip"
+    r"|cancel\s+(?:\w+\s+){0,3}(?:return|exchange|request)))\b"
+    r"|保留|(?:不(?:要|用)?|别)(?:撤回|撤销|作废|取消[^，。！？；,.;!?\d]{0,8}(?:退货|换货|请求|申请))", re.I,
+)
+_ORDER_TOKEN = re.compile(r"(?<![A-Z0-9])[#＃]?W\d+(?![A-Z0-9])", re.I)
+
+
+def _numbers(pattern: re.Pattern, words: Dict[str, int], text: str) -> set[int]:
+    return {int(token) if token.isdecimal() else words[token.lower()]
+            for match in pattern.finditer(text) for token in match.groups() if token}
+
+
+def _goal_positions(goals: List[Dict[str, Any]]) -> Dict[str, int]:
+    # Reserve clear ordinals within each creation batch. Later turns and ended
+    # goals cannot renumber slots that the customer has already referred to.
+    batches = {}
+    for goal in goals:
+        batches.setdefault((goal["kind"], goal.get("turn")), []).append(goal)
+    counts = Counter()
+    positions = {}
+    for (kind, _), batch in batches.items():
+        slots = range(counts[kind] + 1, counts[kind] + len(batch) + 1)
+        explicit = {g["id"]: _numbers(_POSITION, _ORDINALS, g.get("quote") or "") for g in batch}
+        references = Counter(n for numbers in explicit.values() for n in numbers)
+        reserved = {goal_id: n for goal_id, numbers in explicit.items() for n in numbers
+                    if len(numbers) == 1 and n in slots and references[n] == 1}
+        remaining = iter(n for n in slots if n not in reserved.values())
+        for goal in batch:
+            goal_id = goal["id"]
+            positions[goal_id] = reserved[goal_id] if goal_id in reserved else next(remaining)
+        counts[kind] += len(batch)
+    return positions
+
+
+def _order_ids(text: str) -> set[str]:
+    return {normalize_order_id(match.group()) for match in _ORDER_TOKEN.finditer(text)}
+
+
+def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str, message: str, turn: int) -> str:
+    if not peers:
+        return ""
+    if order_id and any(g.get("order_id") == order_id for g in peers):
+        return "duplicate"
+    if order_id and all(g.get("order_id") for g in peers):
+        return ""
+    if op["kind"] == "modify_user_address":
+        return "duplicate"
+
+    quote = str(op["quote"])
+    clauses = [clause for clause in _CLAUSE.split(message) if quoted(quote.strip(" .!?;，。！？；,"), clause)]
+    scope = " ".join(clauses) or quote
+    same_turn = all(g.get("turn") == turn for g in peers)
+    plural = _numbers(_PLURAL_ORDERS, _CARDINALS, scope)
+    negated = _NEGATED_SCOPE.search(scope)
+    if same_turn and not negated and len(peers) < max(plural, default=1):
+        return ""
+    repeated = any(quoted(quote, g.get("quote", "")) and quoted(g.get("quote", ""), quote) for g in peers)
+    if repeated or _SAME_ORDER.search(scope):
+        return "duplicate"
+    if negated:
+        return "ambiguous_add"
+    same_clause = any(g.get("turn") == turn and quoted(str(g.get("quote") or "").strip(" .!?;，。！？；,"), scope)
+                      for g in peers)
+    if _EXTRA_ORDER.search(scope) and not same_clause:
+        return ""
+    positions = _numbers(_POSITION, _ORDINALS, scope)
+    earlier = set().union(*(_numbers(_POSITION, _ORDINALS, g.get("quote") or "") for g in peers))
+    if same_turn and len(positions) == 1 and earlier and positions.isdisjoint(earlier):
+        return ""
+    return "ambiguous_add"
+
+
+def _target_matches(goal: Dict[str, Any], peers: List[Dict[str, Any]], position: int, message: str,
+                    previous_reply: str, order_id: str = "", drop_quote: str = "") -> bool:
+    if drop_quote:
+        clauses = [clause for clause in _CLAUSE.split(message)
+                   if quoted(drop_quote.strip(" .!?;，。！？；,"), clause)]
+        if not clauses or any(not _DROP_INTENT.search(clause) or _KEEP_INTENT.search(clause) for clause in clauses):
+            return False
+        scope = " ".join(clauses)
+        orders = _order_ids(scope)
+        references = _numbers(_POSITION, _ORDINALS, scope)
+        if references and references != {position}:
+            return False
+        if orders:
+            return bool(goal.get("order_id")) and orders == {goal["order_id"]}
+        return references == {position}
+
+    orders = _order_ids(message)
+    if order_id in orders:
+        references = set()
+        target_orders = set()
+        for clause in _CLAUSE.split(message):
+            clause_orders = _order_ids(clause)
+            positions = _numbers(_POSITION, _ORDINALS, clause)
+            if _NEGATED_SCOPE.search(clause):
+                if order_id in clause_orders:
+                    return False
+                continue
+            if order_id in clause_orders:
+                references.update(positions)
+            if position in positions:
+                target_orders.update(clause_orders)
+        if len(orders) > 1 or _numbers(_POSITION, _ORDINALS, message):
+            return references == {position} and target_orders == {order_id}
+        other_order = re.search(r"\bthe other (?:order|one)\b|另一(?:单|笔|个)", message, re.I)
+        if (len(peers) == 2 and sum(not g.get("order_id") for g in peers) == 1
+                and other_order and not _NEGATED_SCOPE.search(message)):
+            return True
+    elif orders or not re.fullmatch(r"\s*(?:yes|correct|that's right|对|是的|没错)[.!。！\s]*", message, re.I):
+        return False
+
+    # A bare order ID can answer a question about a specific goal, but an order
+    # mentioned elsewhere in the previous reply is not a customer selection.
+    questions = re.findall(r"[^.!?。！？\n]+[?？]", previous_reply)
+    scoped_questions = " ".join(question for question in questions if not _NEGATED_SCOPE.search(question)
+                                and re.search(r"\borders?\b|订单|单号", question, re.I))
+    if not orders and _order_ids(scoped_questions) != {order_id}:
+        return False
+    return _numbers(_POSITION, _ORDINALS, scoped_questions) == {position}
+
+
+def clarification_question(reason: Optional[str], english: bool) -> str:
+    if reason == "scope":
+        return ("Is this about a request already on your list, or is it for another order?" if english
+                else "你是在继续办理已有的请求，还是还有另一笔订单需要处理？")
+    if reason == "target":
+        return ("Which request do you mean, for example the first or second return? Please include the order number if you know it."
+                if english else "你指的是哪项请求，例如第一笔还是第二笔退货？如果知道订单号，请一并提供。")
+    return ""
 
 
 def _goal_id(turn: int, index: int, kind: str) -> str:
@@ -51,7 +219,7 @@ def _goal_id(turn: int, index: int, kind: str) -> str:
 def _order_in(order_id: str, texts: List[str]) -> bool:
     """订单号必须逐字出现在本轮对话原文中，防止模型编造或串用订单。"""
     bare = order_id.lstrip("#").upper()
-    return bool(bare) and any(re.search(rf"(?<![A-Z0-9]){re.escape(bare)}(?![0-9])", str(t or "").upper())
+    return bool(bare) and any(re.search(rf"(?<![A-Z0-9]){re.escape(bare)}(?![A-Z0-9])", str(t or "").upper())
                               for t in texts)
 
 
@@ -61,50 +229,78 @@ def empty_plan() -> Dict[str, Any]:
 
 def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_reply: str,
               turn: int, after_event_id: int) -> Dict[str, Any]:
-    """在副本上应用增量，返回 {plan, accepted, rejected}；只校验不变量，不做语义判断。"""
+    """在副本上应用提议，只接受可从对话区分的任务和关联。"""
     goals = [dict(g) for g in plan.get("goals") or []]
     by_id = {g["id"]: g for g in goals}
     accepted, rejected = [], []
     texts = [message, previous_reply]
-    items = [("add", op) for op in ops.get("add") or []] + [("drop", op) for op in ops.get("drop") or []] \
-        + [("link", op) for op in ops.get("link") or []]
+    items = [(action, op) for action in ("add", "drop", "link") for op in ops.get(action) or []]
+    clarify = ops.get("clarify")
+    clarification = ""
+    if (isinstance(clarify, dict) and clarify.get("reason") in ("scope", "target")
+            and quoted(clarify.get("quote", ""), message) and any(g["status"] in ACTIVE for g in goals)):
+        clarification = clarify["reason"]
     for index, (action, op) in enumerate(items[:MAX_OPS]):
         reason = ""
-        order_id = normalize_order_id(op.get("order_id")) if isinstance(op, dict) and op.get("order_id") else ""
         if not isinstance(op, dict):
-            reason = "malformed"
-        elif action in {"add", "drop"} and not quoted(op.get("quote", ""), message):
+            rejected.append({"action": action, "op": op, "reason": "malformed"})
+            continue
+        order_id = normalize_order_id(op.get("order_id"))
+        quote = str(op.get("quote") or "")
+        if action in {"add", "drop"} and not quoted(quote, message):
             reason = "quote_not_in_message"
         elif action == "add" and op.get("kind") not in KINDS:
             reason = "bad_kind"
-        elif action in {"drop", "link"} and by_id.get(op.get("id"), {}).get("status") not in ACTIVE:
-            reason = "unknown_or_inactive_goal"
-        elif order_id and not _order_in(order_id, texts):
-            reason = "order_not_in_dialogue"
-        elif action == "link" and not order_id:
-            reason = "missing_order"
-        elif action == "add" and any(g["status"] in ACTIVE and g["kind"] == op["kind"]
-                                     and (g.get("order_id") or "") == order_id for g in goals):
-            reason = "duplicate"
+        else:
+            goal = by_id.get(str(op.get("id")))
+            if action != "add" and (goal is None or goal["status"] not in ACTIVE):
+                reason = "unknown_or_inactive_goal"
+            elif order_id and not _order_in(order_id, texts):
+                reason = "order_not_in_dialogue"
+            elif action == "link" and not order_id:
+                reason = "missing_order"
+            else:
+                kind = op["kind"] if action == "add" else goal["kind"]
+                peers = [g for g in goals if g["kind"] == kind and g["status"] in ACTIVE]
+                if action == "add":
+                    goal_id = _goal_id(turn, index, kind)
+                    reason = "duplicate" if goal_id in by_id else _add_conflict(peers, op, order_id, message, turn)
+                    if not reason and order_id and not _order_in(order_id, [message]):
+                        if peers or sum(a == "add" and isinstance(o, dict) and o.get("kind") == kind
+                                        for a, o in items[:MAX_OPS]) > 1:
+                            reason = "ambiguous_target"
+                elif action == "link" and goal.get("order_id"):
+                    if goal["order_id"] != order_id:
+                        reason = "order_already_linked"
+                elif action == "link" and any(_claim_owner(goal, g, order_id) for g in goals):
+                    reason = "order_claimed_by_goal"
+                elif sum(g["kind"] == kind for g in goals) > 1 and not _target_matches(
+                        goal, peers, _goal_positions(goals)[goal["id"]], message, previous_reply,
+                        order_id, quote if action == "drop" else ""):
+                    reason = "ambiguous_target"
         if reason:
             rejected.append({"action": action, "op": op, "reason": reason})
+            if reason in ("ambiguous_target", "order_already_linked", "order_claimed_by_goal"):
+                clarification = "target"
+            elif reason == "ambiguous_add" and not clarification:
+                clarification = "scope"
             continue
         if action == "add":
-            goal = {"id": _goal_id(turn, index, op["kind"]), "turn": turn, "kind": op["kind"],
-                    "order_id": order_id or None, "summary": str(op.get("summary") or "")[:160],
-                    "quote": str(op["quote"])[:240], "status": "open", "after_event_id": int(after_event_id)}
+            goal = {"id": goal_id, "turn": turn, "kind": kind, "order_id": order_id or None,
+                    "summary": str(op.get("summary") or "")[:160], "quote": quote[:240],
+                    "status": "open", "after_event_id": int(after_event_id)}
             goals.append(goal)
-            by_id[goal["id"]] = goal
+            by_id[goal_id] = goal
         elif action == "drop":
-            by_id[op["id"]].update(status="dropped", ended_turn=turn, end_quote=str(op["quote"])[:240])
+            goal.update(status="dropped", ended_turn=turn, ended_after_event_id=after_event_id, end_quote=quote[:240])
         else:
-            by_id[op["id"]]["order_id"] = order_id
+            goal["order_id"] = order_id
         accepted.append({"action": action, "op": op})
     active = [g for g in goals if g["status"] in ACTIVE]
     for goal in active[:max(0, len(active) - MAX_ACTIVE)]:
-        # 超出容量时最早的未完成项转为过期，避免清单无界增长。
-        goal.update(status="expired", ended_turn=turn)
-    return {"plan": {**plan, "goals": goals}, "accepted": accepted, "rejected": rejected}
+        goal.update(status="expired", ended_turn=turn, ended_after_event_id=after_event_id)
+    return {"plan": {**plan, "goals": goals}, "accepted": accepted, "rejected": rejected,
+            "clarification": clarification}
 
 
 def _event_kind(event: Dict[str, Any]) -> str:
@@ -116,31 +312,83 @@ def _event_kind(event: Dict[str, Any]) -> str:
     return ""
 
 
-def refresh(plan: Dict[str, Any], events: List[Dict[str, Any]], pending: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """按业务事件与待确认记录推出每项状态；每个已执行事件最多认领一项，且须晚于该项提出。"""
-    goals = [dict(g) for g in plan.get("goals") or []]
-    claimed = {g.get("done_op_id") for g in goals if g.get("done_op_id")}
-    executed = [e for e in events if _event_kind(e) and e.get("op_id") not in claimed]
-    active = [g for g in goals if g["status"] in ACTIVE]
-    # 先认领订单号一致的项，再认领尚未关联订单的同类项。
-    for exact in (True, False):
-        for goal in active:
-            if goal["status"] == "done" or bool(goal.get("order_id")) != exact:
-                continue
-            event = next((e for e in executed if _event_kind(e) == goal["kind"]
-                          and int(e["event_id"]) > int(goal.get("after_event_id") or 0)
-                          and (not exact or normalize_order_id(e.get("order_id")) == goal["order_id"])), None)
-            if event is not None:
-                executed.remove(event)
-                goal.update(status="done", done_op_id=event.get("op_id"),
-                            order_id=goal.get("order_id") or (normalize_order_id(event.get("order_id")) or None))
-    for goal in active:
-        if goal["status"] == "done":
+def _claim_owner(goal: Dict[str, Any], peer: Dict[str, Any], order_id: str) -> bool:
+    if peer is goal or peer.get("order_id") != order_id or peer["kind"] != goal["kind"]:
+        return False
+    if peer["status"] in ACTIVE:
+        return True
+    if peer["status"] == "done":
+        event_id = peer.get("done_event_id")
+        if event_id is not None:
+            return event_id > (goal.get("after_event_id") or 0)
+        return (peer.get("turn") or 0) >= (goal.get("turn") or 0)
+    return False
+
+
+def _record_goal(goals: List[Dict[str, Any]], kind: Optional[str], order_id: str, *,
+                 event_id: Optional[int] = None, prepared_turn: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    peers = [g for g in goals if g["kind"] == kind]
+    if order_id:
+        owners = [g for g in peers if g.get("order_id") == order_id]
+        exact = [g for g in owners if g["status"] in ACTIVE]
+        if owners:
+            if len(exact) != 1:
+                return None
+            goal = exact[0]
+            return goal if event_id is None or event_id > (goal.get("after_event_id") or 0) else None
+
+    plausible = []
+    for goal in peers:
+        if goal.get("order_id") or goal["status"] == "done":
             continue
-        waiting = any(p.get("kind") == goal["kind"] and p.get("status") in ("prepared", "displayed")
-                      and (not goal.get("order_id") or normalize_order_id(p.get("order_id")) == goal["order_id"])
-                      for p in pending)
-        goal["status"] = "awaiting_confirmation" if waiting else "open"
+        if event_id is not None:
+            if event_id <= (goal.get("after_event_id") or 0):
+                continue
+            ended = goal.get("ended_after_event_id")
+            if ended is not None and event_id > ended:
+                continue
+        if prepared_turn is not None:
+            if prepared_turn < (goal.get("turn") or 0):
+                continue
+            if goal.get("ended_turn") is not None and prepared_turn > goal["ended_turn"]:
+                continue
+        plausible.append(goal)
+    if len(plausible) == 1 and plausible[0]["status"] in ACTIVE:
+        return plausible[0]
+    return None
+
+
+def refresh(plan: Dict[str, Any], events: List[Dict[str, Any]], pending: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """按订单和可唯一归属的业务记录更新状态，每条执行记录只认领一项。"""
+    goals = [dict(g) for g in plan.get("goals") or []]
+    claimed_ops = {g["done_op_id"] for g in goals if g.get("done_op_id")}
+    claimed_events = {g["done_event_id"] for g in goals if g.get("done_event_id") is not None}
+    for event in events:
+        kind = _event_kind(event)
+        op_id = event.get("op_id")
+        if not kind or op_id in claimed_ops:
+            continue
+        event_id = int(event["event_id"])
+        if event_id in claimed_events:
+            continue
+        order_id = normalize_order_id(event.get("order_id"))
+        goal = _record_goal(goals, kind, order_id, event_id=event_id)
+        if goal is not None:
+            goal.update(status="done", done_op_id=op_id, done_event_id=event_id, order_id=order_id or None)
+            claimed_events.add(event_id)
+            if op_id:
+                claimed_ops.add(op_id)
+
+    waiting = set()
+    for record in pending:
+        if record.get("status") in ("prepared", "displayed"):
+            order_id = normalize_order_id(record.get("order_id"))
+            goal = _record_goal(goals, record.get("kind"), order_id, prepared_turn=record.get("prepared_turn"))
+            if goal is not None:
+                waiting.add(goal["id"])
+    for goal in goals:
+        if goal["status"] in ACTIVE:
+            goal["status"] = "awaiting_confirmation" if goal["id"] in waiting else "open"
     return {**plan, "goals": goals}
 
 
@@ -150,13 +398,22 @@ def open_goals(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def plan_view(plan: Dict[str, Any]) -> Dict[str, Any]:
-    """状态快照中的清单视图：进度来自业务记录，不由模型声明。"""
-    rows = [{k: g.get(k) for k in ("id", "kind", "order_id", "summary", "status")}
-            for g in plan.get("goals") or [] if g["status"] in ACTIVE + ("done",)]
+    """为 Agent 提供任务及稳定的同类任务顺序。"""
+    goals = plan.get("goals") or []
+    positions = _goal_positions(goals)
+    counts = Counter(g["kind"] for g in goals)
+    rows = []
+    for goal in goals:
+        if goal["status"] in ACTIVE + ("done",):
+            row = {key: goal.get(key) for key in ("id", "kind", "order_id", "summary", "status")}
+            if counts[goal["kind"]] > 1:
+                row["position"] = positions[goal["id"]]
+            rows.append(row)
     return {"note": "Changes the customer asked for in this conversation. Status comes from the business records "
                     "(done = carried out, awaiting_confirmation = details shown, open = not prepared yet). Work "
                     "through open items one at a time and do not end or transfer while items you can handle remain "
-                    "open. This is not authorization.",
+                    "open. Ask for the order and request position when their relationship is unclear. "
+                    "This is not authorization.",
             "items": rows}
 
 
@@ -205,8 +462,8 @@ async def extract(client: Any, model: str, plan: Dict[str, Any], previous_reply:
     """调用模型提出清单增量；失败返回 None（本轮不更新清单，不阻断对话）。"""
     from core.llm_utils import extract_text_content
 
-    checklist = [{k: g.get(k) for k in ("id", "kind", "order_id", "summary", "status")}
-                 for g in plan.get("goals") or [] if g["status"] in ACTIVE]
+    quotes = {g["id"]: g.get("quote", "") for g in plan.get("goals") or []}
+    checklist = [{**row, "quote": quotes[row["id"]]} for row in plan_view(plan)["items"] if row["status"] in ACTIVE]
     payload = {"checklist": checklist, "previous_agent_message": str(previous_reply or "")[-1500:],
                "latest_customer_message": str(message or "")[:3000]}
     try:
@@ -229,4 +486,4 @@ async def extract(client: Any, model: str, plan: Dict[str, Any], previous_reply:
 
 
 __all__ = ["KINDS", "empty_plan", "apply_ops", "refresh", "open_goals", "plan_view", "reminder",
-           "handoff_feedback", "extract"]
+           "handoff_feedback", "clarification_question", "extract"]
