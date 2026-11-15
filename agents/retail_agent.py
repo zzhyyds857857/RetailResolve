@@ -469,7 +469,8 @@ class RetailService:
         live_events.emit("check", "request_plan_validate", accepted=out["accepted"], rejected=out["rejected"])
         self.store.save_request_plan(client_user_id, conv_id, out["plan"], turn)
         return {"accepted": [a["action"] for a in out["accepted"]],
-                "rejected": [r["reason"] for r in out["rejected"]]}
+                "rejected": [r["reason"] for r in out["rejected"]],
+                "clarification": out["clarification"]}
 
     def _refresh_plan(self, client_user_id, conv_id, pending, nudged=()) -> Dict[str, Any]:
         """按业务记录刷新清单进度并持久化；不改变已抽取到的轮次。"""
@@ -807,7 +808,7 @@ class RetailService:
         live_events.emit("guard", "response_guard", draft=text, final=guarded.text, record=guarded.record)
         text = guarded.text
         if self.plan_client is not None:
-            from agents.retail_plan import reminder
+            from agents.retail_plan import clarification_question, reminder
 
             nudged = getattr(request, "plan_handoff_nudged", None) or ()
             plan = self._refresh_plan(client_user_id, conv_id, pending_after, nudged)
@@ -817,6 +818,11 @@ class RetailService:
                 if note:
                     text = f"{text}\n\n{note}"
                     guarded.record["plan_reminder"] = True
+            if not guarded.record.get("recovery_signature"):
+                reason = context["compaction"].get("plan_update", {}).get("clarification")
+                question = clarification_question(reason, self.language == "en")
+                if question and question not in text:
+                    text = f"{text}\n\n{question}"
         if guarded.record.get("recovery_signature"):
             previous = self.store.last_response_guard(client_user_id, conv_id)
             same = (previous.get("turn") in (turn - 1, turn)
