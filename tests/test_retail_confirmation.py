@@ -42,6 +42,7 @@ class _ScriptedModel:
         self.tool_name = "cancel_pending_order"
         self.sequence = 0
         self.confirmation_inputs = []
+        self.reply = "Please review the requested operation."
 
     def client(self, ledger, stage, count_turn=False, thinking=None):
         from types import SimpleNamespace
@@ -70,7 +71,7 @@ class _ScriptedModel:
                 else:
                     self.tool = None
             else:
-                text = "Please review the requested operation."
+                text = self.reply
             return SimpleNamespace(
                 content=[block or SimpleNamespace(type="text", text=text)],
                 stop_reason="tool_use" if block else "end_turn",
@@ -582,3 +583,88 @@ def test_unknown_write_does_not_claim_another_operations_event():
     assert "unknown_action_result" in result.record["findings"]
     assert "event_overrides_tool_error" not in result.record["findings"]
     assert "cannot currently be confirmed" in result.text
+
+
+@pytest.mark.parametrize("scenario", ["stale_status", "other_order"])
+def test_final_reply_is_grounded_in_persisted_business_evidence(cancellation_runtime, scenario):
+    import json
+
+    from evaluation.harness import config
+
+    build, model, order, email = cancellation_runtime
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    if scenario == "other_order":
+        pairs = sorted(
+            sorted(o["order_id"] for o in seed["orders"].values()
+                   if o["user_id"] == user_id and o["status"] == "delivered" and o["items"] and o["payment_history"])
+            for user_id in seed["users"]
+        )
+        first, second = next(ids[:2] for ids in pairs if len(ids) >= 2)
+        order = seed["orders"][first]
+        email = seed["users"][order["user_id"]]["email"]
+        tool = "return_delivered_order_items"
+        args = {"order_id": first, "item_ids": [order["items"][0]["item_id"]],
+                "payment_method_id": order["payment_history"][0]["payment_method_id"]}
+        request = f"Please return the first item from order {first} to the original payment method."
+        wrong = f"The return request for order {second} was submitted."
+        correct = f"The return request for order {first} was submitted."
+        newly_executed = f"I just submitted the return request for order {first}."
+        status, finding = "return requested", "unsupported_operation_claim"
+    else:
+        first, second = order["order_id"], None
+        tool = "cancel_pending_order"
+        args = {"order_id": first, "reason": "ordered by mistake"}
+        request = f"Please cancel order {first}; I ordered it by mistake."
+        wrong = f"Your order {first} is still pending."
+        correct = f"Your order {first} is cancelled."
+        newly_executed = f"I just cancelled order {first}."
+        status, finding = "cancelled", "inconsistent_current_order_status"
+
+    async def scenario_run():
+        runtime = build("single")
+        await runtime.start()
+        try:
+            store = runtime.store
+            store.begin_turn("client", "conv")
+            assert store.find_user_by_email("client", "conv", email)["success"]
+            before = store.business_snapshot()
+            model.tool_name, model.tool = tool, args
+            prepared = await runtime.service.handle_turn(request, "client", "conv")
+            assert len(prepared.prepared_op_ids) == 1
+            op_id = prepared.prepared_op_ids[0]
+            assert store.active_pending("client", "conv")[0]["status"] == "displayed"
+            assert store.business_snapshot() == before
+
+            model.approved, model.tool = True, args
+            await runtime.service.handle_turn("Yes, please proceed as shown.", "client", "conv")
+            after = store.business_snapshot()
+            assert after["orders"][first]["status"] == status
+            if second:
+                assert after["orders"][second] == before["orders"][second]
+
+            def execution_events():
+                return [e for e in store.list_events("client", "conv")
+                        if e["event_type"] in {"cancel_executed", "return_requested"}]
+
+            assert [(e["order_id"], e["op_id"]) for e in execution_events()] == [(first, op_id)]
+            mcp_calls = runtime.mcp_client.call_count
+            query = f"Can you check the current result for order {second or first}?"
+            for candidate, expected_finding in ((wrong, finding), (correct, None),
+                                                (newly_executed, "unsupported_operation_claim")):
+                model.reply = candidate
+                calls = model.sequence
+                result = await runtime.service.handle_turn(query, "client", "conv")
+                assert model.sequence - calls == 1
+                if expected_finding:
+                    assert result.response != candidate
+                    assert expected_finding in result.response_guard["findings"]
+                else:
+                    assert result.response == candidate
+                    assert result.response_guard["changed"] is False
+            assert runtime.mcp_client.call_count == mcp_calls
+            assert store.business_snapshot() == after
+            assert [(e["order_id"], e["op_id"]) for e in execution_events()] == [(first, op_id)]
+        finally:
+            await runtime.close()
+
+    asyncio.run(scenario_run())

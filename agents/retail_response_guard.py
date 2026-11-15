@@ -49,6 +49,76 @@ _STATUS = re.compile(r"(?:订单状态|order status)\s*(?:[:：]|为|是)\s*([^\
 _AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
 
 
+_ORDER_REF = r"(?<![A-Za-z0-9_#])#?W\d+(?![A-Za-z0-9_])"
+_STATUS_ALIASES = {
+    "pending": "pending", "处理中": "pending", "待处理": "pending",
+    "pending (item modified)": "pending (item modified)",
+    "cancelled": "cancelled", "canceled": "cancelled", "已取消": "cancelled",
+    "delivered": "delivered", "已送达": "delivered",
+    "shipped": "shipped", "已发货": "shipped",
+    "return requested": "return requested", "已申请退货": "return requested",
+    "exchange requested": "exchange requested", "已申请换货": "exchange requested",
+}
+_STATUS_TEXT = "|".join(re.escape(value) for value in sorted(_STATUS_ALIASES, key=len, reverse=True))
+_CURRENT_STATUS = re.compile(
+    rf"(?:\border\s+|订单\s*)(?P<order>{_ORDER_REF})"
+    rf"\s*(?:(?:is|remains)\s+(?:(?:still|currently|now)\s+)?|"
+    rf"(?:(?:当前|目前|仍然|仍|现在)\s*)?(?:(?:是|为|处于|在)\s*)?)"
+    rf"(?P<status>{_STATUS_TEXT})(?![a-z]|\s+(?:cancellation|confirmation|review)\b)",
+    re.I,
+)
+_OP_ID = re.compile(r"\bOP-[a-z0-9]+\b", re.I)
+_THIS_TURN = re.compile(
+    r"\b(?:this turn|in this reply|with this reply)\b"
+    r"|\b(?:just|now)\s+(?:successfully\s+)?"
+    r"(?:submitted|completed|executed|processed|carried out|cancelled|canceled)\b"
+    r"|本轮|(?:刚刚|刚才|本次)(?:已|成功|完成|提交|执行|取消)",
+    re.I,
+)
+_NON_ASSERTION = re.compile(
+    r"\b(?:will|can|could|would|should|might|may|not|never|no|please)\s+"
+    r"(?:(?:have|be|been|just|successfully|yet)\s+)*$"
+    r"|(?:请|尚未|并未|未|没有|不能|将|可能|拟|待|可以|是否|已经不再)\s*$",
+    re.I,
+)
+_COMPLETION = r"submitted|successful|completed|executed|processed|carried out(?: as confirmed)?"
+# Separate visibly independent assertions while keeping a shared list of order IDs together.
+_CLAUSE_BREAK = re.compile(
+    rf"([;；]|\n+|，(?:并且|但|而)|,\s+(?:and|but|however)\b"
+    rf"|\s+(?:and|but)\s+(?=(?:the|your|I|we|{_COMPLETION})\b))",
+    re.I,
+)
+_EN_TARGET = rf"(?:order\s+)?{_ORDER_REF}"
+_EN_TARGETS = rf"{_EN_TARGET}(?:\s*(?:,|and)\s+{_EN_TARGET})*"
+_ZH_TARGET = rf"(?:订单\s*{_ORDER_REF}\s*的?\s*)?"
+_ACTION_TERMS = {
+    "return_delivered_order_items": (r"return request", r"退货申请|退货"),
+    "exchange_delivered_order_items": (r"exchange request", r"换货申请|换货"),
+    "cancel_pending_order": (r"order cancellation|cancellation request", r"取消订单|取消申请"),
+    "modify_pending_order_items": (r"order item change", r"订单商品(?:修改|变更)"),
+    "modify_pending_order_address": (r"(?:order|shipping) address change", r"(?:订单|收货)地址(?:修改|变更)"),
+    "modify_pending_order_payment": (r"order payment change", r"订单支付方式(?:修改|变更)"),
+    "modify_user_address": (r"(?:account|default) address change", r"账户(?:默认)?地址(?:修改|变更)"),
+}
+_OPERATION_CLAIMS = {
+    _ACTIONS[tool]: re.compile(
+        rf"(?:\b(?:{en})(?:\s+(?:for|on)\s+{_EN_TARGETS})?"
+        rf"\s+(?:(?:was|is|has been)\s+)?(?:just\s+)?(?:successfully\s+)?(?:{_COMPLETION})\b"
+        rf"|\b(?:{_COMPLETION})\s+(?:(?:the|your|a)\s+)?(?:{en})\b"
+        rf"|(?:{zh})\s*(?:(?:已|已经|刚刚|成功)\s*)+(?:提交|办理|执行|完成|成功)"
+        rf"|(?:已|已经|刚刚|成功)(?:成功)?(?:提交|办理|执行|完成)(?:了)?\s*{_ZH_TARGET}(?:{zh}))",
+        re.I,
+    )
+    for tool, (en, zh) in _ACTION_TERMS.items()
+}
+_CANCELLED_ORDER = re.compile(
+    rf"\b(?:cancelled|canceled)\s+(?:(?:your|the)\s+)?order\s+{_ORDER_REF}"
+    rf"|\border\s+{_ORDER_REF}\s+(?:was|has been)\s+(?:just\s+)?(?:cancelled|canceled)\b"
+    rf"|(?:已|已经|刚刚)取消(?:了)?\s*订单\s*{_ORDER_REF}",
+    re.I,
+)
+
+
 def _semantic_units(text: str) -> list[str]:
     """换行不终止语义；冒号引出的列表与上文限定一起处理。"""
     units: list[str] = []
@@ -130,6 +200,80 @@ def _order_id(value: Any) -> str:
     return "#" + str(value).strip().lstrip("#").upper() if value else ""
 
 
+def _check_business_claims(
+    text: str, orders: dict[str, Any], events: list[dict[str, Any]],
+    history: list[dict[str, Any]], context_ids: set[str], english: bool, findings: list[str],
+) -> str:
+    """Use current records for status and matching transaction events for completion."""
+    checked = []
+    for unit in _semantic_units(text):
+        # Keep a leading condition attached to the propositions it qualifies.
+        if re.match(r"\s*(?:if\b|如果|假如|若|如需)", unit, re.I):
+            checked.append(unit)
+            continue
+        # Separate independent assertions before associating an order or operation ID.
+        for index, clause in enumerate(_CLAUSE_BREAK.split(unit)):
+            if index % 2 or not clause.strip():
+                checked.append(clause)
+                continue
+            operation_claims = {
+                event_type for event_type, pattern in _OPERATION_CLAIMS.items()
+                if any(not _NON_ASSERTION.search(clause[:m.start()]) for m in _fact_matches(pattern, clause))
+            }
+            if (_fact_matches(_SUBMITTED, clause) and not operation_claims
+                    and not re.search(r"尚未|没有|未提交|不能|无法|确认后|提交后|will|not |cannot", clause, re.I)):
+                operation_claims.add(_ACTIONS["return_delivered_order_items"])
+            if any(not _NON_ASSERTION.search(clause[:m.start()])
+                   for m in _fact_matches(_CANCELLED_ORDER, clause)):
+                operation_claims.add(_ACTIONS["cancel_pending_order"])
+            if operation_claims:
+                targets = {_order_id(m.group()) for m in re.finditer(_ORDER_REF, clause, re.I)}
+                operations = {m.group().lower() for m in _OP_ID.finditer(clause)}
+                candidates = events if _THIS_TURN.search(clause) else history
+                for event_type in sorted(operation_claims):
+                    action_targets = targets
+                    if (not action_targets and not operations and len(context_ids) == 1
+                            and event_type != _ACTIONS["modify_user_address"]):
+                        action_targets = context_ids
+                    matches = [e for e in candidates if e.get("event_type") == event_type and e.get("op_id")
+                               and (not action_targets or _order_id(e.get("order_id")) in action_targets)
+                               and (not operations or str(e.get("op_id", "")).lower() in operations)]
+                    if action_targets - {_order_id(e.get("order_id")) for e in matches} or (
+                        operations - {str(e.get("op_id", "")).lower() for e in matches}
+                    ) or (not action_targets and not operations and not any(e in events for e in matches)):
+                        findings.append("unsupported_operation_claim")
+                        message = ("I could not verify that operation from the business records" if english else
+                                   "现有业务记录无法核实这项操作")
+                        punctuation = re.search(r"[.!。！]$", clause)
+                        clause = clause[:len(clause) - len(clause.lstrip())] + message
+                        if punctuation:
+                            clause += punctuation.group()
+                        break
+
+            status_matches = _fact_matches(_CURRENT_STATUS, clause)
+            for match in reversed(status_matches):
+                if _NON_ASSERTION.search(clause[:match.start()]):
+                    continue
+                order_id = _order_id(match["order"])
+                order = orders.get(order_id)
+                if not order:
+                    findings.append("unverified_current_order_status")
+                    replacement = ("I could not verify the current order status." if english else
+                                   "暂时无法核实当前订单状态。")
+                    clause = replacement
+                    break
+                status = str(order["status"]).lower()
+                claimed = _STATUS_ALIASES[match["status"].lower()]
+                if claimed != status and not (claimed == "pending" and status == "pending (item modified)"):
+                    findings.append("inconsistent_current_order_status")
+                    label = next((value for value, canonical in _STATUS_ALIASES.items()
+                                  if canonical == status and not value.isascii()), status)
+                    replacement = f" is currently {status}" if english else f" 当前状态为 {label}"
+                    clause = clause[:match.end("order")] + replacement + clause[match.end():]
+            checked.append(clause)
+    return "".join(checked)
+
+
 def _listed_estimate(text: str, order: dict[str, Any]) -> tuple[int, list[str]] | None:
     """只核对本轮订单中的逐行单件清单，歧义数量或价格不作估算依据。"""
     selected: list[str] = []
@@ -201,6 +345,8 @@ def constrain_response(
     turn: int, bound_user_id: str | None, language: str = "zh",
     session_events: list[dict[str, Any]] | None = None,
     user_order_ids: set[str] | None = None,
+    check_business_claims: bool = True,
+    claim_order_ids: set[str] | None = None,
 ) -> GuardedResponse:
     """输入仅限服务层选出的同会话本轮事实；开放语义仍需独立复核。"""
     started = time.perf_counter()
@@ -219,8 +365,9 @@ def constrain_response(
     # 回顾此前轮次已发生的提交或交接是真实事实；只校验本轮会把总结误判为无依据。
     # 受控回复块仍只由本轮事件生成。
     history = session_events if session_events is not None else events
-    any_submitted = any(e.get("event_type") == "return_requested" or str(e.get("event_type", "")).endswith("_executed")
-                        for e in history)
+    any_submitted = not check_business_claims and any(e.get("event_type") == "return_requested" or
+                                                       str(e.get("event_type", "")).endswith("_executed")
+                                                       for e in history)
     any_handoff = any(e.get("event_type") == "handoff_requested" for e in history)
     for event in submitted:
         payload = event["payload"]
@@ -362,7 +509,7 @@ def constrain_response(
             issue = "unverified_external_status"
             replacement = ("Refund arrival, warehouse receipt and email delivery have not been verified."
                            if english else "退款到账、仓库收货及邮件发送状态尚未核实。")
-        elif _fact_matches(_SUBMITTED, clause) and not submitted and not any_submitted and not re.search(
+        elif not check_business_claims and _fact_matches(_SUBMITTED, clause) and not any_submitted and not re.search(
             r"尚未|没有|未提交|不能|无法|确认后|提交后|will|not |cannot", clause, re.I
         ):
             issue = "unsupported_submission_claim"
@@ -401,7 +548,7 @@ def constrain_response(
             continue
         orders[str(order["order_id"])] = order
         facts.append({"kind": "order_read", "order_id": order["order_id"],
-                      "source": "tool_trace", "trace_index": index, "status": order["status"]})
+                      "source": trace.get("source", "tool_trace"), "trace_index": index, "status": order["status"]})
     known_ids = set(orders) | {p["order_id"] for p in pending_after + pending_before}
     known_ids |= {e["order_id"] for e in submitted}
     # 复述用户自己给出的订单号（例如拒绝访问他人订单时）不泄露信息；其状态与金额仍按订单记录核对。
@@ -468,6 +615,11 @@ def constrain_response(
             offset += len(unit)
         text = _STATUS.sub(lambda match: checked_status(match) if match.start() in starts else match.group(), text)
 
+    if check_business_claims:
+        context_ids = claim_order_ids or (set(orders) | {
+            _order_id(p["order_id"]) for p in pending_before + pending_after if p.get("order_id")
+        })
+        text = _check_business_claims(text, orders, events, history, context_ids, english, findings)
     if blocks:
         text = "\n\n".join(blocks)
     for item in pending_after:
@@ -475,7 +627,7 @@ def constrain_response(
         if display and (item in prepared or display in candidate):
             text = (text + "\n\n" + display).strip()
     return GuardedResponse(text=text, record={
-        "version": "u09.3", "changed": text != candidate,
+        "version": "u09.4", "changed": text != candidate,
         "mode": "controlled" if blocks else "checked",
         "findings": sorted(set(findings)), "facts": facts,
         "candidate_text": candidate,

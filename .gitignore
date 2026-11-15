@@ -94,6 +94,7 @@
 !/docs/
 /docs/*
 !/docs/baseline-test-report.md
+!/docs/evidence-grounded-response-report.md
 /data/
 /evaluation/data/
 /evaluation/results/
