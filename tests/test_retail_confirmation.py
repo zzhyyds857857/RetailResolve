@@ -674,22 +674,99 @@ def test_final_reply_is_grounded_in_persisted_business_evidence(cancellation_run
 
 
 
-def test_retail_skills_api_matches_live_multi_agent_library(cancellation_runtime, monkeypatch):
+@pytest.mark.parametrize("mode", ["single", "multi"])
+def test_on_demand_skill_gate_does_not_grant_execution_authority(cancellation_runtime, monkeypatch, mode):
+    build, model, order, email = cancellation_runtime
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+    monkeypatch.setenv("RETAIL_CONTEXT_MODE", "compiled")
+    order_id = order["order_id"]
+    args = {"order_id": order_id, "reason": "ordered by mistake"}
+
+    async def run():
+        runtime = build(mode)
+        await runtime.start()
+        try:
+            store = runtime.store
+            store.begin_turn("client", "conv")
+            assert store.find_user_by_email("client", "conv", email)["success"]
+            before = store.business_snapshot()
+            request = f"Please cancel order {order_id}; I ordered it by mistake."
+
+            async def send(message, tool_name="cancel_pending_order", tool_args=args):
+                model.tool_name, model.tool = tool_name, tool_args
+                return await runtime.service.handle_turn(message, "client", "conv")
+
+            blocked = await send(request)
+            trace = next(t for t in blocked.tool_traces if t["tool_name"] == "cancel_pending_order")
+            assert "load_skill" in trace["error"]
+            assert runtime.mcp_client.call_count == 0
+            assert store.active_pending("client", "conv") == []
+
+            loaded = await send("How does cancellation work?", "load_skill", {"name": "cancel_pending_order"})
+            assert any(t["tool_name"] == "load_skill" and t["result_success"] for t in loaded.tool_traces)
+            assert runtime.mcp_client.call_count == 0
+            assert store.active_pending("client", "conv") == []
+
+            prepared = await send(request)
+            assert len(prepared.prepared_op_ids) == 1, prepared.tool_traces
+            op_id = prepared.prepared_op_ids[0]
+            pending, = store.active_pending("client", "conv")
+            assert pending["op_id"] == op_id and pending["status"] == "displayed"
+            assert pending["display_text"] in prepared.response
+
+            denied = await send("Please wait before cancelling.")
+            assert any(t["result"].get("error_code") == "confirmation_required"
+                       for t in denied.tool_traces if t["tool_name"] == "cancel_pending_order")
+
+            await send(f"Don't cancel order {order_id}.")
+            assert store.active_pending("client", "conv") == []
+            next_turn = store.current_turn("client", "conv") + 1
+            store.record_confirmation_decisions(
+                "client", "conv", next_turn, [{"op_id": op_id, "approved": True}], "test",
+            )
+            model.approved = True
+            await send("Yes, please go ahead.")
+            assert store.active_pending("client", "conv") == []
+            assert store.business_snapshot() == before
+            assert not any(event["event_type"] == "cancel_executed"
+                           for event in store.list_events("client", "conv"))
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["single", "multi"])
+def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, monkeypatch, mode):
     from fastapi.testclient import TestClient
 
-    from api.main import app
+    from agents.agent_orchestrator import AgentType, Request
+    from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, RETAIL_WRITE_TOOLS
+    from api import main as api_main
 
     _, model, _, _ = cancellation_runtime
     monkeypatch.setenv("RETAIL_MODE", "true")
-    monkeypatch.setenv("RETAIL_AGENT_MODE", "multi")
+    monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
     monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
 
-    with TestClient(app) as client:
+    with TestClient(api_main.app) as client:
         response = client.get("/skills")
         assert response.status_code == 200
         catalog = response.json()
         assert catalog["mode"] == "on_demand"
-        assert catalog["count"] == len(catalog["skills"]) > 0
+        assert catalog["count"] == len(catalog["skills"]) == 5
+        runtime = api_main._retail_runtime
+        assert catalog == runtime.service.skill_library.summary()
+        if mode == "multi":
+            orchestrator = runtime.agent.orchestrator
+            technical = orchestrator._best_agent(AgentType.TECHNICAL)
+            billing = orchestrator._best_agent(AgentType.BILLING)
+            req = Request("Explain order cancellation.", "client", "conv", retail_primary="billing")
+            assert set(technical._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
+            assert set(RETAIL_WRITE_TOOLS) <= set(billing._tools_for_request(req))
+            req.retail_primary = "general"
+            assert set(billing._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
+
         skill = next(item for item in catalog["skills"] if item["name"] == "cancel_pending_order")
         assert set(skill) == {"name", "description", "tools"}
         assert "cancel_pending_order" in skill["tools"]
@@ -700,6 +777,41 @@ def test_retail_skills_api_matches_live_multi_agent_library(cancellation_runtime
         traces = client.get("/trace/tool/" + chat.json()["request_id"]).json()["trace"]["tool_traces"]
         assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in traces)
 
+
+
+@pytest.mark.parametrize("mode", ["single", "multi"])
+def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, monkeypatch, mode):
+    from fastapi.testclient import TestClient
+
+    from agents.agent_orchestrator import Request
+    from api import main as api_main
+
+    monkeypatch.setenv("RETAIL_MODE", "true")
+    monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "inline")
+
+    with TestClient(api_main.app) as client:
+        response = client.get("/skills")
+        assert response.status_code == 200
+        catalog = response.json()
+        assert catalog["mode"] == "inline" and catalog["errors"] == []
+        assert api_main._retail_runtime.service.skill_library is None
+        if mode == "multi":
+            assert catalog["count"] == 0 and catalog["skills"] == []
+            return
+
+        assert catalog["count"] == 1
+        name = catalog["skills"][0]["name"]
+        agent = api_main._retail_runtime.agent
+        req = Request("\u8ba2\u5355\u9000\u6b3e Invoice subscription API 500", "client", "conv")
+        prompt = agent._build_system_prompt(req)
+        assert name in prompt
+        assert "## Cancel pending order" in prompt and "## Exchange delivered order" in prompt
+        manager = api_main._retail_runtime.skill_manager
+        legacy = [skill.name for skill in manager.skills if "retail" not in skill.agents]
+        assert len(legacy) == 3 and all(skill not in prompt for skill in legacy)
+        assert "load_skill" not in agent.get_tools()
+        assert client.post("/skills/reload").json() == catalog
 
 
 def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch):
