@@ -814,6 +814,156 @@ def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, mo
         assert client.post("/skills/reload").json() == catalog
 
 
+def test_pending_order_modification_policy_over_real_mcp(cancellation_runtime, monkeypatch):
+    import json
+    from contextlib import closing
+
+    from evaluation.harness import config
+
+    build, model, _, _ = cancellation_runtime
+    monkeypatch.setenv("RETAIL_CONTEXT_MODE", "compiled")
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    address = {"address1": "9 New Rd", "address2": "", "city": "Boston",
+               "state": "MA", "country": "USA", "zip": "02108"}
+    address_tool = "modify_pending_order_address"
+    payment_tool = "modify_pending_order_payment"
+    items_tool = "modify_pending_order_items"
+    profile_tool = "modify_user_address"
+    policy_error = "Order modifications require the order status to be pending."
+
+    def suitable_orders():
+        for order in seed["orders"].values():
+            history = order["payment_history"]
+            if order["status"] != "pending" or len(history) != 1 or history[0]["transaction_type"] != "payment":
+                continue
+            user = seed["users"][order["user_id"]]
+            payment = next((p["id"] for p in user["payment_methods"].values()
+                            if p["id"] != history[0]["payment_method_id"] and p["source"] != "gift_card"), None)
+            if payment is None or not order["items"]:
+                continue
+            item = order["items"][0]
+            variants = seed["products"][item["product_id"]]["variants"]
+            variant = next((v for v in variants.values() if v["available"] and v["item_id"] != item["item_id"]), None)
+            if variant:
+                yield order, user, payment, item["item_id"], variant["item_id"]
+
+    async def run():
+        runtime = build("single")
+        await runtime.start()
+        try:
+            store = runtime.store
+
+            async def send(conv, message, tool, args, *, approved=False):
+                model.tool_name, model.tool, model.approved = tool, args, approved
+                result = await runtime.service.handle_turn(message, "client", conv)
+                trace = next(t for t in result.tool_traces if t["tool_name"] == tool)
+                assert trace["success"], trace
+                return trace["result"], result
+
+            async def bind_and_load(conv, user, skill="modify_pending_order"):
+                store.begin_turn("client", conv)
+                assert store.find_user_by_email("client", conv, user["email"])["success"]
+                result, _ = await send(conv, "What can you change?", "load_skill", {"name": skill})
+                assert result["success"]
+
+            async def prepare(conv, request, tool, args):
+                before = store.business_snapshot()
+                result, turn = await send(conv, request, tool, args)
+                assert result["action_status"] == "pending_confirmation", result
+                assert result["display_text"] in turn.response
+                assert store.business_snapshot() == before
+                return result["op_id"]
+
+            async def confirm(conv, tool, args):
+                return await send(conv, "Yes, please proceed exactly as shown.", tool, args, approved=True)
+
+            def action_records(order_id):
+                with closing(store._connect()) as connection:
+                    return tuple(
+                        [dict(row) for row in connection.execute(
+                            f"SELECT * FROM {table} WHERE order_id=? ORDER BY op_id", (order_id,))]
+                        for table in ("pending_actions", "action_operations")
+                    )
+
+            rows = suitable_orders()
+            control, user, payment, _, _ = next(rows)
+            order_id = control["order_id"]
+            await bind_and_load("control", user)
+            for request, tool, args in (
+                ("Change my shipping address.", address_tool, {"order_id": order_id, **address}),
+                ("Change my payment method.", payment_tool, {"order_id": order_id, "payment_method_id": payment}),
+            ):
+                op_id = await prepare("control", request, tool, args)
+                done, _ = await confirm("control", tool, args)
+                assert (done["action_status"], done["op_id"], done["status"]) == ("executed", op_id, "pending")
+            control_after = store.business_snapshot()["orders"][order_id]
+            assert control_after["address"] == address
+            assert any(p["payment_method_id"] == payment and p["transaction_type"] == "payment"
+                       for p in control_after["payment_history"])
+
+            changed, user, payment, old_item, new_item = next(rows)
+            order_id = changed["order_id"]
+            address_args = {"order_id": order_id, **address}
+            payment_args = {"order_id": order_id, "payment_method_id": payment}
+            items_args = {"order_id": order_id, "item_ids": [old_item], "new_item_ids": [new_item],
+                          "payment_method_id": payment}
+            operations = (
+                ("address-preview", "Change my shipping address.", address_tool, address_args),
+                ("payment-preview", "Change my payment method.", payment_tool, payment_args),
+            )
+            stale = {}
+            for conv, request, tool, args in operations:
+                await bind_and_load(conv, user)
+                stale[conv] = await prepare(conv, request, tool, args)
+
+            await bind_and_load("items", user)
+            replaced = await prepare("items", "Change my shipping address.", address_tool, address_args)
+            items_op = await prepare("items", "Change my order item to the other variant.", items_tool, items_args)
+            done, _ = await confirm("items", items_tool, items_args)
+            assert (done["action_status"], done["op_id"], done["status"]) == (
+                "executed", items_op, "pending (item modified)"
+            )
+            after_items = store.business_snapshot()
+            assert len(after_items["orders"][order_id]["payment_history"]) == 2
+            recorded = action_records(order_id)
+            assert {row["op_id"]: row["status"] for row in recorded[0]} == {
+                **{op_id: "displayed" for op_id in stale.values()}, replaced: "superseded", items_op: "consumed",
+            }
+
+            await bind_and_load("new-session", user)
+            for conv in ("items", "new-session"):
+                for _, request, tool, args in operations:
+                    rejected, turn = await send(conv, request, tool, args)
+                    assert rejected == {"success": False, "error": policy_error}
+                    assert not turn.prepared_op_ids
+
+            for conv, _, tool, args in operations:
+                rejected, turn = await confirm(conv, tool, args)
+                assert store.confirmation_decision("client", conv, turn.turn, stale[conv])["approved"]
+                assert rejected == {"success": False, "error": policy_error}
+
+            assert store.business_snapshot() == after_items
+            assert action_records(order_id) == recorded
+            for conv in ("items", "new-session", *stale):
+                events = store.list_events("client", conv)
+                executed = [(e["op_id"], e["event_type"]) for e in events if e["event_type"].endswith("_executed")]
+                assert executed == ([(items_op, "modify_items_executed")] if conv == "items" else [])
+
+            await bind_and_load("items", user, skill="modify_user_address")
+            profile_args = {"user_id": user["user_id"], **address}
+            profile_op = await prepare("items", "Change my default profile address.", profile_tool, profile_args)
+            profile, _ = await confirm("items", profile_tool, profile_args)
+            assert (profile["action_status"], profile["op_id"], profile["address"]) == ("executed", profile_op, address)
+            after_profile = store.business_snapshot()
+            assert after_profile["orders"] == after_items["orders"]
+            assert after_profile["users"][user["user_id"]]["address"] == address
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
 def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch):
     from fastapi.testclient import TestClient
     from prometheus_client.parser import text_string_to_metric_families

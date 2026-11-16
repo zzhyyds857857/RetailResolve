@@ -1661,6 +1661,13 @@ class RetailStore:
                 "No order with that number belongs to the current user; check the order number."))
         return row, json.loads(row["payload"]), user
 
+    def _require_pending_order_modification(self, kind: str, order: Optional[Dict[str, Any]]) -> None:
+        if kind in {"modify_address", "modify_payment"} and (order or {}).get("status") != "pending":
+            raise RetailStoreError(self._t(
+                "仅状态为 pending 的订单可以修改。",
+                "Order modifications require the order status to be pending.",
+            ))
+
     def _products(self, connection: sqlite3.Connection) -> Dict[str, Any]:
         rows = connection.execute("SELECT product_id, payload FROM products").fetchall()
         return {str(r["product_id"]): json.loads(r["payload"]) for r in rows}
@@ -1863,47 +1870,48 @@ class RetailStore:
     def _prepare_action(self, client_user_id: str, conv_id: str, kind: str, args: Dict[str, Any],
                         turn: int) -> Dict[str, Any]:
         try:
-            with closing(self._connect()) as connection:
+            # Keep eligibility, the preview snapshot, and pending creation in one write transaction.
+            with self._tx() as connection:
                 user_id = self._require_binding(connection, client_user_id, conv_id)
                 _, order, user = self._action_target(connection, kind, args, user_id)
+                self._require_pending_order_modification(kind, order)
                 products = self._products(connection)
-                new_order, _, preview = apply_write(kind, args, order, user, products)
+                _, _, preview = apply_write(kind, args, order, user, products)
+                if kind in {"exchange", "modify_items"}:
+                    preview["new_items"] = []
+                    for old_id, new_id in zip(args["item_ids"], args["new_item_ids"]):
+                        product_id = next(i["product_id"] for i in order["items"] if i["item_id"] == old_id)
+                        variant = products[product_id]["variants"][new_id]
+                        preview["new_items"].append({"name": products[product_id].get("name"), "item_id": new_id,
+                                                     "options": variant.get("options"), "price": variant.get("price")})
+                op_id = f"OP-{uuid.uuid4().hex[:12]}"
+                display_text = self._action_display(kind, args, order, user, preview, op_id)
+                amount = preview.get("refund_amount")
+                amount_cents = _to_cents(amount) if amount is not None else None
+                target_key = args.get("order_id") or f"user:{user_id}"
+                now = _now()
+                self._ensure_session(connection, client_user_id, conv_id)
+                previous = connection.execute(
+                    "SELECT op_id FROM pending_actions WHERE client_user_id=? AND conv_id=? AND target_key=?"
+                    " AND status IN ('prepared', 'displayed')", (client_user_id, conv_id, target_key)).fetchall()
+                # 同一订单／账户只保留最新详情，旧详情失效后不能再被确认。
+                connection.execute(
+                    "UPDATE pending_actions SET status='superseded', superseded_by=?, updated_at=?"
+                    " WHERE client_user_id=? AND conv_id=? AND target_key=? AND status IN ('prepared', 'displayed')",
+                    (op_id, now, client_user_id, conv_id, target_key))
+                connection.execute(
+                    "INSERT INTO pending_actions(op_id, client_user_id, conv_id, retail_user_id, kind, target_key,"
+                    " order_id, args_json, preview_json, amount_cents, display_text, status, prepared_turn,"
+                    " displayed_turn, display_appended, base_fingerprint, created_at, updated_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, NULL, 0, ?, ?, ?)",
+                    (op_id, client_user_id, conv_id, user_id, kind, target_key, args.get("order_id"),
+                     json.dumps(args, ensure_ascii=False, sort_keys=True), json.dumps(preview, ensure_ascii=False),
+                     amount_cents, display_text, turn, self._fingerprint(order, user), now, now))
+                self._event(connection, client_user_id, conv_id, user_id, f"{self._EVENT_PREFIX[kind]}_prepared",
+                            {"args": args, "superseded": [str(r["op_id"]) for r in previous]},
+                            order_id=args.get("order_id"), op_id=op_id)
         except (RetailStoreError, DomainError) as ex:
             return {"success": False, "error": str(ex)}
-        if kind in {"exchange", "modify_items"}:
-            preview["new_items"] = []
-            for old_id, new_id in zip(args["item_ids"], args["new_item_ids"]):
-                product_id = next(i["product_id"] for i in order["items"] if i["item_id"] == old_id)
-                variant = products[product_id]["variants"][new_id]
-                preview["new_items"].append({"name": products[product_id].get("name"), "item_id": new_id,
-                                             "options": variant.get("options"), "price": variant.get("price")})
-        op_id = f"OP-{uuid.uuid4().hex[:12]}"
-        display_text = self._action_display(kind, args, order, user, preview, op_id)
-        amount = preview.get("refund_amount")
-        amount_cents = _to_cents(amount) if amount is not None else None
-        target_key = args.get("order_id") or f"user:{user_id}"
-        now = _now()
-        with self._tx() as connection:
-            self._ensure_session(connection, client_user_id, conv_id)
-            previous = connection.execute(
-                "SELECT op_id FROM pending_actions WHERE client_user_id=? AND conv_id=? AND target_key=?"
-                " AND status IN ('prepared', 'displayed')", (client_user_id, conv_id, target_key)).fetchall()
-            # 同一订单／账户只保留最新详情，旧详情失效后不能再被确认。
-            connection.execute(
-                "UPDATE pending_actions SET status='superseded', superseded_by=?, updated_at=?"
-                " WHERE client_user_id=? AND conv_id=? AND target_key=? AND status IN ('prepared', 'displayed')",
-                (op_id, now, client_user_id, conv_id, target_key))
-            connection.execute(
-                "INSERT INTO pending_actions(op_id, client_user_id, conv_id, retail_user_id, kind, target_key,"
-                " order_id, args_json, preview_json, amount_cents, display_text, status, prepared_turn,"
-                " displayed_turn, display_appended, base_fingerprint, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?, NULL, 0, ?, ?, ?)",
-                (op_id, client_user_id, conv_id, user_id, kind, target_key, args.get("order_id"),
-                 json.dumps(args, ensure_ascii=False, sort_keys=True), json.dumps(preview, ensure_ascii=False),
-                 amount_cents, display_text, turn, self._fingerprint(order, user), now, now))
-            self._event(connection, client_user_id, conv_id, user_id, f"{self._EVENT_PREFIX[kind]}_prepared",
-                        {"args": args, "superseded": [str(r["op_id"]) for r in previous]},
-                        order_id=args.get("order_id"), op_id=op_id)
         return {"success": True, "action_status": "pending_confirmation", "status": "prepared", "op_id": op_id,
                 "kind": kind, "order_id": args.get("order_id"), "display_text": display_text, "preview": preview,
                 "note": self._t(
@@ -1950,6 +1958,7 @@ class RetailStore:
                     raise RetailStoreError(self._t("会话绑定用户与待确认记录不一致",
                                                    "The session-bound user does not match the pending record"))
                 order_row, order, user = self._action_target(connection, kind, args, user_id)
+                self._require_pending_order_modification(kind, order)
                 if self._fingerprint(order, user) != row["base_fingerprint"]:
                     raise RetailStoreError(self._t("订单或账户在展示后已变化；请重新查询、展示并确认。",
                                                    "The order or account changed after the details were shown; "
