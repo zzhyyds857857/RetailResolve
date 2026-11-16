@@ -1,6 +1,6 @@
 # RetailResolve 测试操作与后续执行方案
 
-本轮完成资料核对和文档，以下命令供对应阶段执行。五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`。文档 PR 合入后，以与 `origin/main` 一致且工作区干净的本地 `main` 作为阶段三正式验收版本。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
+本文记录各阶段操作入口，已执行的正式离线批次见末节。五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`。文档 PR 合入后，以与 `origin/main` 一致且工作区干净的本地 `main` 作为阶段三正式验收版本。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
 
 ## 阶段三 · 全功能离线验收
 
@@ -104,3 +104,13 @@ PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 RETAIL_MCP_TIMEOUT_SECONDS=90 \
 2. **再生成逐文件清单。** 每行写相对路径、类型、字节数、所属阶段/run-id、最终证据与否、重建命令或依据、建议保留/删除、理由、备份位置和验证状态。区分活动服务需要的文件与旧输出，无法确认归属的一律保留。比如 `web/dist/`、`.cache/npm/` 和独立字节码是待核对候选，`.cache/uv-wsl/` 当前用于离线复现，预检目录的 Git 副本和 worker 安装资产先保护。
 3. **提交清单并等待删除批准。** 默认保护 `.env`、Git 历史和预检源码、种子、虚拟环境、模型权重、Docker 数据卷及所有人工维护文件。历史冻跑、失败、补测、中止、真实烟测和未来真实轨迹在归档验证前都是原始证据。按明确批准的路径逐项操作，确认解析后的路径位于目标目录内，不使用全仓库强制清理。
 4. **清理后复核。** 对照删除前后清单和备份哈希，抽查 SQLite、checkpoint、账本与报告引用，确认 Git 范围干净、无残留测试进程、原依赖与回环入口可用、无敏感提交和意外删除。输出清理前后清单、归档目录、最终 Git SHA 与验收报告。在最终结论齐备后整理 README 和面试资料。
+
+
+## 已执行的阶段三批次复现说明
+
+正式版本为 c98e16730ad8b03850483d5f8be37cc4d14aeb41，证据为 data/evaluation/offline-final-_wgpfrij/。复现前核对同一 SHA、tree 与锁摘要，再创建新的批次目录。历史与现批证据只读。
+
+1. 使用上面的 PowerShell 锁定命令。正式首跑另用 --basetemp 和 --junitxml 指向新批次的 pytest-first-tmp 与 pytest-first.xml。原始输出、退出码和耗时分别记录。默认 MCP 超时 30 秒，90 秒只用于保持原冻结复现配置。WSL Git 对 Windows 工作树的只读比较使用 -c core.autocrlf=true -c core.filemode=false。
+2. 从原批次复制 ae-supplement-v3.py、ae-supplement-compaction.py、modules.py 和 modules-profile-retry.py 到新批次根。以仓库根为 cwd，通过 PYTHONPATH="$PWD" .venv-wsl/bin/python -B <脚本路径> <新证据子目录> [场景编号或标签] 执行。v3 先跑 14 17，再跑 3 7 15 16。compaction 版独立跑 5。原冻结批次另按上面的复制和评分命令运行。
+3. modules.py 验证七类单 Agent 写入、普通 API、Web TestClient 和本地 Memory。modules-profile-retry.py 单跑 memory 验证启用的画像。Redis 和 Chroma 命名从新批次生成，嵌入使用已缓存 MiniLM。前端现有依赖通过 npm.cmd --prefix web run build -- --outDir <新批次绝对路径>/web-build --emptyOutDir=false 生成到独立目录，与模块脚本同一批次根。
+4. 离线进程移除供应商密钥环境变量、关闭远程追踪和外部 HTTP 代理访问，放行回环。pytest 夹具和独立探针屏蔽 dotenv 自动加载，Memory 仅在进程内读取必需的本地服务配置。各运行实际参数、耗时和退出码见 *-command.json 与 pytest-first.json。见 [正式验收报告](TEST_REPORT.md#阶段三正式离线验收)。

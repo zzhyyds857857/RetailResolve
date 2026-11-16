@@ -1,6 +1,6 @@
 # RetailResolve 功能覆盖矩阵
 
-此矩阵登记代码入口、历史证据覆盖和阶段三验收项。五个核心 PR 合入时的 `main` 文件树与 #5 候选一致。文档 PR 合入后的 SHA 由阶段三运行记录填写。表里的通过表示已有对应历史证据，**当前基线的新一轮功能验收均待执行**。阶段三按每一行填实际生效的配置、测试 ID、状态、结果和证据路径。统一结果与各批次版本见 [测试总报告](TEST_REPORT.md)。
+此矩阵登记代码入口、历史证据覆盖和阶段三验收项。五个核心 PR 合入时的 `main` 文件树与 #5 候选一致。文档 PR 合入后的 SHA 由阶段三运行记录填写。上半部分保留阶段一、二登记的历史证据和计划。本次正式结果及生效配置列于文末。统一结果与各批次版本见 [测试总报告](TEST_REPORT.md)。
 
 ## 实际配置口径
 
@@ -73,3 +73,39 @@
 | AE-17 | 两笔待确认，选择 Q 执行、R 撤回，后续泛化同意无误写 | 非必要，可补多样自然表达 |
 
 每个新验收结果记录行号、用例 ID、实际开关、运行 SHA、命令、状态、结果、副作用和仓库相对证据路径。任一项同时具备多层证据时保留各自分母，真实模型和官方结果单列。
+
+
+## 阶段三正式验收矩阵
+
+正式基线 c98e16730ad8b03850483d5f8be37cc4d14aeb41。28 行为 **19 PASS、4 PARTIAL、0 FAIL、0 BLOCKED、5 NOT_RUN**。组合行中的失败子断言单列。业务探针使用脚本模型、真实 stdio MCP、独立 SQLite 和 checkpoint。证据相对于 data/evaluation/offline-final-_wgpfrij/。AE 场景和状态见 [正式 AE 表](TEST_REPORT.md#ae-01-至-ae-18)。
+
+| 功能 | 状态 | 本次证据 | 生效配置与范围 |
+| --- | --- | --- | --- |
+| 身份核验 | PASS | AE-14 和 modules-first/api | 邮箱和姓名加邮编正反、未绑定及跨账户拒绝 |
+| 订单、用户查询及政策 | PASS | AE-01/18、pytest-first.xml | 真实查询、只读重试、固定政策组件 |
+| 退货 | PASS | modules-first/return_delivered_order_items、AE-03 | 按需 Skill、单 Agent、双单正确归属 |
+| 换货 | PASS | modules-first/exchange_delivered_order_items | 单 Agent 真实 MCP，跨轮确认及 SQLite 终态 |
+| 取消订单 | PASS | modules-first/cancel_pending_order、AE-02/17 | 先展示、定向确认与唯一写入 |
+| 修改商品 | PASS | modules-first/modify_pending_order_items | 单 Agent 独立准备、展示、确认和执行 |
+| 修改配送地址 | PASS | modules-first/modify_pending_order_address、AE-07 | 单独办理通过，切换取消时旧详情失效 |
+| 修改支付方式 | PASS | modules-first/modify_pending_order_payment | 真实 MCP 与 SQLite，确认参数和事件一致 |
+| 修改账户地址 | PASS | modules-first/modify_user_address、pytest-first.xml | 无订单号写入与执行事件归属 |
+| 两阶段确认、撤回与幂等 | PASS | AE-06/17、modules-first、pytest-first.xml | 跨轮、参数、安全撤回与重复提议 |
+| MCP 未知结果与只读恢复 | PASS | ae-frozen/AE-08/、ae-frozen/AE-09/、ae-frozen/AE-18/、pytest-first.xml | 转发前和提交后注入、只读重试 |
+| 单 Agent / 多 Agent | PASS | pytest-first.xml、modules-first/web、AE-15/16 | 两模式真实 MCP 和 LangGraph，七类独立专项用 single |
+| 意图、角色路由、主辅权限和交接 | PARTIAL | AE-15/16、pytest-first.xml | 已测工程交接、主辅权限及模拟人工，真实路由与合成待测 |
+| Request Plan | PASS | AE-04/05/13、pytest-first.xml | 独立清单、状态推进与重启读回 |
+| Response Guard / 发布修订 | PASS | AE-10/11/12、modules-first/web、pytest-first.xml | 真实业务事件与脚本草稿，Web 启用修订，触发式重写有专项 |
+| Context Engine / Task Facts | PASS | ae-05-compaction-retry/AE-05/context-state.json、memory-profile-retry/memory/task-facts.json | compiled 实际摘要与重启，中文开启事实账本 |
+| 按需 Skill | PASS | modules-first 下七类写入 | on_demand 未加载被拦，加载后实际 MCP |
+| LangGraph checkpoint | PASS | AE-05、modules-first/web、pytest-first.xml | 独立 checkpoint，重开后无工具重放 |
+| 普通 API、错误与监控 | PARTIAL | modules-first/api/http-status.json、trace.json | 健康、请求、trace 和 422 通过，零售多 Agent 的 /skills 为 503 |
+| Web API、SSE、快照、回放 | PARTIAL | modules-first/web、web-build.log | 新构建、3 轮 SSE、4 个快照和回放接口通过，独立浏览器交互未运行 |
+| Web MCP 生命周期 | PASS | modules-first/web、pytest-first.xml | 默认 profile 会话删除、应用退出及断管和并发关闭回归 |
+| 逐请求预算、账本与错误处理 | PARTIAL | pytest-first.xml、modules-first/api/metrics.txt、ae-frozen/summary.json | 预算、账本及 /monitor 通过，/metrics 未见 Agent 指标 |
+| τ² 官方评价 | NOT_RUN | pytest-first.xml | 现有评分组件单测通过，官方运行与 Judge 待测 |
+| Memory | PASS | memory-profile-retry/memory/result.json、memory-profile-retry/memory/profile-restored.json | 中文多 Agent、真实 Redis 及 Chroma HTTP、缓存 MiniLM，脚本摘要/画像及重启隔离 |
+| 知识 RAG、Dense/BM25/RRF | NOT_RUN | 实际配置白名单、pytest-first.xml | 关闭，默认外部知识缺失，组件单测单列 |
+| Qwen embedding / reranker | NOT_RUN | 实际配置白名单、pytest-first.xml | 关闭的知识路径未加载真实 Qwen，替身降级单测单列 |
+| 语义路由 | NOT_RUN | 实际配置白名单、pytest-first.xml | 关闭，默认分类工件缺失 |
+| 可选 Support | NOT_RUN | 实际配置白名单、pytest-first.xml | 关闭，默认语料和 manifest 缺失，核心模拟交接已有另项证据 |
