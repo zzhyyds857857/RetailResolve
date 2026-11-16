@@ -6,7 +6,7 @@ const dict = {
   en: {
     console: "Console", live: "Live", replay: "Replay", single: "Single agent", multi: "Multi-agent",
     newSession: "New session", turns: "Turns", modelCalls: "Model calls", cost: "Cost",
-    conversation: "Conversation", database: "Database", trace: "Trace",
+    conversation: "Conversation",
     business: "Business", sessionState: "Session state", snapshot: "Snapshot", liveTag: "live",
     searchAll: "Search all data…", changesThisTurn: "Changes in this turn", noChanges: "No data changed in this turn.",
     noEntities: "Nothing bound yet. Once the agent authenticates a customer, their profile and orders appear here.",
@@ -21,12 +21,49 @@ const dict = {
     users: "Users", orders: "Orders", products: "Products", raw: "Raw JSON", entered: "in view",
     bound: "bound this session", results: "Search results", clear: "Clear", draft: "Draft", final: "Published",
     findings: "Findings", accepted: "Accepted", rejected: "Rejected", decisions: "Decisions", ops: "Proposed ops",
+    brandSubtitle: "Retail Support Agent Workbench", workspace: "Workspace",
+    source: "Session source", agentMode: "Agent mode",
+    language: "Interface language", ready: "Ready",
+    replaying: "Replaying", database: "Business evidence",
+    trace: "Execution trace", sandbox: "Sandbox session",
+    customer: "Customer", agent: "RetailResolve Agent",
+    send: "Send", evidenceChecked: "Evidence checked",
+    evidenceAdjusted: "Reply adjusted", evidenceFacts: "facts checked",
+    pendingHint: "Review the operation details in the reply and use the conversation to confirm or withdraw.", operation: "Operation",
+    order: "Order", user: "Customer",
+    product: "Product", requestPlan: "Request Plan",
+    noRequests: "No write requests in this snapshot.", open: "Open",
+    awaitingConfirmation: "Awaiting confirmation", completed: "Completed",
+    withdrawn: "Withdrawn", unlinked: "Order not linked",
+    cancel: "Cancellation", return: "Return",
+    exchange: "Exchange", modifyItems: "Item change",
+    modifyAddress: "Shipping address change", modifyPayment: "Payment change",
+    modifyUserAddress: "Account address change", operationEvents: "Operation events",
+    showMore: "View all events", eventExecuted: "executed",
+    eventPrepared: "prepared", eventDisplayed: "shown for confirmation",
+    eventWithdrawn: "withdrawn", eventIdentity: "Identity verified",
+    eventHandoff: "Simulated handoff recorded", before: "Before",
+    after: "After", added: "Added",
+    removed: "Removed", pending: "Pending",
+    cancelled: "Cancelled", delivered: "Delivered",
+    processed: "Processed", approved: "Approved",
+    superseded: "Superseded", confirmationDecisions: "Confirmation decisions",
+    pendingActions: "Pending operations", taskFacts: "Task facts",
+    context: "Context", session: "Session",
+    firstSnapshot: "Initial state", builtin: "Built-in",
+    recorded: "Recorded", replyEvidence: "Reply evidence",
+    evidenceRecord: "Evidence record", mcpResults: "Tool results",
+    toolSuccess: "Succeeded", toolFailed: "Failed",
+    toolBlocked: "Blocked", toolRecorded: "Recorded",
+    waitingReply: "Waiting for a customer reply", roleLane: "Roles",
+    graphInput: "Input", graphReply: "Reply",
+    runs: "Runs", zip: "ZIP",
     tools: "Tools", children: "steps", greeting: "Greeting", replayHint: "Recorded sessions replay the exact event stream — no model calls.",
   },
   zh: {
     console: "控制台", live: "实时", replay: "回放", single: "单智能体", multi: "多智能体",
     newSession: "新建会话", turns: "轮次", modelCalls: "模型调用", cost: "费用",
-    conversation: "对话", database: "数据库", trace: "链路",
+    conversation: "对话",
     business: "业务数据", sessionState: "会话状态", snapshot: "快照", liveTag: "实时",
     searchAll: "搜索全库…", changesThisTurn: "本轮变更", noChanges: "本轮没有数据变化。",
     noEntities: "尚未绑定用户。Agent 完成身份核验后，这里会出现该用户的资料与订单。",
@@ -41,6 +78,43 @@ const dict = {
     users: "用户", orders: "订单", products: "商品", raw: "原始 JSON", entered: "进入视图",
     bound: "本会话已绑定", results: "搜索结果", clear: "清除", draft: "草稿", final: "发布",
     findings: "发现", accepted: "接受", rejected: "拒绝", decisions: "判定", ops: "提议操作",
+    brandSubtitle: "智能零售售后 Agent 工作台", workspace: "工作台",
+    source: "会话来源", agentMode: "Agent 模式",
+    language: "界面语言", ready: "就绪",
+    replaying: "回放中", database: "业务证据",
+    trace: "执行轨迹", sandbox: "沙盒会话",
+    customer: "客户", agent: "RetailResolve Agent",
+    send: "发送", evidenceChecked: "已核对业务证据",
+    evidenceAdjusted: "已依据证据修正回复", evidenceFacts: "项已核对事实",
+    pendingHint: "请查看回复中的操作详情，在对话中明确确认或撤回。", operation: "操作",
+    order: "订单", user: "客户",
+    product: "商品", requestPlan: "Request Plan 任务清单",
+    noRequests: "此快照中没有写操作任务。", open: "待处理",
+    awaitingConfirmation: "待确认", completed: "已完成",
+    withdrawn: "已撤回", unlinked: "未关联订单",
+    cancel: "取消订单", return: "退货",
+    exchange: "换货", modifyItems: "修改订单商品",
+    modifyAddress: "修改配送地址", modifyPayment: "修改支付方式",
+    modifyUserAddress: "修改账户地址", operationEvents: "操作事件",
+    showMore: "查看全部事件", eventExecuted: "已执行",
+    eventPrepared: "已准备", eventDisplayed: "已展示待确认",
+    eventWithdrawn: "已撤回", eventIdentity: "身份已核验",
+    eventHandoff: "已记录模拟人工交接", before: "变更前",
+    after: "变更后", added: "新增",
+    removed: "移除", pending: "待处理",
+    cancelled: "已取消", delivered: "已送达",
+    processed: "已处理", approved: "已批准",
+    superseded: "已替代", confirmationDecisions: "确认判定",
+    pendingActions: "待确认操作", taskFacts: "任务事实",
+    context: "上下文", session: "会话",
+    firstSnapshot: "初始状态", builtin: "内置",
+    recorded: "已录制", replyEvidence: "回复证据",
+    evidenceRecord: "证据记录", mcpResults: "工具结果",
+    toolSuccess: "成功", toolFailed: "失败",
+    toolBlocked: "已拦截", toolRecorded: "已记录",
+    waitingReply: "等待客户回复", roleLane: "角色",
+    graphInput: "输入", graphReply: "回复",
+    runs: "次", zip: "邮编",
     tools: "工具", children: "步", greeting: "问候", replayHint: "回放会原样重放录制的事件流，不调用模型。",
   },
 };
@@ -56,3 +130,32 @@ export function useT() {
 export function turnLabel(lang: Lang, n: number) {
   return lang === "zh" ? `第 ${n} 轮` : `Turn ${n}`;
 }
+
+export type Translate = (key: Key) => string;
+
+const operationKeys: Record<string, Key> = {
+  cancel: "cancel", return: "return", exchange: "exchange", modify_items: "modifyItems",
+  modify_address: "modifyAddress", modify_payment: "modifyPayment", modify_user_address: "modifyUserAddress",
+};
+
+const statusKeys: Record<string, Key> = {
+  open: "open", awaiting_confirmation: "awaitingConfirmation", displayed: "awaitingConfirmation",
+  prepared: "eventPrepared", dropped: "withdrawn", done: "completed", pending: "pending",
+  cancelled: "cancelled", delivered: "delivered", processed: "processed", approved: "approved",
+  superseded: "superseded", consumed: "completed", rejected: "rejected",
+};
+
+const tableKeys: Record<string, Key> = {
+  users: "users", orders: "orders", products: "products", pending_actions: "pendingActions",
+  confirmation_decisions: "confirmationDecisions", request_plan: "requestPlan", retail_events: "operationEvents",
+  task_facts: "taskFacts", context_state: "context", sessions: "session",
+};
+
+function label(value: string, keys: Record<string, Key>, t: Translate) {
+  const key = keys[value];
+  return typeof key === "string" ? t(key) : value.replace(/_/g, " ");
+}
+
+export const operationLabel = (value: string, t: Translate) => label(value, operationKeys, t);
+export const statusLabel = (value: string, t: Translate) => label(value, statusKeys, t);
+export const tableLabel = (value: string, t: Translate) => label(value, tableKeys, t);

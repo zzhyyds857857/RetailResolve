@@ -2,12 +2,12 @@ import type { GraphSpec, Turn } from "../model";
 import { nodeStatus, walkedEdges } from "../model";
 import { useT } from "../i18n";
 
-type Box = { x: number; y: number; w: number; label?: string; round?: boolean };
+type Box = { x: number; y: number; w: number; round?: boolean };
 
 const H = 24;
 // 手工排布：第一行入口与路由，第二行角色，第三行收尾与等待；单智能体时 run_agent 占角色行中间。
 const MULTI: Record<string, Box> = {
-  __start__: { x: 14, y: 30, w: 50, label: "input", round: true },
+  __start__: { x: 14, y: 30, w: 50, round: true },
   prepare_state: { x: 84, y: 30, w: 100 },
   route_agent: { x: 204, y: 30, w: 92 },
   select_role: { x: 316, y: 30, w: 90 },
@@ -24,7 +24,7 @@ const MULTI: Record<string, Box> = {
   wait_user: { x: 254, y: 162, w: 82 },
   compose_roles: { x: 356, y: 162, w: 108 },
   update_result: { x: 484, y: 162, w: 104 },
-  __end__: { x: 608, y: 162, w: 50, label: "reply", round: true },
+  __end__: { x: 608, y: 162, w: 50, round: true },
 };
 const SINGLE: Record<string, Box> = { ...MULTI, run_agent: { x: 300, y: 96, w: 92 } };
 
@@ -61,42 +61,44 @@ export function GraphView({ graph, turn }: { graph: GraphSpec; turn?: Turn }) {
         <span><i style={{ background: "var(--guard)" }} />{t("legendGuard")}</span>
         <span><i style={{ background: "var(--wait)" }} />{t("legendConfirm")}</span>
       </div>
-      <svg viewBox="0 0 720 200">
-        <defs>
-          <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0 0L8 4L0 8z" fill="#c9c5b8" />
-          </marker>
-          <marker id="arg" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M0 0L8 4L0 8z" fill="#059669" />
-          </marker>
-        </defs>
-        {graph.mode !== "single" && <text className="lane" x="14" y="112">ROLES</text>}
-        {edges.map((e) => {
-          const key = `${e.source}>${e.target}`;
-          const isWalked = walked.has(key);
-          const hot = isWalked && running === e.target;
-          return (
-            <path key={key} className={"ge" + (hot ? " hot" : isWalked ? " walked" : "")}
-              d={anchor(layout[e.source], layout[e.target])} markerEnd={`url(#${isWalked ? "arg" : "ar"})`} />
-          );
-        })}
-        {nodes.map((name) => {
-          const box = layout[name];
-          const st = status[name];
-          const cls = "gn " + (st || "ghost") + (name.startsWith("__") ? " terminal" : "");
-          return (
-            <g key={name} className={cls}>
-              {st === "running" && <rect className="halo" x={box.x} y={box.y} width={box.w} height={H} rx={box.round ? 12 : 8} />}
-              <rect x={box.x} y={box.y} width={box.w} height={H} rx={box.round ? 12 : 8} />
-              <text x={box.x + box.w / 2} y={box.y + 16} textAnchor="middle">{box.label || name}</text>
-            </g>
-          );
-        })}
-        {status["wait_user"] === "waiting" && (
-          <text className="glabel" x={layout.wait_user.x + layout.wait_user.w / 2} y={layout.wait_user.y + H + 13} textAnchor="middle"
-            style={{ fill: "var(--wait)" }}>{t("waiting")}</text>
-        )}
-      </svg>
+      <div className="graph-scroll" tabIndex={0} aria-label={t("graph")}>
+        <svg viewBox="0 0 720 200" role="img" aria-label={t("graph")}>
+          <defs>
+            <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0L8 4L0 8z" fill="#9fb2c4" />
+            </marker>
+            <marker id="arg" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0 0L8 4L0 8z" fill="#0D9488" />
+            </marker>
+          </defs>
+          {graph.mode !== "single" && <text className="lane" x="14" y="112">{t("roleLane")}</text>}
+          {edges.map((e) => {
+            const key = `${e.source}>${e.target}`;
+            const isWalked = walked.has(key);
+            const hot = isWalked && running === e.target;
+            return (
+              <path key={key} className={"ge" + (hot ? " hot" : isWalked ? " walked" : "")}
+                d={anchor(layout[e.source], layout[e.target])} markerEnd={`url(#${isWalked ? "arg" : "ar"})`} />
+            );
+          })}
+          {nodes.map((name) => {
+            const box = layout[name];
+            const st = status[name];
+            const cls = "gn " + (st || "ghost") + (name.startsWith("__") ? " terminal" : "");
+            return (
+              <g key={name} className={cls}>
+                {st === "running" && <rect className="halo" x={box.x} y={box.y} width={box.w} height={H} rx={box.round ? 12 : 8} />}
+                <rect x={box.x} y={box.y} width={box.w} height={H} rx={box.round ? 12 : 8} />
+                <text x={box.x + box.w / 2} y={box.y + 16} textAnchor="middle">{name === "__start__" ? t("graphInput") : name === "__end__" ? t("graphReply") : name}</text>
+              </g>
+            );
+          })}
+          {status["wait_user"] === "waiting" && (
+            <text className="glabel" x={layout.wait_user.x + layout.wait_user.w / 2} y={layout.wait_user.y + H + 13} textAnchor="middle"
+              style={{ fill: "var(--wait)" }}>{t("waiting")}</text>
+          )}
+        </svg>
+      </div>
     </div>
   );
 }

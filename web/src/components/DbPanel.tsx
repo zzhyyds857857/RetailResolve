@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Change, Snapshot } from "../model";
-import { useT } from "../i18n";
+import { operationLabel, statusLabel, tableLabel, useT, type Translate } from "../i18n";
 import { api } from "../api";
 import { Code, pretty } from "./Json";
+import { OperationEvents, RequestPlan } from "./Evidence";
 
 type Fields = Record<string, { before: unknown; after: unknown }>;
 
@@ -83,13 +84,13 @@ function Entity({ kind, id, sub, pill, pillClass, change, flash, defaultOpen, ch
   const fields = fieldMap(change);
   return (
     <div className={"entity" + (open ? " open" : "") + (change ? " touched" : "") + (flash ? " flash" : "")}>
-      <div className="entity-h" onClick={() => setOpen(!open)}>
+      <button type="button" className="entity-h" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="kind">{kind}</span>
         <span className="id mono">{id}</span>
         {sub && <span className="sub">{sub}</span>}
-        {change?.op === "added" && <span className="chip write">+ new</span>}
-        {pill && <span className={"pill " + (pillClass || pill)}>{pill}</span>}
-      </div>
+        {change?.op === "added" && <span className="chip write">+ {t("added")}</span>}
+        {pill && <span className={"pill " + (pillClass || pill)}>{statusLabel(pill, t)}</span>}
+      </button>
       {open && (
         <>
           {children}
@@ -105,15 +106,16 @@ function Entity({ kind, id, sub, pill, pillClass, change, flash, defaultOpen, ch
 const ORDER_KNOWN = new Set(["order_id", "user_id", "status", "address", "items", "payment_history", "fulfillments"]);
 
 function OrderCard({ order, change, flash }: { order: any; change?: Change; flash?: boolean }) {
+  const t = useT();
   const fields = fieldMap(change);
   const items: any[] = order.items || [];
   const total = items.reduce((s, i) => s + (Number(i.price) || 0), 0);
   const payments: any[] = order.payment_history || [];
   return (
-    <Entity kind="Order" id={order.order_id} sub={`${items.length} item${items.length === 1 ? "" : "s"} · ${money(total)}`}
+    <Entity kind={t("order")} id={order.order_id} sub={`${items.length} · ${money(total)}`}
       pill={order.status} change={change} flash={flash} defaultOpen={!!change} raw={order} diffs={false}>
       <dl className="kv">
-        <Row label="status" fields={fields} path="status">{order.status}</Row>
+        <Row label="status" fields={fields} path="status">{statusLabel(order.status, t)}</Row>
         <Row label="address" fields={fields} path="address">{address(order.address)}</Row>
         <Row label="payment_history" fields={fields} path="payment_history">
           {payments.map((p) => `${p.transaction_type} ${money(p.amount)} · ${p.payment_method_id}`).join("  |  ")}
@@ -144,7 +146,7 @@ function UserCard({ user, change, flash, bound }: { user: any; change?: Change; 
   const fields = fieldMap(change);
   const name = `${user.name?.first_name ?? ""} ${user.name?.last_name ?? ""}`.trim();
   return (
-    <Entity kind="User" id={user.user_id} sub={name} pill={bound ? t("bound") : undefined} pillClass="bound"
+    <Entity kind={t("user")} id={user.user_id} sub={name} pill={bound ? t("bound") : undefined} pillClass="bound"
       change={change} flash={flash} defaultOpen raw={user} diffs={false}>
       <dl className="kv">
         <Row label="email" fields={fields} path="email">{user.email}</Row>
@@ -161,11 +163,11 @@ function UserCard({ user, change, flash, bound }: { user: any; change?: Change; 
 
 const STATE_ORDER = ["pending_actions", "confirmation_decisions", "request_plan", "retail_events", "task_facts", "context_state", "sessions"];
 
-function stateSummary(table: string, row: any): { sub: string; pill?: string } {
+function stateSummary(table: string, row: any, t: Translate): { sub: string; pill?: string } {
   switch (table) {
-    case "pending_actions": return { sub: `${row.kind} · ${row.order_id || row.target_key}`, pill: row.status };
+    case "pending_actions": return { sub: `${operationLabel(row.kind, t)} · ${row.order_id || row.target_key}`, pill: row.status };
     case "confirmation_decisions": return { sub: `${row.source} · ${short(row.reason, 60)}`, pill: row.approved ? "approved" : "rejected" };
-    case "request_plan": return { sub: (row.payload?.goals || []).map((g: any) => `${g.kind || g.type} ${g.order_id || ""} (${g.status})`).join(" · ") || "no goals" };
+    case "request_plan": return { sub: (row.payload?.goals || []).map((g: any) => `${g.kind || g.type} ${g.order_id || ""} (${g.status})`).join(" · ") || t("noRequests") };
     case "retail_events": return { sub: `${row.event_type}${row.order_id ? " · " + row.order_id : ""}` };
     case "sessions": return { sub: `turns ${row.turn_count} · user ${row.retail_user_id || "—"}` };
     default: return { sub: short(row.payload, 70) };
@@ -196,12 +198,13 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
   }
 
   return (
-    <section className="col">
+    <section className="col evidence-panel" id="business-evidence" aria-labelledby="business-title">
       <div className="col-h">
-        <h2>{t("database")}</h2>
+        <span className="panel-icon evidence-icon" aria-hidden="true">▤</span>
+        <div><h2 id="business-title">{t("database")}</h2><small>{t("snapshot")}</small></div>
         <div className="tabs">
-          <button className={tab === "business" ? "on" : ""} onClick={() => setTab("business")}>{t("business")}</button>
-          <button className={tab === "state" ? "on" : ""} onClick={() => setTab("state")}>
+          <button className={tab === "business" ? "on" : ""} aria-pressed={tab === "business"} onClick={() => setTab("business")}>{t("business")}</button>
+          <button className={tab === "state" ? "on" : ""} aria-pressed={tab === "state"} onClick={() => setTab("state")}>
             {t("sessionState")}{stateChanges > 0 && tab !== "state" && <span className="badge">{stateChanges}</span>}
           </button>
         </div>
@@ -209,12 +212,12 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
       <div className="turnbar">
         <span>{t("snapshot")}</span>
         {turns.map((n) => (
-          <button key={n} className={"t" + (n === viewTurn ? " on" : "")} onClick={() => onViewTurn(n)}>
+          <button key={n} className={"t" + (n === viewTurn ? " on" : "")} aria-pressed={n === viewTurn} onClick={() => onViewTurn(n)} title={n === 0 ? t("firstSnapshot") : undefined}>
             T{n}{n === liveTurn ? ` · ${t("liveTag")}` : ""}
           </button>
         ))}
         {sessionId && (
-          <input className="search" placeholder={t("searchAll")} value={query} onChange={(e) => setQuery(e.target.value)}
+          <input className="search" aria-label={t("searchAll")} placeholder={t("searchAll")} value={query} onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && search()} />
         )}
       </div>
@@ -225,11 +228,13 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
             {results.error && <div className="empty">{results.error}</div>}
             {(results.users || []).map((u: any) => <UserCard key={u.user_id} user={u} bound={false} />)}
             {(results.orders || []).map((o: any) => <OrderCard key={o.order_id} order={o} />)}
-            {(results.products || []).map((p: any) => <Entity key={p.product_id} kind="Product" id={p.product_id} sub={`${p.name} · ${p.variants} variants`} raw={p} />)}
+            {(results.products || []).map((p: any) => <Entity key={p.product_id} kind={t("product")} id={p.product_id} sub={`${p.name} · ${p.variants} variants`} raw={p} />)}
           </>
         ) : tab === "business" ? (
           <>
+            <RequestPlan snapshot={snapshot} />
             <ChangeLog changes={changes.filter((c) => c.group === "business")} turn={viewTurn} />
+            <OperationEvents snapshot={snapshot} onShowAll={() => setTab("state")} />
             {!users.length && !orders.length && <div className="empty">{t("noEntities")}</div>}
             {users.length > 0 && <div className="group-title">{t("users")}</div>}
             {users.map((u: any) => (
@@ -243,7 +248,7 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
             ))}
             {products.length > 0 && <div className="group-title">{t("products")} · {products.length}</div>}
             {products.map((p: any) => (
-              <Entity key={p.product_id} kind="Product" id={p.product_id}
+              <Entity key={p.product_id} kind={t("product")} id={p.product_id}
                 sub={`${p.name} · ${Object.keys(p.variants || {}).length} variants`} raw={p} />
             ))}
           </>
@@ -255,11 +260,11 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
               if (!rows.length) return null;
               return (
                 <div key={table}>
-                  <div className="group-title">{table} · {rows.length}</div>
+                  <div className="group-title">{tableLabel(table, t)} · {rows.length}</div>
                   {rows.map(([key, row]) => {
-                    const { sub, pill } = stateSummary(table, row);
+                    const { sub, pill } = stateSummary(table, row, t);
                     return (
-                      <Entity key={key} kind={table.replace(/_/g, " ")} id={key} sub={sub} pill={pill}
+                      <Entity key={key} kind={tableLabel(table, t)} id={key} sub={sub} pill={pill}
                         change={changeOf("state", table, key)} flash={flashed.has(`${table}:${key}`)} raw={row}>
                         <div style={{ padding: "10px 12px 0" }}><Code value={row} fold /></div>
                       </Entity>
@@ -284,11 +289,12 @@ function ChangeLog({ changes, turn }: { changes: Change[]; turn: number }) {
       {!changes.length && <div className="cl-row"><span className="what">{t("noChanges")}</span></div>}
       {changes.map((c) => (
         <div className="cl-row" key={`${c.group}:${c.table}:${c.key}`}>
-          <span className={"chip " + (c.group === "business" ? "write" : "wait")}>{c.table} · {c.key}</span>
+          <span className={"chip " + (c.group === "business" ? "write" : "wait")}>{tableLabel(c.table, t)} · {c.key}</span>
           <span className="what">
-            {c.op !== "changed" ? c.op : [...(c.fields || [])].sort(byImportance).slice(0, 3).map((f) => (
+            {c.op !== "changed" ? t(c.op) : [...(c.fields || [])].sort(byImportance).slice(0, 3).map((f) => (
               <span key={f.path} style={{ marginRight: 10 }}>
-                {f.path} <span className="was">{short(f.before, 24)}</span><span className="now">{short(f.after, 30)}</span>
+                <b>{f.path}</b> <span className="was" title={t("before")}>{short(f.before, 24)}</span>
+                <span className="diff-arrow" aria-hidden="true">→</span><span className="now" title={t("after")}>{short(f.after, 30)}</span>
               </span>
             ))}
             {(c.fields || []).length > 3 && <span>+{(c.fields || []).length - 3}</span>}
