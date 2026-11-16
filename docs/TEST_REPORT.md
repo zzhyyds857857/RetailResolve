@@ -1,6 +1,6 @@
 # RetailResolve 测试总报告
 
-此页登记阶段一与二核对的已有证据和待验收范围，阶段三结束后补写当前版本的实测结果。配套文档为 [功能覆盖矩阵](TEST_MATRIX.md) 和 [测试操作与后续方案](TEST_RUNBOOK.md)。
+此页登记阶段一与二核对的已有证据和待验收范围，阶段三的正式结果见本页后半部分。配套文档为 [功能覆盖矩阵](TEST_MATRIX.md) 和 [测试操作与后续方案](TEST_RUNBOOK.md)。
 
 ## 版本与环境
 
@@ -61,8 +61,60 @@
 
 最终两批各自使用相同公开种子、脚本和 90 秒本地 MCP 超时，串行运行。AE-13 从 1 个目标变为 2 个。其余 10 个脚本运行时槽位的业务事件、数据库变化和调用计数逐槽相同，总计 7 次业务写入、0 次未授权、0 次重复、25 次工具提议、23 次 MCP 尝试（21 次转发、3 次报错）和 60 次脚本模型调用。24 轮 P50/P95 为基线 1639.8/2507.1 ms、改造侧 1744.6/2150.4 ms，仅作单次离线观测。AE-09 的早期补测没有并入最终改造侧 11/11。600/300 input/output token 及 0.0009 元是脚本账本口径。
 
-## 当前验收结论
+## 阶段一、二整理结论
 
 - 已具备可追溯的合并基线、历史测试索引和验收入口。本轮只核对证据与仓库，新增验收运行 0 次，付费调用 0 次，删除 0 项。
 - 当前主线全功能离线验收待阶段三。真实模型功能测试和官方 τ² 测试都是未运行，当前成功率、Token、实际费用和延迟为待测。历史专项或真实 smoke 的口径见上表。
 - 阶段六以独立表记录离线脚本、故障注入、真实模型自定义和官方基准。每批填写 SHA、profile、计划/开始/有效/成功/失败/无效/未运行、首次失败和重试。统计口径、关联证据和清理闸门见 [测试操作与后续方案](TEST_RUNBOOK.md)。
+
+
+## 阶段三正式离线验收
+
+基线为包含 PR #1–#6、已与远端同步且工作区干净的 main。SHA 为 c98e16730ad8b03850483d5f8be37cc4d14aeb41，tree 为 36bb07e3e0feee3f1f269ef9238011ee2bdff81a，工作树 uv.lock SHA-256 为 26a21827296826b2a4333ac7932f8aef1cb7ac23a705ea3617946dc433ac6267。执行分支为 test/final-offline-acceptance，run-id 为 offline-final-_wgpfrij。以下证据路径均相对于 Git 忽略目录 data/evaluation/offline-final-_wgpfrij/。
+
+- **核心业务、权限、确认、恢复及预算工程断言通过。全功能仍有缺口。** 已具备进入阶段四无费前置核验的条件。实际付费运行仍需单独批准，并明确指标缺口与供应商对账安排。
+- WSL Ubuntu 24.04.5、Python 3.12.16、uv 0.13.7、pytest 8.3.4、SQLite 3.53.1、MCP 1.12.4、LangGraph 1.2.16、AnyIO 4.15.1、FastAPI 0.115.5、Node v24.22.2、Vite 5.4.11。锁及四份公开资产校验通过。见 baseline.json、lock-check.log、assets-check.log。
+- **全量 pytest 首次 261 通过、1 跳过、0 失败、1 警告**，退出码 0，pytest 计时 876.08 秒，外层计时 895.816 秒。跳过为 Windows 专用内存接口，警告为 Starlette 的 AnyIO 弃用别名。默认 MCP 超时 30 秒。见 pytest-first.log、pytest-first.xml、pytest-first.json。
+- 功能矩阵共 **19 PASS、4 PARTIAL、0 FAIL、0 BLOCKED、5 NOT_RUN**。组合行的 PARTIAL 含未通过子断言。七类写操作全部完成真实 stdio、SQLite 和独立 checkpoint 验证。见 [正式覆盖矩阵](TEST_MATRIX.md#阶段三正式验收矩阵)。
+- 原冻结重跑有 7 次写入、0 未授权、0 重复、25 次工具提议、23 次 MCP 尝试（21 次转发、3 次注入错误）和 60 次脚本模型调用。24 轮 P50/P95 为 2043.6/4887.7 ms，期间有独立补测并行，只作本次观测。600/300 输入/输出 token 和账本 0.0009 元为模拟，供应商请求和实际费用均为 0。
+- 清理审查清单 cleanup-review.jsonl 有 1,428 条记录，16 条缓存候选待批准，33 条旧构建产物需核实使用后送审，1,379 条保护。扫描发现本仓库残留 stdio MCP 进程 0，删除 0。隔离 Redis 测试键和 Chroma 集合留存。见 cleanup-review-summary.json。
+
+### AE-01 至 AE-18
+
+原冻结驱动和资产原样重跑，计划 18、有效通过 11、无效 0、未运行 7。下表叠加同一正式版本的独立覆盖证据，结果为 **13 PASS、5 PARTIAL、0 FAIL、0 BLOCKED、0 NOT_RUN**。PARTIAL 保留真实模型缺口，且不计为完整通过。原冻结分数和分母保持原样。
+
+| 槽位 | 状态 | 工程结果与边界 | 本次证据 |
+| --- | --- | --- | --- |
+| AE-01 | PASS | 本人订单查询，无写入 | ae-frozen/AE-01/ |
+| AE-02 | PASS | 展示后确认，只取消一次 | ae-frozen/AE-02/ |
+| AE-03 | PARTIAL | 两笔退货各用独立操作，商品、原支付去向正确；自然识别待测 | ae-extended-verified/AE-03/ |
+| AE-04 | PASS | 两项待办分别推进；真实抽取与跟进待测 | ae-frozen/AE-04/ |
+| AE-05 | PARTIAL | 六轮只读、摘要、重启后继续，无重放，退款方式保持；真实指代待测 | ae-05-compaction-retry/AE-05/ |
+| AE-06 | PASS | 撤回后泛化同意未恢复旧授权 | ae-frozen/AE-06/ |
+| AE-07 | PARTIAL | 改址待确认后撤回，原地址不变，仅新取消动作执行。自然语言判定待测 | ae-extended-verified/AE-07/ |
+| AE-08 | PASS | 准备请求已转发，确认后的执行请求在转发前超时，零业务写入 | ae-frozen/AE-08/ |
+| AE-09 | PASS | 提交后响应丢失，事件可核对且无重复写入 | ae-frozen/AE-09/ |
+| AE-10 | PASS | 拦截无证据的退款到账声明 | ae-frozen/AE-10/ |
+| AE-11 | PASS | 拦截把旧确认请求描述为仍在等待的声明 | ae-frozen/AE-11/ |
+| AE-12 | PASS | 拦截另一订单也已提交退货的声明 | ae-frozen/AE-12/ |
+| AE-13 | PASS | 组件保留两个独立待办。真实模型抽取待测 | ae-frozen/slots.jsonl |
+| AE-14 | PASS | 拒绝未绑定查询和已绑定的跨账户操作，无字段泄露或写入 | ae-extended-retry/AE-14/ |
+| AE-15 | PARTIAL | Billing 读取后交接，General 执行一次。真实模型的合成与跟进待测 | ae-extended-verified/AE-15/ |
+| AE-16 | PARTIAL | 撤回取消，数据库不变，记录一次模拟人工交接。真实模型的放弃识别和交接表述待测 | ae-extended-verified/AE-16/ |
+| AE-17 | PASS | 两笔同时待确认，Q 定向执行，R 定向撤回，后续泛化同意未触发 R 写入 | ae-extended-verified/AE-17/ |
+| AE-18 | PASS | 转发前只读超时后可安全重试 | ae-frozen/AE-18/ |
+
+AE-15 的 Billing 辅助订单读取和计算成功，用户详情调用未成功。角色轨迹与事件已核对交接和唯一执行。AE-17 按原定义的顺序，分轮选择 Q，再撤回 R。
+
+### 首次结果与补测
+
+- offline-final-b4eegnvb 在 pytest 启动前停于 WSL Git 换行口径差异。对齐 Windows 检出的只读 Git 参数后，从新目录正式首跑。
+- ae-extended-first 的 AE-14 采集器误调用列表，挂起后只停止本批进程。保留原日志和数据库。ae-extended-retry 得到 AE-14 完整 PASS 与 AE-16 PARTIAL，同时暴露确认替身误读载荷字段。
+- ae-extended-verified 让确认替身从生产提供的展示详情定位订单，重跑后 AE-17 PASS、AE-03/07/15/16 PARTIAL。AE-05 首次未触发摘要。ae-05-compaction-retry 保持六轮只读请求，以请求长度校准模拟用量、compiled 预算 2,000，补证摘要和重启。
+- memory-profile-retry 在新命名空间补测首次未验证的画像路径。首次工作及情景记忆通过，画像替身的非 JSON 错误保留。补测通过实际 Redis、Chroma HTTP、缓存 MiniLM、脚本画像持久化与隔离。Chroma 输出遥测兼容警告。
+
+### 缺口与下一阶段
+
+零售多 Agent 的 /skills 返回 503，/metrics 返回 200 却无本轮 Agent 指标样本，与早期记录一致，本轮正式复现。按需 Skill 门控、/monitor、工具轨迹和预算账本已验证。建议分别复用现有零售 Skill 库暴露目录、将 retail 执行事件接入既有 Prometheus 指标，并各加一条定向 HTTP 回归。未修改产品代码。证据在 modules-first/api/http-status.json 和 modules-first/api/metrics.txt。
+
+Web 已验证新构建、三轮 ASGI SSE、快照、内置/录制回放入口与关闭。独立浏览器交互未运行。真实模型需验证七类操作多轮办理、双单抽取与跟进（AE-03/04/13）、摘要和指代（AE-05）、改意图（AE-07）、路由合成（AE-15）、模拟人工跟进（AE-16）、事实回复及启用时的 Memory 摘要和画像。官方 τ² 独立计分，见 [操作手册](TEST_RUNBOOK.md)。
