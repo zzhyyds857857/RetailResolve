@@ -37,6 +37,7 @@ class _ScriptedModel:
 
     def __init__(self):
         self.approved = False
+        self.failure = None
         self.tool = None
         self.tool_repeats = 0
         self.tool_name = "cancel_pending_order"
@@ -52,6 +53,8 @@ class _ScriptedModel:
         async def create(**kwargs):
             import json
 
+            if self.failure is not None:
+                raise self.failure
             self.sequence += 1
             block = None
             if stage == "confirm":
@@ -696,3 +699,52 @@ def test_retail_skills_api_matches_live_multi_agent_library(cancellation_runtime
         assert chat.status_code == 200
         traces = client.get("/trace/tool/" + chat.json()["request_id"]).json()["trace"]["tool_traces"]
         assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in traces)
+
+
+
+def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch):
+    from fastapi.testclient import TestClient
+    from prometheus_client.parser import text_string_to_metric_families
+
+    from api import main as api_main
+
+    _, model, _, email = cancellation_runtime
+    monkeypatch.setenv("RETAIL_MODE", "true")
+    monkeypatch.setenv("RETAIL_AGENT_MODE", "single")
+
+    def samples(client):
+        response = client.get("/metrics")
+        assert response.status_code == 200
+        return {
+            (sample.name, frozenset(sample.labels.items())): sample.value
+            for family in text_string_to_metric_families(response.text)
+            for sample in family.samples if sample.name.startswith("retail_agent_")
+        }
+
+    with TestClient(api_main.app) as client:
+        before = samples(client)
+        for address in (email, "missing-account@example.invalid"):
+            model.tool_name, model.tool = "find_user_id_by_email", {"email": address}
+            response = client.post("/chat", json={"message": f"My email is {address}.", "user_id": "client"})
+            assert response.status_code == 200
+        assert api_main._retail_runtime.mcp_client.call_count == 2
+
+        model.failure = RuntimeError("scripted model failure")
+        failure = client.post("/chat", json={"message": "Please help.", "user_id": "client"})
+        assert failure.status_code == 200
+        assert "something went wrong" in failure.json()["response"].lower()
+
+        after = samples(client)
+
+    def delta(name, **labels):
+        key = (f"retail_agent_{name}", frozenset({"mode": "single", **labels}.items()))
+        return after[key] - before.get(key, 0)
+
+    assert delta("requests_total") == 3
+    assert delta("request_outcomes_total", result="success") == 2
+    assert delta("request_outcomes_total", result="failure") == 1
+    assert delta("request_duration_seconds_count") == 3
+    assert delta("request_duration_seconds_sum") > 0
+    assert delta("tool_calls_total", tool="find_user_id_by_email", result="success") == 1
+    assert delta("tool_calls_total", tool="find_user_id_by_email", result="failure") == 1
+    assert all({name for name, _ in labels} <= {"mode", "tool", "result", "le"} for _, labels in after)
