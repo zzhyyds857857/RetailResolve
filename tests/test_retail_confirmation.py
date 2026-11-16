@@ -668,3 +668,31 @@ def test_final_reply_is_grounded_in_persisted_business_evidence(cancellation_run
             await runtime.close()
 
     asyncio.run(scenario_run())
+
+
+
+def test_retail_skills_api_matches_live_multi_agent_library(cancellation_runtime, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from api.main import app
+
+    _, model, _, _ = cancellation_runtime
+    monkeypatch.setenv("RETAIL_MODE", "true")
+    monkeypatch.setenv("RETAIL_AGENT_MODE", "multi")
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+
+    with TestClient(app) as client:
+        response = client.get("/skills")
+        assert response.status_code == 200
+        catalog = response.json()
+        assert catalog["mode"] == "on_demand"
+        assert catalog["count"] == len(catalog["skills"]) > 0
+        skill = next(item for item in catalog["skills"] if item["name"] == "cancel_pending_order")
+        assert set(skill) == {"name", "description", "tools"}
+        assert "cancel_pending_order" in skill["tools"]
+
+        model.tool_name, model.tool = "load_skill", {"name": skill["name"]}
+        chat = client.post("/chat", json={"message": "Explain how cancellation works.", "user_id": "client"})
+        assert chat.status_code == 200
+        traces = client.get("/trace/tool/" + chat.json()["request_id"]).json()["trace"]["tool_traces"]
+        assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in traces)
