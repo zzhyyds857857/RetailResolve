@@ -455,6 +455,12 @@ async def skills_summary():
             return library.summary()
         if _skill_manager is None:
             return {"mode": "inline", "count": 0, "skills": [], "errors": []}
+        summary = _skill_manager.summary()
+        skills = [
+            skill for skill in summary["skills"]
+            if skill["enabled"] and (not skill["agents"] or "retail" in skill["agents"])
+        ]
+        return {**summary, "mode": "inline", "count": len(skills), "skills": skills}
     if _skill_manager is None:
         raise HTTPException(503, "Skills 未初始化")
     return _skill_manager.summary()
@@ -467,7 +473,7 @@ async def reload_skills():
     _skill_manager.reload()
     if _orchestrator is not None:
         _orchestrator.set_skill_manager(_skill_manager)
-    return _skill_manager.summary()
+    return await skills_summary()
 
 
 @app.post("/chat", response_model=ChatResponse)

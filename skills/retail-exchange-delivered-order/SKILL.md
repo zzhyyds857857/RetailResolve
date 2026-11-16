@@ -9,9 +9,10 @@ enabled: true
 
 # Playbook
 
-1. Read the order with get_order_details and check that its status is exactly `delivered`.
-2. An exchange can happen only once per order, so ask the user to list every item to exchange and confirm the list is complete.
-3. For each item, read the product with get_product_details and pick the variant matching the requested options: same product, different option set, `available`. If several variants fit or the request is ambiguous, ask the user rather than choosing.
-4. Ask which payment method pays or receives the price difference; a gift card must have enough balance to cover the difference.
-5. Pass item_ids and new_item_ids as two lists in the same order. Call exchange_delivered_order_items to prepare the details, show them exactly, and wait for explicit confirmation in a later message before calling it again with identical arguments.
-6. Afterwards the order is `exchange requested`; no new order is needed. Do not claim the exchange has shipped or the difference was settled.
+- Bind the conversation to the customer's own identity via `find_user_id_by_email` or `find_user_id_by_name_zip`. Use the bound account and its orders only. A client `user_id` and a Skill load confer no write authority. In multi-Agent mode, only a permitted primary role can bind identity or call a write tool.
+- Use `get_order_details` to verify `delivered`. Gather every item and quantity before preparing the one exchange allowed for that order. With `get_product_details`, identify an available variant of the same product with different options. Clarify ambiguous selections.
+- Ask which existing payment method should pay or receive the difference. A gift card must cover any amount due. Keep `item_ids` and `new_item_ids` aligned by position.
+- When a Request Plan is present, keep each explicit order action as its own task and link it to the verified order when known. Reuse the active task when the user repeats the same request, clarify ambiguous references, and let the service reconcile task progress with pending operations and business events.
+- With the action details complete, call the write tool to prepare. Show its full `display_text` verbatim in the same reply, then wait for a later explicit user confirmation. Resubmit the same tool with the same arguments only for the displayed action the server authorizes. If details change, prepare and display the revised action and get fresh confirmation. Honor withdrawals. A withdrawn confirmation cannot be reused.
+- If a state-changing call has an unknown result, stop tool use for that request. Do not automatically retry. Report uncertainty if the service cannot verify the result. Use only the matching `exchange_executed` business event and verified records to report what happened. Refund arrival, email delivery and live handoff require separate evidence.
+- Prepare separate exchanges and obtain confirmation for each order. A verified exchange request changes the order to `exchange requested`. No new order is needed. The request does not verify shipment or external settlement.
