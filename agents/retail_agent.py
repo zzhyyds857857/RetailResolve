@@ -476,14 +476,18 @@ class RetailService:
         self.store.save_request_plan(client_user_id, conv_id, out["plan"], turn)
         return {"accepted": [a["action"] for a in out["accepted"]],
                 "rejected": [r["reason"] for r in out["rejected"]],
-                "clarification": out["clarification"]}
+                "clarification": out["clarification"],
+                "only_rejected_links": bool(out["rejected"]) and not ops.get("clarify")
+                and all(row["action"] == "link" for row in out["rejected"])}
 
-    def _refresh_plan(self, client_user_id, conv_id, pending, nudged=()) -> Dict[str, Any]:
+    def _refresh_plan(self, client_user_id, conv_id, pending, nudged=(), *, events=None) -> Dict[str, Any]:
         """按业务记录刷新清单进度并持久化；不改变已抽取到的轮次。"""
         from agents.retail_plan import refresh
 
         plan, processed = self.store.request_plan(client_user_id, conv_id)
-        plan = refresh(plan, self.store.list_events(client_user_id, conv_id), pending)
+        if events is None:
+            events = self.store.list_events(client_user_id, conv_id)
+        plan = refresh(plan, events, pending)
         if nudged:
             plan["nudged"] = sorted(set(plan.get("nudged") or []) | set(nudged))
         self.store.save_request_plan(client_user_id, conv_id, plan, processed)
@@ -779,15 +783,18 @@ class RetailService:
         message = request.message
         client_user_id, conv_id = request.user_id, request.conv_id
         text = str(response.content or "").strip()
+        draft = text
         meta = dict(response.meta or {})
         facts_started = time.perf_counter()
         pending_after = self.store.active_pending(client_user_id, conv_id)
-        new_events = [
-            item for item in self.store.list_events(client_user_id, conv_id)
-            if int(item["event_id"]) > first_event_id
-        ]
+        session_events = self.store.list_events(client_user_id, conv_id)
+        new_events = [item for item in session_events if int(item["event_id"]) > first_event_id]
         current_bound_user = self.store.bound_user_id(client_user_id, conv_id)
         facts_read_ms += (time.perf_counter() - facts_started) * 1000
+        plan = None
+        if self.plan_client is not None:
+            nudged = getattr(request, "plan_handoff_nudged", None) or ()
+            plan = self._refresh_plan(client_user_id, conv_id, pending_after, nudged, events=session_events)
         prepared = [
             item
             for item in pending_after
@@ -803,32 +810,17 @@ class RetailService:
             events=new_events,
             pending_before=pending_before, pending_after=pending_after, turn=turn,
             bound_user_id=current_bound_user,
-            session_events=self.store.list_events(client_user_id, conv_id),
+            session_events=session_events,
             user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
             claim_order_ids=self._mentioned_order_ids(message),
             language=self.language,
+            request_plan=plan,
+            plan_update=context["compaction"].get("plan_update"),
         )
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
         guarded.record["facts_read_ms"] = round(facts_read_ms, 3)
-        live_events.emit("guard", "response_guard", draft=text, final=guarded.text, record=guarded.record)
         text = guarded.text
-        if self.plan_client is not None:
-            from agents.retail_plan import clarification_question, reminder
-
-            nudged = getattr(request, "plan_handoff_nudged", None) or ()
-            plan = self._refresh_plan(client_user_id, conv_id, pending_after, nudged)
-            if guarded.record.get("mode") == "controlled" and not guarded.record.get("recovery_signature"):
-                # 执行结果由固定话术替代模型回复时，模型无法提及其余请求；由清单确定性补充。
-                note = reminder(plan, self.language == "en", turn, pending_after)
-                if note:
-                    text = f"{text}\n\n{note}"
-                    guarded.record["plan_reminder"] = True
-            if not guarded.record.get("recovery_signature"):
-                reason = context["compaction"].get("plan_update", {}).get("clarification")
-                question = clarification_question(reason, self.language == "en")
-                if question and question not in text:
-                    text = f"{text}\n\n{question}"
         if guarded.record.get("recovery_signature"):
             previous = self.store.last_response_guard(client_user_id, conv_id)
             same = (previous.get("turn") in (turn - 1, turn)
@@ -930,6 +922,7 @@ class RetailService:
                     memory_error = f"写入记忆失败: {ex}"
                     logger.warning(memory_error)
 
+        live_events.emit("guard", "response_guard", draft=draft, final=text, record=guarded.record)
         self.store.save_visible_turn(client_user_id, conv_id, turn, message, text, response_guard=guarded.record)
         if self.context_engine is not None and context.get("user_content"):
             # 模型看到的是守卫后的最终回复，与用户实际看到的一致。

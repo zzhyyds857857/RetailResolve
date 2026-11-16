@@ -156,8 +156,13 @@ def test_pending_and_real_execution_wait_for_an_unambiguous_goal():
     first, second = (goal["id"] for goal in plan["goals"])
     pending = [{"kind": "return", "order_id": "#W5270061", "status": "displayed", "prepared_turn": 2}]
     events = [_executed(7, "return", "#W5270061", "OP-1")]
-    assert refresh(plan, [], pending) == plan
-    assert refresh(plan, events, []) == plan
+    prepared = refresh(plan, [], pending)
+    assert prepared["goals"] == plan["goals"]
+    assert prepared["unmatched_operations"][0]["state"] == "displayed"
+    executed = refresh(plan, events, [])
+    assert executed["goals"] == plan["goals"]
+    assert executed["unmatched_operations"][0]["event_id"] == 7
+    assert executed["unmatched_operations"][0]["candidate_ids"] == sorted([first, second])
     plan = _link(plan, first, "#W5270061", "第一笔退货是订单 #W5270061。")["plan"]
     plan = _link(plan, second, "#W5782623", "第二笔退货是订单 #W5782623。", turn=3)["plan"]
     assert [g["status"] for g in refresh(plan, [], pending)["goals"]] == ["awaiting_confirmation", "open"]
@@ -166,6 +171,62 @@ def test_pending_and_real_execution_wait_for_an_unambiguous_goal():
         (first, "done", "OP-1"), (second, "open", None),
     ]
     assert refresh(plan, events, []) == plan
+    assert reminder(plan, True, 3, []).splitlines()[1] == "- Return for order #W5782623: not prepared yet"
+
+
+def test_verified_order_quotes_support_reversed_goals_and_reject_wrong_model_order():
+    first = "Return order #W5270061."
+    second = "Return order #W5782623."
+    message = first + " " + second
+    ops = {"add": [_return_goal(second), _return_goal(first, "#W5782623")]}
+    result = apply_ops(empty_plan(), ops, message, "", 1, 0)
+    assert result["rejected"][0]["reason"] == "order_conflicts_with_quote"
+    assert [g["order_id"] for g in result["plan"]["goals"]] == ["#W5782623"]
+
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(second), _return_goal(first)]}, message, "", 1, 0)["plan"]
+    # The legacy plan may have saved these verified quotes without order IDs.
+    for goal in plan["goals"]:
+        goal["order_id"] = None
+    events = [_executed(7, "return", "#W5270061", "OP-1"), _executed(11, "return", "#W5782623", "OP-2")]
+    finished = refresh(plan, events, [])
+    assert [(g["order_id"], g["done_event_id"]) for g in finished["goals"]] == [
+        ("#W5782623", 11), ("#W5270061", 7),
+    ]
+    assert refresh(plan, list(reversed(events)), []) == finished
+    assert reminder(finished, True, 3, []) == ""
+
+
+def test_shared_quote_with_two_order_ids_does_not_prove_either_model_link():
+    message = "Return both orders #W5270061 and #W5782623."
+    ops = {"add": [_return_goal(message, "#W5270061"), _return_goal(message, "#W5782623")]}
+    result = apply_ops(empty_plan(), ops, message, "", 1, 0)
+    assert result["plan"] == empty_plan()
+    assert [row["reason"] for row in result["rejected"]] == ["ambiguous_target"] * 2
+
+
+def test_unbound_goal_cannot_pick_the_first_of_two_orders_or_reuse_a_claimed_operation():
+    message = "Please return my order."
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(message)]}, message, "", 1, 0)["plan"]
+    events = [_executed(7, "return", "#W5270061", "OP-1"), _executed(11, "return", "#W5782623", "OP-2")]
+    for records in (events, list(reversed(events))):
+        ambiguous = refresh(plan, records, [])
+        assert ambiguous["goals"] == plan["goals"]
+        assert {r["order_id"] for r in ambiguous["unmatched_operations"]} == {"#W5270061", "#W5782623"}
+        assert "not prepared yet" not in reminder(ambiguous, True, 3, [])
+    finished = refresh(plan, events[:1], [])
+    new = apply_ops(finished, {"add": [_return_goal("Return order #W5782623.")]},
+                    "Return order #W5782623.", "", 3, 7)["plan"]
+    combined = refresh(new, events, [])
+    assert [(g["status"], g["done_event_id"]) for g in combined["goals"]] == [("done", 7), ("done", 11)]
+
+
+def test_event_for_an_old_preview_cannot_finish_a_new_goal():
+    quote = "Return order #W5270061."
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(quote)]}, quote, "", 4, 6)["plan"]
+    shown = {"event_type": "return_displayed", "event_id": 6, "op_id": "OP-old",
+             "order_id": "#W5270061", "payload": {"turn": 3}}
+    event = _executed(7, "return", "#W5270061", "OP-old")
+    assert refresh(plan, [shown, event], []) == plan
 
 
 def test_withdrawal_leaves_the_other_linked_goal_open():
@@ -292,11 +353,14 @@ def test_dropping_goal_cannot_resolve_ownership_of_an_earlier_event():
     message = "Drop the first return."
     plan = apply_ops(plan, {"drop": [{"id": first, "quote": message}]}, message, "", 2, 5)["plan"]
     old = _executed(5, "return", "#W5270061", "OP-1")
-    assert refresh(plan, [old], []) == plan
+    unresolved = refresh(plan, [old], [])
+    assert unresolved["goals"] == plan["goals"]
+    assert unresolved["unmatched_operations"][0]["event_id"] == 5
     new = _executed(6, "return", "#W5782623", "OP-2")
     refreshed = refresh(plan, [old, new], [])
     assert [g["status"] for g in refreshed["goals"]] == ["dropped", "done"]
     assert refreshed["goals"][1]["done_op_id"] == "OP-2"
+    assert "unmatched_operations" not in refreshed
 
 
 def test_completed_account_goal_does_not_block_a_later_account_request():

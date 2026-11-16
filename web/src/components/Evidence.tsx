@@ -19,7 +19,11 @@ interface OperationEvent {
 
 export function RequestPlan({ snapshot }: { snapshot: Snapshot | null }) {
   const t = useT();
-  const goals: Goal[] = snapshot?.state?.request_plan?.plan?.payload?.goals ?? [];
+  const plan = snapshot?.state?.request_plan?.plan?.payload;
+  const goals: Goal[] = plan?.goals ?? [];
+  const unmatched = new Set<string>(
+    (plan?.unmatched_operations ?? []).flatMap((record: { candidate_ids: string[] }) => record.candidate_ids),
+  );
   return (
     <section className="request-plan" aria-labelledby="request-plan-title">
       <div className="evidence-heading">
@@ -34,7 +38,9 @@ export function RequestPlan({ snapshot }: { snapshot: Snapshot | null }) {
                 {goal.summary && <p>{goal.summary}</p>}
                 <small><span className="mono">{goal.order_id || t("unlinked")}</span> · <code>{goal.id}</code></small>
               </div>
-              <span className={"pill " + goal.status}>{statusLabel(goal.status, t)}</span>
+              <span className={"pill " + goal.status}>
+                {unmatched.has(goal.id) ? t("orderMatchUnverified") : statusLabel(goal.status, t)}
+              </span>
             </li>
           ))}
         </ul>

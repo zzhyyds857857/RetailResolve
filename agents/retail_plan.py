@@ -118,6 +118,13 @@ def _order_ids(text: str) -> set[str]:
     return {normalize_order_id(match.group()) for match in _ORDER_TOKEN.finditer(text)}
 
 
+def _quoted_order(quote: str) -> str:
+    orders = _order_ids(quote)
+    if len(orders) == 1 and not (_NEGATED_SCOPE.search(quote) or _PLURAL_ORDERS.search(quote)):
+        return next(iter(orders))
+    return ""
+
+
 def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str, message: str, turn: int) -> str:
     if not peers:
         return ""
@@ -263,24 +270,32 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
                 kind = op["kind"] if action == "add" else goal["kind"]
                 peers = [g for g in goals if g["kind"] == kind and g["status"] in ACTIVE]
                 if action == "add":
+                    quoted_order = _quoted_order(quote) if kind != "modify_user_address" else ""
+                    if quoted_order and order_id and quoted_order != order_id:
+                        reason = "order_conflicts_with_quote"
+                    order_id = order_id or quoted_order
                     goal_id = _goal_id(turn, index, kind)
-                    reason = "duplicate" if goal_id in by_id else _add_conflict(peers, op, order_id, message, turn)
-                    if not reason and order_id and not _order_in(order_id, [message]):
-                        if peers or sum(a == "add" and isinstance(o, dict) and o.get("kind") == kind
-                                        for a, o in items[:MAX_OPS]) > 1:
+                    reason = reason or ("duplicate" if goal_id in by_id else
+                                        _add_conflict(peers, op, order_id, message, turn))
+                    if not reason and order_id and not quoted_order:
+                        multiple = peers or sum(a == "add" and isinstance(o, dict) and o.get("kind") == kind
+                                                for a, o in items[:MAX_OPS]) > 1
+                        if multiple and (not _order_in(order_id, [message]) or len(_order_ids(message)) > 1):
                             reason = "ambiguous_target"
                 elif action == "link" and goal.get("order_id"):
                     if goal["order_id"] != order_id:
                         reason = "order_already_linked"
                 elif action == "link" and any(_claim_owner(goal, g, order_id) for g in goals):
                     reason = "order_claimed_by_goal"
+                elif action == "link" and _quoted_order(goal.get("quote") or "") not in ("", order_id):
+                    reason = "order_conflicts_with_quote"
                 elif sum(g["kind"] == kind for g in goals) > 1 and not _target_matches(
                         goal, peers, _goal_positions(goals)[goal["id"]], message, previous_reply,
                         order_id, quote if action == "drop" else ""):
                     reason = "ambiguous_target"
         if reason:
             rejected.append({"action": action, "op": op, "reason": reason})
-            if reason in ("ambiguous_target", "order_already_linked", "order_claimed_by_goal"):
+            if reason in ("ambiguous_target", "order_already_linked", "order_claimed_by_goal", "order_conflicts_with_quote"):
                 clarification = "target"
             elif reason == "ambiguous_add" and not clarification:
                 clarification = "scope"
@@ -325,22 +340,19 @@ def _claim_owner(goal: Dict[str, Any], peer: Dict[str, Any], order_id: str) -> b
     return False
 
 
-def _record_goal(goals: List[Dict[str, Any]], kind: Optional[str], order_id: str, *,
-                 event_id: Optional[int] = None, prepared_turn: Optional[int] = None) -> Optional[Dict[str, Any]]:
+def _record_candidates(goals: List[Dict[str, Any]], kind: Optional[str], order_id: str, *,
+                       event_id: Optional[int] = None, prepared_turn: Optional[int] = None) -> List[Dict[str, Any]]:
     peers = [g for g in goals if g["kind"] == kind]
-    if order_id:
-        owners = [g for g in peers if g.get("order_id") == order_id]
-        exact = [g for g in owners if g["status"] in ACTIVE]
-        if owners:
-            if len(exact) != 1:
-                return None
-            goal = exact[0]
-            return goal if event_id is None or event_id > (goal.get("after_event_id") or 0) else None
+    # Older plans may still have a verified order in the quote but no order_id.
+    orders = {g["id"]: g.get("order_id") or (_quoted_order(g.get("quote") or "") if order_id else "") for g in peers}
+    owners = [g for g in peers if order_id and orders[g["id"]] == order_id]
+    if owners:
+        peers = [g for g in owners if g["status"] in ACTIVE]
+    else:
+        peers = [g for g in peers if not orders[g["id"]] and g["status"] != "done"]
 
     plausible = []
     for goal in peers:
-        if goal.get("order_id") or goal["status"] == "done":
-            continue
         if event_id is not None:
             if event_id <= (goal.get("after_event_id") or 0):
                 continue
@@ -353,9 +365,7 @@ def _record_goal(goals: List[Dict[str, Any]], kind: Optional[str], order_id: str
             if goal.get("ended_turn") is not None and prepared_turn > goal["ended_turn"]:
                 continue
         plausible.append(goal)
-    if len(plausible) == 1 and plausible[0]["status"] in ACTIVE:
-        return plausible[0]
-    return None
+    return plausible
 
 
 def refresh(plan: Dict[str, Any], events: List[Dict[str, Any]], pending: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -363,33 +373,63 @@ def refresh(plan: Dict[str, Any], events: List[Dict[str, Any]], pending: List[Di
     goals = [dict(g) for g in plan.get("goals") or []]
     claimed_ops = {g["done_op_id"] for g in goals if g.get("done_op_id")}
     claimed_events = {g["done_event_id"] for g in goals if g.get("done_event_id") is not None}
+    displayed_turns = {(e.get("op_id"), e.get("order_id"), e["event_type"]): e["payload"].get("turn")
+                       for e in events if e.get("op_id") and e["event_type"].endswith("_displayed")}
+    operations = []
     for event in events:
         kind = _event_kind(event)
         op_id = event.get("op_id")
-        if not kind or op_id in claimed_ops:
-            continue
         event_id = int(event["event_id"])
-        if event_id in claimed_events:
+        if not kind or event_id in claimed_events or op_id in claimed_ops:
             continue
-        order_id = normalize_order_id(event.get("order_id"))
-        goal = _record_goal(goals, kind, order_id, event_id=event_id)
-        if goal is not None:
-            goal.update(status="done", done_op_id=op_id, done_event_id=event_id, order_id=order_id or None)
-            claimed_events.add(event_id)
-            if op_id:
-                claimed_ops.add(op_id)
+        displayed_turn = displayed_turns.get((op_id, event.get("order_id"), f"{kind}_displayed"))
+        operations.append((kind, event.get("order_id"), op_id, "executed", event_id, displayed_turn))
+        claimed_events.add(event_id)
+        if op_id:
+            claimed_ops.add(op_id)
+    operations.extend((p.get("kind"), p.get("order_id"), p.get("op_id"), p["status"], None, p.get("prepared_turn"))
+                      for p in pending if p.get("status") in ("prepared", "displayed"))
+
+    # Evaluate candidates against the same plan before assigning any record. A first
+    # arrival cannot break a tie between different orders or same-kind requests.
+    matches = []
+    targets = {}
+    for kind, order, op_id, state, event_id, operation_turn in operations:
+        order = normalize_order_id(order)
+        candidates = _record_candidates(goals, kind, order, event_id=event_id, prepared_turn=operation_turn)
+        matches.append((candidates, kind, order, op_id, state, event_id))
+        # Older records might belong to a since-withdrawn goal. They cannot claim
+        # a live goal or make a separately identifiable later operation ambiguous.
+        if all(g["status"] in ACTIVE for g in candidates):
+            for goal in candidates:
+                targets.setdefault(goal["id"], set()).add(order)
 
     waiting = set()
-    for record in pending:
-        if record.get("status") in ("prepared", "displayed"):
-            order_id = normalize_order_id(record.get("order_id"))
-            goal = _record_goal(goals, record.get("kind"), order_id, prepared_turn=record.get("prepared_turn"))
-            if goal is not None:
-                waiting.add(goal["id"])
+    for candidates, kind, order, op_id, state, event_id in matches:
+        if len(candidates) == 1 and len(targets.get(candidates[0]["id"], ())) == 1:
+            goal = candidates[0]
+            if goal["status"] in ACTIVE:
+                if event_id is None:
+                    waiting.add(goal["id"])
+                else:
+                    goal.update(status="done", done_op_id=op_id, done_event_id=event_id, order_id=order or None)
+
+    unmatched = []
+    for candidates, kind, order, op_id, state, event_id in matches:
+        if order and (len(candidates) > 1 or any(len(targets.get(g["id"], ())) > 1 for g in candidates)):
+            candidate_ids = sorted(g["id"] for g in candidates if g["status"] in ACTIVE)
+            if candidate_ids:
+                unmatched.append({"kind": kind, "order_id": order, "op_id": op_id, "state": state,
+                                  "event_id": event_id, "candidate_ids": candidate_ids})
     for goal in goals:
         if goal["status"] in ACTIVE:
             goal["status"] = "awaiting_confirmation" if goal["id"] in waiting else "open"
-    return {**plan, "goals": goals}
+    updated = {**plan, "goals": goals}
+    if unmatched:
+        updated["unmatched_operations"] = unmatched
+    else:
+        updated.pop("unmatched_operations", None)
+    return updated
 
 
 def open_goals(plan: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -410,11 +450,13 @@ def plan_view(plan: Dict[str, Any]) -> Dict[str, Any]:
                 row["position"] = positions[goal["id"]]
             rows.append(row)
     return {"note": "Changes the customer asked for in this conversation. Status comes from the business records "
-                    "(done = carried out, awaiting_confirmation = details shown, open = not prepared yet). Work "
+                    "(done = carried out, awaiting_confirmation = awaiting approval, open = no matched operation). "
+                    "Unmatched operations are verified per order; do not guess their request IDs, claim they were "
+                    "not prepared, or ask the customer to perform them again. Work "
                     "through open items one at a time and do not end or transfer while items you can handle remain "
                     "open. Ask for the order and request position when their relationship is unclear. "
                     "This is not authorization.",
-            "items": rows}
+            "items": rows, "unmatched_operations": plan.get("unmatched_operations") or []}
 
 
 def _label(goal: Dict[str, Any], english: bool) -> str:
@@ -428,10 +470,16 @@ def reminder(plan: Dict[str, Any], english: bool, turn: int, pending: List[Dict[
     """执行结果被固定话术替换时，用确定性文字列出仍未完成的请求；不使用模型文本。"""
     shown_now = {(p.get("kind"), normalize_order_id(p.get("order_id"))) for p in pending
                  if int(p.get("prepared_turn") or 0) == turn}
+    unresolved = {goal_id for row in plan.get("unmatched_operations", []) for goal_id in row["candidate_ids"]}
     lines = []
     for goal in plan.get("goals") or []:
+        if goal["id"] in unresolved:
+            continue
         if goal["status"] == "open":
-            state = "not prepared yet" if english else "尚未准备"
+            if goal.get("order_id") or goal["kind"] == "modify_user_address":
+                state = "not prepared yet" if english else "尚未准备"
+            else:
+                state = "order not identified in the checklist" if english else "清单中尚未确定对应订单"
         elif goal["status"] == "awaiting_confirmation" and (goal["kind"], goal.get("order_id") or "") not in shown_now:
             state = "details shown earlier, awaiting your confirmation" if english else "此前已展示详情，等待您确认"
         else:
@@ -442,6 +490,24 @@ def reminder(plan: Dict[str, Any], english: bool, turn: int, pending: List[Dict[
     head = ("Still open from your earlier requests:" if english else "您此前提出、尚未完成的请求：")
     tail = ("Let me know if you would like to continue with them." if english else "如需继续办理，请告诉我。")
     return "\n".join([head, *lines, tail])
+
+
+def unmatched_note(plan: Dict[str, Any], english: bool) -> str:
+    states = {"executed": ("recorded as carried out", "已记录执行"),
+              "prepared": ("details prepared", "详情已准备"),
+              "displayed": ("details shown, awaiting confirmation", "已展示详情，等待确认")}
+    lines = []
+    for row in plan.get("unmatched_operations", []):
+        label = _label(row, english)
+        state = states[row["state"]][0 if english else 1]
+        line = f"- {label}: {state}"
+        if line not in lines:
+            lines.append(line)
+    if not lines:
+        return ""
+    head = ("I can verify these operations by order. Their links to the numbered requests are unverified:"
+            if english else "以下操作可按订单核实，和清单中各编号请求的对应关系尚未核实：")
+    return "\n".join([head, *lines])
 
 
 def handoff_feedback(goals: List[Dict[str, Any]], english: bool) -> str:
