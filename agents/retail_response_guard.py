@@ -347,6 +347,8 @@ def constrain_response(
     user_order_ids: set[str] | None = None,
     check_business_claims: bool = True,
     claim_order_ids: set[str] | None = None,
+    request_plan: dict[str, Any] | None = None,
+    plan_update: dict[str, Any] | None = None,
 ) -> GuardedResponse:
     """输入仅限服务层选出的同会话本轮事实；开放语义仍需独立复核。"""
     started = time.perf_counter()
@@ -626,6 +628,24 @@ def constrain_response(
         display = item.get("display_text") or ""
         if display and (item in prepared or display in candidate):
             text = (text + "\n\n" + display).strip()
+
+    plan_reminder = False
+    if request_plan is not None and not recovery_signature:
+        from agents.retail_plan import clarification_question, reminder, unmatched_note
+
+        update = plan_update or {}
+        reason = update.get("clarification")
+        evidence = unmatched_note(request_plan, english) if blocks else ""
+        remaining = reminder(request_plan, english, turn, pending_after) if blocks else ""
+        if evidence:
+            facts.extend({**row, "action": row["kind"], "kind": "unmatched_plan_operation",
+                          "source": "event" if row["event_id"] is not None else "pending"}
+                         for row in request_plan["unmatched_operations"])
+            if reason == "target" and update.get("only_rejected_links"):
+                reason = None
+        question = clarification_question(reason, english)
+        plan_reminder = bool(evidence or remaining)
+        text = "\n\n".join(part for part in (text, evidence, remaining, question if question not in text else "") if part)
     return GuardedResponse(text=text, record={
         "version": "u09.4", "changed": text != candidate,
         "mode": "controlled" if blocks else "checked",
@@ -634,4 +654,5 @@ def constrain_response(
         "recovery_signature": recovery_signature,
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
         "model_calls": 0,
+        **({"plan_reminder": True} if plan_reminder else {}),
     })
