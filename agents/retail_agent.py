@@ -474,11 +474,14 @@ class RetailService:
         out = apply_ops(plan, ops, message, previous, turn, after_event_id)
         live_events.emit("check", "request_plan_validate", accepted=out["accepted"], rejected=out["rejected"])
         self.store.save_request_plan(client_user_id, conv_id, out["plan"], turn)
+        rejected_links = [{key: row.get(key) for key in ("goal_id", "kind", "order_id", "reason")}
+                          for row in out["rejected"] if row["action"] == "link"]
         return {"accepted": [a["action"] for a in out["accepted"]],
                 "rejected": [r["reason"] for r in out["rejected"]],
                 "clarification": out["clarification"],
-                "only_rejected_links": bool(out["rejected"]) and not ops.get("clarify")
-                and all(row["action"] == "link" for row in out["rejected"])}
+                "rejected_links": rejected_links,
+                "only_rejected_links": bool(rejected_links) and not (ops.get("clarify") or out["accepted"])
+                and len(rejected_links) == len(out["rejected"])}
 
     def _refresh_plan(self, client_user_id, conv_id, pending, nudged=(), *, events=None) -> Dict[str, Any]:
         """按业务记录刷新清单进度并持久化；不改变已抽取到的轮次。"""

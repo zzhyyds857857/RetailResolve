@@ -629,11 +629,12 @@ def constrain_response(
         if display and (item in prepared or display in candidate):
             text = (text + "\n\n" + display).strip()
 
+    update = plan_update or {}
+    rejected_links = update.get("rejected_links") or []
     plan_reminder = False
     if request_plan is not None and not recovery_signature:
         from agents.retail_plan import clarification_question, reminder, unmatched_note
 
-        update = plan_update or {}
         reason = update.get("clarification")
         evidence = unmatched_note(request_plan, english) if blocks else ""
         remaining = reminder(request_plan, english, turn, pending_after) if blocks else ""
@@ -641,9 +642,14 @@ def constrain_response(
             facts.extend({**row, "action": row["kind"], "kind": "unmatched_plan_operation",
                           "source": "event" if row["event_id"] is not None else "pending"}
                          for row in request_plan["unmatched_operations"])
-            if reason == "target" and update.get("only_rejected_links"):
-                reason = None
-        question = clarification_question(reason, english)
+            if reason == "target" and rejected_links and update.get("only_rejected_links"):
+                covered = {(goal_id, row["kind"], row["order_id"])
+                           for row in request_plan["unmatched_operations"] for goal_id in row["candidate_ids"]}
+                if all(link["reason"] == "ambiguous_target"
+                       and (link["goal_id"], link["kind"], link["order_id"]) in covered for link in rejected_links):
+                    reason = None
+        kinds = {link["kind"] for link in rejected_links}
+        question = clarification_question(reason, english, next(iter(kinds)) if len(kinds) == 1 else None)
         plan_reminder = bool(evidence or remaining)
         text = "\n\n".join(part for part in (text, evidence, remaining, question if question not in text else "") if part)
     return GuardedResponse(text=text, record={
@@ -655,4 +661,5 @@ def constrain_response(
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
         "model_calls": 0,
         **({"plan_reminder": True} if plan_reminder else {}),
+        **({"plan_link_rejections": rejected_links} if rejected_links else {}),
     })

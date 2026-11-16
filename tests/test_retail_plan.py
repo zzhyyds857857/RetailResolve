@@ -137,6 +137,166 @@ def _link(plan, goal, order, message, previous="", turn=2):
     return apply_ops(plan, {"link": [{"id": goal, "order_id": order}]}, message, previous, turn, 0)
 
 
+def _historical_returns():
+    quote = "I need to return everything I ordered. Two orders, two payment methods."
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(quote)] * 2}, quote, "", 1, 0)["plan"]
+    events = [
+        {**_executed(4, "return", "#W5490111", "OP-cb10d28b5a3b"), "event_type": "return_requested"},
+        {**_executed(7, "return", "#W7387996", "OP-5a24d68942a2"), "event_type": "return_requested"},
+    ]
+    return plan, events
+
+
+@pytest.mark.parametrize("proposed", ["#W4123456", None, "#W5490111"])
+@pytest.mark.parametrize("quote, target_clause, reverse", [
+    ("I'd also like to return another order from the same day as #W5490111.",
+     "The order I want to return is #W4123456.", False),
+    ("我想退一笔和 #W5490111 同一天的订单", "实际要退 #W4123456。", False),
+    ("我想退一笔和 #W5490111 同一天的订单", "实际要退 #W4123456。", True),
+], ids=["archived-english", "chinese", "reversed-chinese"])
+def test_comparison_order_does_not_hide_or_bind_the_new_return(proposed, quote, target_clause, reverse):
+    plan, events = _historical_returns()
+    separator = " " if quote.endswith(".") else "，"
+    message = f"{target_clause} {quote}" if reverse else f"{quote}{separator}{target_clause}"
+    result = apply_ops(plan, {"add": [_return_goal(quote, proposed)]}, message, "", 7, 7)
+    updated = refresh(result["plan"], events + events, [])
+    assert updated["goals"][:2] == plan["goals"]
+    assert len(updated["goals"]) == 3
+    added = updated["goals"][-1]
+    assert (added["order_id"], added["status"], added["after_event_id"]) == ("#W4123456", "open", 7)
+    assert {op["event_id"] for op in updated["unmatched_operations"]} == {4, 7}
+    assert reminder(updated, True, 7, []).splitlines()[1:] == [
+        "- Return for order #W4123456: not prepared yet",
+        "Let me know if you would like to continue with them.",
+    ]
+
+
+@pytest.mark.parametrize("proposed", [None, "#W5490111"])
+def test_comparison_without_an_actual_order_preserves_the_unlinked_request(proposed):
+    plan, events = _historical_returns()
+    quote = "I'd also like to return another order from the same day as #W5490111."
+    result = apply_ops(plan, {"add": [_return_goal(quote, proposed)]}, quote, "", 7, 7)
+    updated = refresh(result["plan"], events, [])
+    assert len(updated["goals"]) == 3
+    assert (updated["goals"][-1]["order_id"], updated["goals"][-1]["status"]) == (None, "open")
+    assert {op["event_id"] for op in updated["unmatched_operations"]} == {4, 7}
+    assert "order not identified in the checklist" in reminder(updated, True, 7, [])
+
+
+def test_an_explicit_target_quote_still_keeps_the_additional_order():
+    plan, events = _historical_returns()
+    quote = "实际要退 #W4123456。"
+    message = f"我想退一笔和 #W5490111 同一天的订单，{quote}"
+    result = apply_ops(plan, {"add": [_return_goal(quote, "#W5490111")]}, message, "", 7, 7)
+    # The proposed comparison order is discarded even if the model cites the target clause.
+    updated = refresh(result["plan"], events, [])
+    assert [entry["order_id"] for entry in updated["goals"]] == [None, None, "#W4123456"]
+    assert len(updated["unmatched_operations"]) == 2
+
+
+@pytest.mark.parametrize("context", [
+    "It is another order from the same day as #W5490111.",
+    "I previously returned order #W5490111.",
+    "The return is not for order #W5490111.",
+])
+def test_context_only_order_cannot_be_linked_to_even_a_single_request(context):
+    quote = "Please return my order."
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(quote)]}, quote, "", 1, 0)["plan"]
+    result = _link(plan, plan["goals"][0]["id"], "#W5490111", context)
+    assert result["plan"] == plan
+    assert result["rejected"][0]["reason"] == "ambiguous_target"
+
+
+def test_explicit_link_survives_an_independent_historical_mention_of_the_same_order():
+    plan = _two_returns()
+    first = plan["goals"][0]["id"]
+    message = "I previously returned a different item from #W5490111. The first return is for order #W5490111."
+    result = _link(plan, first, "#W5490111", message)
+    assert result["plan"]["goals"][0]["order_id"] == "#W5490111"
+    assert not result["rejected"]
+
+
+def test_new_event_for_the_comparison_order_does_not_complete_an_unlinked_goal():
+    quote = "I'd also like to return another order from the same day as #W5490111."
+    plan = apply_ops(empty_plan(), {"add": [_return_goal(quote)]}, quote, "", 1, 0)["plan"]
+    event = _executed(7, "return", "#W5490111", "OP-comparison")
+    assert refresh(plan, [event], [])["goals"] == plan["goals"]
+
+
+@pytest.mark.parametrize("kind,scope,prior", [
+    ("modify_payment", "Please change the payment method for two orders.",
+     "Which order should I change the payment method for?"),
+    ("exchange", "Please exchange items from two orders.", "Which orders are you exchanging?"),
+])
+def test_unrelated_historical_returns_do_not_suppress_clarification(tmp_path, kind, scope, prior):
+    from agents.agent_orchestrator import AgentResponse, AgentType
+    from agents.retail_agent import RetailService
+    from api.web_console import WebSession, run_turn
+    from evaluation.harness.config import SEED_PATH
+    from mcp_tools.retail_store import RetailStore
+
+    if not SEED_PATH.is_file():
+        pytest.skip("requires the local retail seed")
+    store = RetailStore(tmp_path / "retail.sqlite", SEED_PATH, language="en")
+    client, conv = "client", "conv"
+    bound = store.find_user_by_email(client, conv, "mia.garcia2723@example.com")
+    assert bound["success"]
+    user_id = store.bound_user_id(client, conv)
+    plan, returns = _historical_returns()
+    with store._tx() as conn:
+        for event in returns:
+            store._event(conn, client, conv, user_id, event["event_type"], event["payload"],
+                         event["order_id"], event["op_id"])
+    watermark = store.list_events(client, conv)[-1]["event_id"]
+    plan = apply_ops(plan, {"add": [{"kind": kind, "quote": scope}] * 2}, scope, "", 2, watermark)["plan"]
+    target = plan["goals"][-1]["id"]
+    for _ in range(2):
+        store.begin_turn(client, conv)
+    store.save_request_plan(client, conv, plan, 2)
+    store.save_visible_turn(client, conv, 2, scope, prior)
+
+    async def create(**_kwargs):
+        proposal = {"link": [{"id": target, "order_id": "#W6000011"}]}
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(proposal))],
+                               stop_reason="end_turn")
+
+    async def handle(_request):
+        # Same controlled Guard path as the archived probe. No business write is performed.
+        with store._tx() as conn:
+            store._event(conn, client, conv, user_id, "modify_user_address_executed",
+                         {"kind": "modify_user_address"}, op_id="OP-review")
+        return AgentResponse(agent_type=AgentType.RETAIL, success=True, content="Account updated.", latency_ms=0)
+
+    service = RetailService(store, SimpleNamespace(handle=handle), language="en",
+                            plan_client=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    runtime = SimpleNamespace(service=service, ledger=SimpleNamespace(summary=lambda: {"spent_cny": 0.0}))
+    session = WebSession("review", "single", "en", tmp_path, runtime, client, conv, turn=2)
+    session.snapshot = session.read_snapshot()
+
+    async def web_events():
+        queue = await run_turn(session, "#W6000011")
+        events = []
+        while (event := await queue.get()) is not None:
+            events.append(event)
+        return events
+
+    emitted = asyncio.run(web_events())
+    result = emitted[-1]
+    assert result["type"] == "turn_end" and result["success"]
+    text = result["response"]
+    assert "Which request do you mean" in text
+    assert ("for the order payment change?" if kind == "modify_payment" else "for the exchange?") in text
+    assert "recorded as carried out" in text
+    after, _ = store.request_plan(client, conv)
+    assert after["goals"][-1]["order_id"] is None and after["goals"][-1]["status"] == "open"
+    assert all(target not in event["candidate_ids"] for event in after["unmatched_operations"])
+    response_event = next(e for e in emitted if e.get("name") == "response_guard")
+    assert response_event["data"]["final"] == text == store.visible_history(client, conv)[-1]["content"]
+    assert result["response_guard"]["plan_link_rejections"] == [
+        {"goal_id": target, "kind": kind, "order_id": "#W6000011", "reason": "ambiguous_target"},
+    ]
+
+
 def test_orders_are_linked_to_the_referenced_goals_without_changing_ids():
     plan = _two_returns()
     first, second = (goal["id"] for goal in plan["goals"])

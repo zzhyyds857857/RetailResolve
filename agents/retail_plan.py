@@ -85,6 +85,33 @@ _KEEP_INTENT = re.compile(
     r"|保留|(?:不(?:要|用)?|别)(?:撤回|撤销|作废|取消[^，。！？；,.;!?\d]{0,8}(?:退货|换货|请求|申请))", re.I,
 )
 _ORDER_TOKEN = re.compile(r"(?<![A-Z0-9])[#＃]?W\d+(?![A-Z0-9])", re.I)
+_COMPARISON = re.compile(
+    r"\b(?:same\b.{0,32}\bas|(?:different|similar)\b.{0,32}\b(?:from|to|than)|compared (?:to|with)|unlike)\b"
+    r"|(?:和|与|跟).{0,32}(?:同一天|同日|相同|类似|相比)|(?:相比|比照|作为参照)",
+    re.I,
+)
+_ORDER_HISTORY = re.compile(
+    r"\b(?:previously|already|earlier|last time|(?:returned|exchanged|cancelled|canceled) (?:the |my )?order)\b"
+    r"|此前|之前|先前|上次|曾经|已经",
+    re.I,
+)
+_TARGET_CLARIFIER = re.compile(
+    r"\b(?:actually|to be clear|i mean|the order i (?:want|need) to)\b|实际|确切|我指的是|我要处理的是", re.I,
+)
+_REQUEST_ACTIONS = {
+    "return": re.compile(r"\breturn\b|退货|退掉|退(?!款)", re.I),
+    "exchange": re.compile(r"\bexchange\b|换货|换成", re.I),
+    "cancel": re.compile(r"\bcancel\b|取消", re.I),
+    "modify_items": re.compile(r"\b(?:items?|swap|replace)\b|商品|物品|换成", re.I),
+    "modify_address": re.compile(r"\baddress\b|地址", re.I),
+    "modify_payment": re.compile(r"\bpayment\b|支付", re.I),
+}
+_TARGET_PREFIX = re.compile(
+    r"(?:\b(?:return|exchange|cancel|change|modify|update)(?:\s+is)?\s+(?:(?:the|my|this|that)\s+)?(?:order\s+)?"
+    r"|\b(?:for|on|in|from|of)\s+(?:(?:the|my|this|that)\s+)?order\s+"
+    r"|(?:退货|退掉|退|换货|取消|修改|更改)\s*(?:订单号?|这笔订单|这单)?)\s*$",
+    re.I,
+)
 
 
 def _numbers(pattern: re.Pattern, words: Dict[str, int], text: str) -> set[int]:
@@ -118,14 +145,31 @@ def _order_ids(text: str) -> set[str]:
     return {normalize_order_id(match.group()) for match in _ORDER_TOKEN.finditer(text)}
 
 
-def _quoted_order(quote: str) -> str:
+def _reference_scope(clause: str) -> bool:
+    return bool(_NEGATED_SCOPE.search(clause) or _COMPARISON.search(clause) or _ORDER_HISTORY.search(clause))
+
+
+def _target_orders(text: str) -> set[str]:
+    return {order for clause in _CLAUSE.split(text) if not _reference_scope(clause)
+            for order in _order_ids(clause)}
+
+
+def _quoted_order(quote: str, kind: str) -> str:
+    action = _REQUEST_ACTIONS.get(kind)
     orders = _order_ids(quote)
-    if len(orders) == 1 and not (_NEGATED_SCOPE.search(quote) or _PLURAL_ORDERS.search(quote)):
+    if len(orders) == 1 and action and action.search(quote) and not (
+        _reference_scope(quote) or _PLURAL_ORDERS.search(quote)
+    ) and any(_TARGET_PREFIX.search(quote[:match.start()]) for match in _ORDER_TOKEN.finditer(quote)):
         return next(iter(orders))
     return ""
 
 
-def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str, message: str, turn: int) -> str:
+def _quote_scope(quote: str, message: str) -> str:
+    fragment = quote.strip(" .!?;，。！？；,")
+    return " ".join(clause for clause in _CLAUSE.split(message) if quoted(fragment, clause)) or quote
+
+
+def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str, scope: str, turn: int) -> str:
     if not peers:
         return ""
     if order_id and any(g.get("order_id") == order_id for g in peers):
@@ -136,8 +180,6 @@ def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str
         return "duplicate"
 
     quote = str(op["quote"])
-    clauses = [clause for clause in _CLAUSE.split(message) if quoted(quote.strip(" .!?;，。！？；,"), clause)]
-    scope = " ".join(clauses) or quote
     same_turn = all(g.get("turn") == turn for g in peers)
     plural = _numbers(_PLURAL_ORDERS, _CARDINALS, scope)
     negated = _NEGATED_SCOPE.search(scope)
@@ -150,7 +192,8 @@ def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str
         return "ambiguous_add"
     same_clause = any(g.get("turn") == turn and quoted(str(g.get("quote") or "").strip(" .!?;，。！？；,"), scope)
                       for g in peers)
-    if _EXTRA_ORDER.search(scope) and not same_clause:
+    separate_comparison = _COMPARISON.search(scope) and _order_ids(scope) and re.search(r"一[笔单份]", scope)
+    if not same_clause and (_EXTRA_ORDER.search(scope) or separate_comparison):
         return ""
     positions = _numbers(_POSITION, _ORDINALS, scope)
     earlier = set().union(*(_numbers(_POSITION, _ORDINALS, g.get("quote") or "") for g in peers))
@@ -175,15 +218,15 @@ def _target_matches(goal: Dict[str, Any], peers: List[Dict[str, Any]], position:
             return bool(goal.get("order_id")) and orders == {goal["order_id"]}
         return references == {position}
 
-    orders = _order_ids(message)
+    orders = _target_orders(message)
     if order_id in orders:
         references = set()
         target_orders = set()
         for clause in _CLAUSE.split(message):
             clause_orders = _order_ids(clause)
             positions = _numbers(_POSITION, _ORDINALS, clause)
-            if _NEGATED_SCOPE.search(clause):
-                if order_id in clause_orders:
+            if _reference_scope(clause):
+                if order_id in clause_orders and _NEGATED_SCOPE.search(clause):
                     return False
                 continue
             if order_id in clause_orders:
@@ -209,13 +252,17 @@ def _target_matches(goal: Dict[str, Any], peers: List[Dict[str, Any]], position:
     return _numbers(_POSITION, _ORDINALS, scoped_questions) == {position}
 
 
-def clarification_question(reason: Optional[str], english: bool) -> str:
+def clarification_question(reason: Optional[str], english: bool, kind: Optional[str] = None) -> str:
     if reason == "scope":
         return ("Is this about a request already on your list, or is it for another order?" if english
                 else "你是在继续办理已有的请求，还是还有另一笔订单需要处理？")
     if reason == "target":
-        return ("Which request do you mean, for example the first or second return? Please include the order number if you know it."
-                if english else "你指的是哪项请求，例如第一笔还是第二笔退货？如果知道订单号，请一并提供。")
+        label = _LABELS.get(kind or "")
+        if english:
+            action = f" for the {label[0].lower()}" if label else ""
+            return f"Which request do you mean{action}? Please include the order number if you know it."
+        action = f"的{label[1]}" if label else ""
+        return f"你指的是哪项{action}请求？如果知道订单号，请一并提供。"
     return ""
 
 
@@ -241,6 +288,9 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
     by_id = {g["id"]: g for g in goals}
     accepted, rejected = [], []
     texts = [message, previous_reply]
+    mentioned_now = _order_ids(message)
+    targets_now = _target_orders(message)
+    targets_before = _target_orders(previous_reply)
     items = [(action, op) for action in ("add", "drop", "link") for op in ops.get(action) or []]
     clarify = ops.get("clarify")
     clarification = ""
@@ -269,32 +319,60 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
             else:
                 kind = op["kind"] if action == "add" else goal["kind"]
                 peers = [g for g in goals if g["kind"] == kind and g["status"] in ACTIVE]
+                reference_only = order_id and order_id not in (
+                    targets_now if order_id in mentioned_now else targets_before
+                )
                 if action == "add":
-                    quoted_order = _quoted_order(quote) if kind != "modify_user_address" else ""
-                    if quoted_order and order_id and quoted_order != order_id:
+                    scope = _quote_scope(quote, message)
+                    cited_orders = _order_ids(scope)
+                    quoted_order = _quoted_order(scope, kind) if order_id or _order_ids(quote) else ""
+                    comparative = bool(_COMPARISON.search(scope) and cited_orders)
+                    if quoted_order and _TARGET_CLARIFIER.search(scope):
+                        action_words = _REQUEST_ACTIONS[kind]
+                        scope = " ".join([scope, *(clause for clause in _CLAUSE.split(message)
+                                                  if _COMPARISON.search(clause) and _order_ids(clause)
+                                                  and action_words.search(clause))])
+                    if comparative:
+                        # Only an explicit clarification of the same action can
+                        # select a target outside the cited comparison clause.
+                        clarified = {_quoted_order(clause, kind) for clause in _CLAUSE.split(message)
+                                     if _TARGET_CLARIFIER.search(clause)} - {""}
+                        order_id = next(iter(clarified)) if len(clarified) == 1 else ""
+                        quoted_order = order_id
+                    elif reference_only or (cited_orders == {order_id} and not quoted_order):
+                        order_id = quoted_order
+                    elif quoted_order and order_id and quoted_order != order_id:
                         reason = "order_conflicts_with_quote"
                     order_id = order_id or quoted_order
                     goal_id = _goal_id(turn, index, kind)
                     reason = reason or ("duplicate" if goal_id in by_id else
-                                        _add_conflict(peers, op, order_id, message, turn))
+                                        _add_conflict(peers, op, order_id, scope, turn))
                     if not reason and order_id and not quoted_order:
                         multiple = peers or sum(a == "add" and isinstance(o, dict) and o.get("kind") == kind
                                                 for a, o in items[:MAX_OPS]) > 1
                         if multiple and (not _order_in(order_id, [message]) or len(_order_ids(message)) > 1):
                             reason = "ambiguous_target"
+                    if not reason and comparative and not order_id:
+                        clarification = "target"
                 elif action == "link" and goal.get("order_id"):
                     if goal["order_id"] != order_id:
                         reason = "order_already_linked"
                 elif action == "link" and any(_claim_owner(goal, g, order_id) for g in goals):
                     reason = "order_claimed_by_goal"
-                elif action == "link" and _quoted_order(goal.get("quote") or "") not in ("", order_id):
+                elif action == "link" and reference_only:
+                    reason = "ambiguous_target"
+                elif action == "link" and _quoted_order(goal.get("quote") or "", kind) not in ("", order_id):
                     reason = "order_conflicts_with_quote"
                 elif sum(g["kind"] == kind for g in goals) > 1 and not _target_matches(
                         goal, peers, _goal_positions(goals)[goal["id"]], message, previous_reply,
                         order_id, quote if action == "drop" else ""):
                     reason = "ambiguous_target"
         if reason:
-            rejected.append({"action": action, "op": op, "reason": reason})
+            rejection = {"action": action, "op": op, "reason": reason}
+            if action == "link":
+                rejection.update(goal_id=op.get("id"), kind=goal["kind"] if goal else None,
+                                 order_id=order_id or None)
+            rejected.append(rejection)
             if reason in ("ambiguous_target", "order_already_linked", "order_claimed_by_goal", "order_conflicts_with_quote"):
                 clarification = "target"
             elif reason == "ambiguous_add" and not clarification:
@@ -306,6 +384,7 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
                     "status": "open", "after_event_id": int(after_event_id)}
             goals.append(goal)
             by_id[goal_id] = goal
+            op = {**op, "order_id": goal["order_id"]}
         elif action == "drop":
             goal.update(status="dropped", ended_turn=turn, ended_after_event_id=after_event_id, end_quote=quote[:240])
         else:
@@ -344,7 +423,8 @@ def _record_candidates(goals: List[Dict[str, Any]], kind: Optional[str], order_i
                        event_id: Optional[int] = None, prepared_turn: Optional[int] = None) -> List[Dict[str, Any]]:
     peers = [g for g in goals if g["kind"] == kind]
     # Older plans may still have a verified order in the quote but no order_id.
-    orders = {g["id"]: g.get("order_id") or (_quoted_order(g.get("quote") or "") if order_id else "") for g in peers}
+    orders = {g["id"]: g.get("order_id") or (_quoted_order(g.get("quote") or "", g["kind"]) if order_id else "")
+              for g in peers}
     owners = [g for g in peers if order_id and orders[g["id"]] == order_id]
     if owners:
         peers = [g for g in owners if g["status"] in ACTIVE]
@@ -353,6 +433,9 @@ def _record_candidates(goals: List[Dict[str, Any]], kind: Optional[str], order_i
 
     plausible = []
     for goal in peers:
+        quote = goal.get("quote") or ""
+        if not owners and order_id in _order_ids(quote) and _reference_scope(quote):
+            continue
         if event_id is not None:
             if event_id <= (goal.get("after_event_id") or 0):
                 continue
