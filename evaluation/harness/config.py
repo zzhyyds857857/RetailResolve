@@ -11,9 +11,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _path(name: str, default: Path) -> Path:
+def _path(name: str, default: Path, *, resolve_symlinks: bool = True) -> Path:
     value = os.getenv(name, "").strip()
-    return Path(value).expanduser().resolve() if value else default
+    if not value:
+        return default
+    path = Path(value).expanduser()
+    return path.resolve() if resolve_symlinks else path.absolute()
 
 
 TAU_DATA = _path("HARNESS_TAU_DATA", ROOT / "evaluation" / "data" / "tau_retail" / "upstream_data")
@@ -21,7 +24,11 @@ TAU_RETAIL_DIR = TAU_DATA / "tau2" / "domains" / "retail"
 TAU_TASKS = TAU_RETAIL_DIR / "tasks.json"
 SEED_PATH = _path("HARNESS_SEED_PATH", TAU_RETAIL_DIR / "db.json")
 POLICY_PATH = _path("HARNESS_POLICY_PATH", TAU_RETAIL_DIR / "policy.md")
-TAU_PYTHON = _path("HARNESS_TAU_PYTHON", ROOT / ".venv-tau" / "Scripts" / "python.exe")
+# Launch the venv entry so Python can find its pyvenv.cfg.
+TAU_PYTHON = _path(
+    "HARNESS_TAU_PYTHON", ROOT / ".venv-tau" / "Scripts" / "python.exe",
+    resolve_symlinks=False,
+)
 USER_WORKER = ROOT / "evaluation" / "tau_user_worker.py"
 EVAL_WORKER = ROOT / "evaluation" / "tau_eval_worker.py"
 DATASETS = _path("HARNESS_DATASETS", ROOT / "evaluation" / "data" / "harness")
