@@ -36,6 +36,7 @@ from agents.retail_hooks import single_agent_hooks
 from agents.retail_response_guard import constrain_response
 from mcp_tools.retail_store import RetailStore, SupportStateError, withdrawal_targets
 from monitor import live_events
+from monitor.retail_metrics import observe_request
 
 logger = logging.getLogger(__name__)
 
@@ -386,20 +387,25 @@ class RetailService:
         client_user_id: str,
         conv_id: str,
     ) -> RetailTurnResult:
-        text = str(message or "").strip()
-        if not text:
-            raise ValueError("message 不能为空")
-        if len(text) > self.max_message_chars:
-            raise ValueError(
-                f"message 超过 {self.max_message_chars} 字符上限；"
-                "请缩短输入后重试。"
-            )
-        # 获取会话锁
-        # 同一个用户的同一个会话，在当前进程内一次只处理一个请求。
-        async with self._lock_for(client_user_id, conv_id):
-            if self.workflow is not None:
-                return await self.workflow.handle_turn(text, client_user_id, conv_id)
-            return await self._handle_turn_locked(text, client_user_id, conv_id)
+        mode = "multi" if hasattr(self.agent, "orchestrator") else "single"
+        with observe_request(mode) as finish:
+            text = str(message or "").strip()
+            if not text:
+                raise ValueError("message 不能为空")
+            if len(text) > self.max_message_chars:
+                raise ValueError(
+                    f"message 超过 {self.max_message_chars} 字符上限；"
+                    "请缩短输入后重试。"
+                )
+            # 获取会话锁
+            # 同一个用户的同一个会话，在当前进程内一次只处理一个请求。
+            async with self._lock_for(client_user_id, conv_id):
+                if self.workflow is not None:
+                    result = await self.workflow.handle_turn(text, client_user_id, conv_id)
+                else:
+                    result = await self._handle_turn_locked(text, client_user_id, conv_id)
+            finish(result.success)
+            return result
 
     async def _handle_turn_locked(
         self,

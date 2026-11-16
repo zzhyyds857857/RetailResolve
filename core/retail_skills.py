@@ -66,6 +66,17 @@ class RetailSkillLibrary:
         # 未被任何 Skill 认领的章节常驻；认领章节只在加载后出现。
         self.base_sections = [title for title in self.sections if title not in claimed]
 
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "mode": "on_demand",
+            "count": len(self.skills),
+            "skills": [
+                {"name": skill.name, "description": skill.description, "tools": list(skill.tools)}
+                for skill in self.skills.values()
+            ],
+            "errors": [],
+        }
+
     def bound_skills(self, tool: str) -> List[str]:
         return [s.name for s in self.skills.values() if tool in s.tools]
 

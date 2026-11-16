@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from agents.tools import validate_tool_input
 from monitor import live_events
+from monitor.retail_metrics import observe_tool
 
 logger = logging.getLogger(__name__)
 
@@ -252,13 +253,17 @@ async def _run_tool_loop(
                     else:
                         try:
                             # 调用注册的 Python Handler
-                            value = spec.handler(req, args)
-                            # 如果 Handler 返回的是可等待对象，就等待异步执行结果
-                            if inspect.isawaitable(value):
-                                value = await value
+                            handler_success = False
+                            try:
+                                value = spec.handler(req, args)
+                                if inspect.isawaitable(value):
+                                    value = await value
+                                if isinstance(value, dict) and "success" in value:
+                                    result_success = bool(value.get("success"))
+                                handler_success = result_success is not False
+                            finally:
+                                observe_tool(name, handler_success)
                             tools_used.append(name)
-                            if isinstance(value, dict) and "success" in value:
-                                result_success = bool(value.get("success"))
                             for hook in hooks:
                                 hook.post_tool(ctx, name, args, value)
                         except Exception as ex:

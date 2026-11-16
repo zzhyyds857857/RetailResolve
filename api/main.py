@@ -449,6 +449,12 @@ async def health():
 
 @app.get("/skills", tags=["Skills"])
 async def skills_summary():
+    if _retail_runtime is not None:
+        library = _retail_runtime.service.skill_library
+        if library is not None:
+            return library.summary()
+        if _skill_manager is None:
+            return {"mode": "inline", "count": 0, "skills": [], "errors": []}
     if _skill_manager is None:
         raise HTTPException(503, "Skills 未初始化")
     return _skill_manager.summary()
