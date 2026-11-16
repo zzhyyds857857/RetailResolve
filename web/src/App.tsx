@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, type ReplayItem, type Scenario } from "./api";
-import { LangContext, type Lang, useT } from "./i18n";
+import { LangContext, type Lang, turnLabel, useT } from "./i18n";
 import { countKinds, emptyState, pendingActions, reducer, type GraphSpec, type LiveEvent } from "./model";
 import { ChatPanel } from "./components/ChatPanel";
 import { DbPanel } from "./components/DbPanel";
@@ -53,6 +53,10 @@ export default function App() {
 
 function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   const t = useT();
+  useEffect(() => {
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    document.title = "RetailResolve · " + t("brandSubtitle");
+  }, [lang]);
   const [state, rawDispatch] = useReducer(reducer, emptyState);
   const dispatch = useCallback((event: LiveEvent) => rawDispatch({ type: "event", event }), []);
   const reset = useCallback(() => rawDispatch({ type: "reset" }), []);
@@ -166,8 +170,8 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       <button className="btn" onClick={() => replay.setPlaying(!replay.playing)}>{replay.playing ? `❚❚ ${t("pause")}` : `▶ ${t("play")}`}</button>
       <button className="btn" onClick={replay.restart}>↺</button>
       <div className="progress"><i style={{ width: `${replay.events.length ? (replay.index / replay.events.length) * 100 : 0}%` }} /></div>
-      <div className="seg">
-        {[1, 2, 4].map((s) => <button key={s} className={replay.speed === s ? "on" : ""} onClick={() => replay.setSpeed(s)}>{s}×</button>)}
+      <div className="seg" role="group" aria-label={t("speed")}>
+        {[1, 2, 4].map((s) => <button key={s} className={replay.speed === s ? "on" : ""} aria-pressed={replay.speed === s} onClick={() => replay.setSpeed(s)}>{s}×</button>)}
       </div>
     </div>
   );
@@ -175,39 +179,64 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><img src="/logo.svg" alt="" /><b>OrderWeave</b><span>{t("console")}</span></div>
-        <div className="seg">
-          <button className={source === "live" ? "on" : ""} onClick={() => switchSource("live")}>{t("live")}</button>
-          <button className={source === "replay" ? "on" : ""} onClick={() => switchSource("replay")}>{t("replay")}</button>
+        <a className="brand" href="#conversation">
+          <img src="/logo.svg" alt="" width="40" height="40" />
+          <div><h1>RetailResolve</h1><small>{t("brandSubtitle")}</small></div>
+        </a>
+        <nav className="workspace-nav" aria-label={t("workspace")}>
+          <a href="#conversation">{t("conversation")}</a>
+          <a href="#business-evidence">{t("database")}</a>
+          <a href="#execution-trace">{t("trace")}</a>
+        </nav>
+        <div className="seg language-switch" role="group" aria-label={t("language")}>
+          <button className={lang === "en" ? "on" : ""} aria-pressed={lang === "en"} onClick={() => setLang("en")}>EN</button>
+          <button className={lang === "zh" ? "on" : ""} aria-pressed={lang === "zh"} onClick={() => setLang("zh")}>中文</button>
         </div>
-        {source === "live" ? (
-          <div className="seg">
-            <button className={mode === "single" ? "on" : ""} disabled={busy} onClick={() => newSession("single")}>{t("single")}</button>
-            <button className={mode === "multi" ? "on" : ""} disabled={busy} onClick={() => newSession("multi")}>{t("multi")}</button>
-          </div>
-        ) : (
-          <select className="select" value={replayKey} onChange={(e) => setReplayKey(e.target.value)} title={t("replayHint")}>
-            {!replays.length && <option value="">{t("replayPick")}</option>}
-            {replays.map((r) => (
-              <option key={`${r.source}/${r.name}`} value={`${r.source}/${r.name}`}>
-                {r.source === "builtin" ? "★ " : ""}{r.name} · {r.turns}T
-              </option>
-            ))}
-          </select>
-        )}
-        <div className="spacer" />
-        <div className={"status-dot" + (running ? "" : " idle")}><i />{running ? `${t("turn") === "第" ? `第 ${last.n} 轮` : `Turn ${last.n}`} · ${t("running")}` : mode === "single" ? t("single") : t("multi")}</div>
-        <div className="meter">
-          <span>{t("turns")} <b>{turns.length}</b></span>
-          <span>{t("modelCalls")} <b>{modelCalls}</b></span>
-          <span>{t("cost")} <b className="mono">¥{state.cost.toFixed(3)}</b></span>
-        </div>
-        <div className="seg">
-          <button className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>EN</button>
-          <button className={lang === "zh" ? "on" : ""} onClick={() => setLang("zh")}>中</button>
-        </div>
-        {source === "live" && <button className="btn" disabled={busy} onClick={() => newSession()}>↺ {t("newSession")}</button>}
       </header>
+
+      <div className="workspace-toolbar">
+        <div className="toolbar-controls">
+          <div className="control">
+            <span>{t("source")}</span>
+            <div className="seg" role="group" aria-label={t("source")}>
+              <button className={source === "live" ? "on" : ""} aria-pressed={source === "live"} onClick={() => switchSource("live")}>{t("live")}</button>
+              <button className={source === "replay" ? "on" : ""} aria-pressed={source === "replay"} onClick={() => switchSource("replay")}>{t("replay")}</button>
+            </div>
+          </div>
+          {source === "live" ? (
+            <div className="control">
+              <span>{t("agentMode")}</span>
+              <div className="seg" role="group" aria-label={t("agentMode")}>
+                <button className={mode === "single" ? "on" : ""} aria-pressed={mode === "single"} disabled={busy} onClick={() => newSession("single")}>{t("single")}</button>
+                <button className={mode === "multi" ? "on" : ""} aria-pressed={mode === "multi"} disabled={busy} onClick={() => newSession("multi")}>{t("multi")}</button>
+              </div>
+            </div>
+          ) : (
+            <label className="control recording-control">
+              <span>{t("replayPick")}</span>
+              <select className="select" value={replayKey} onChange={(e) => setReplayKey(e.target.value)} title={t("replayHint")}>
+                {!replays.length && <option value="">{t("replayPick")}</option>}
+                {replays.map((r) => (
+                  <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
+                    {t(r.source)} · {r.name} · {r.turns} {t("turns")}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <div className="toolbar-status">
+          <div className={"status-dot" + (running ? "" : " idle")}><i />
+            {running && last ? turnLabel(lang, last.n) + " · " + t("running") : source === "replay" && replay.playing ? t("replaying") : t("ready")}
+          </div>
+          <dl className="meter">
+            <div><dt>{t("turns")}</dt><dd>{turns.length}</dd></div>
+            <div><dt>{t("modelCalls")}</dt><dd>{modelCalls}</dd></div>
+            <div><dt>{t("cost")}</dt><dd className="mono">¥{state.cost.toFixed(3)}</dd></div>
+          </dl>
+          {source === "live" && <button className="btn primary" disabled={busy} onClick={() => newSession()}>+ {t("newSession")}</button>}
+        </div>
+      </div>
 
       <main className="columns">
         <ChatPanel greeting={state.session?.greeting || greeting} turns={turns} live={source === "live"} busy={busy || running}
@@ -219,14 +248,17 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           onViewTurn={(n) => setPinnedSnap(n === liveTurn ? null : n)} liveTurn={liveTurn}
           sessionId={source === "live" ? state.session?.id : undefined} flashSeq={flashSeq} />
 
-        <section className="col">
-          <div className="col-h"><h2>{t("trace")}</h2><small>LangGraph · {mode === "single" ? t("single") : t("multi")}</small></div>
+        <section className="col trace-panel" id="execution-trace" aria-labelledby="trace-title">
+          <div className="col-h">
+            <span className="panel-icon trace-icon" aria-hidden="true">↳</span>
+            <div><h2 id="trace-title">{t("trace")}</h2><small>LangGraph · {t(mode === "single" ? "single" : "multi")}</small></div>
+          </div>
           <GraphView graph={graph} turn={traceTurn} />
           {turns.length > 0 && (
             <div className="turn-tabs">
               {turns.map((x) => (
-                <button key={x.n} className={x.n === traceTurn?.n ? "on" : ""} onClick={() => setPinnedTurn(x.n === liveTurn ? null : x.n)}>
-                  {x.running && <span className="spin" />}{lang === "zh" ? `第 ${x.n} 轮` : `Turn ${x.n}`}
+                <button key={x.n} className={x.n === traceTurn?.n ? "on" : ""} aria-pressed={x.n === traceTurn?.n} onClick={() => setPinnedTurn(x.n === liveTurn ? null : x.n)}>
+                  {x.running && <span className="spin" />}{turnLabel(lang, x.n)}
                 </button>
               ))}
             </div>
@@ -237,7 +269,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           </div>
         </section>
       </main>
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" role="alert">{toast}</div>}
     </div>
   );
 }

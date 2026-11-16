@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import type { Turn } from "../model";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { PendingAction, Turn } from "../model";
 import { countKinds } from "../model";
 import type { Scenario } from "../api";
-import { useT, LangContext } from "../i18n";
-import { useContext } from "react";
+import { LangContext, operationLabel, turnLabel, useT } from "../i18n";
 
 /** 打字机效果：新到达的回复逐字显示；回放或历史消息直接完整显示。 */
 function Reveal({ text, animate }: { text: string; animate: boolean }) {
@@ -25,7 +24,7 @@ export function ChatPanel(props: {
   greeting: string; turns: Turn[]; live: boolean; busy: boolean; starting: boolean;
   scenarios: Scenario[]; scenario: Scenario | null; onScenario: (s: Scenario) => void;
   onSend: (text: string) => void; selected: number; onSelect: (n: number) => void;
-  pending: any[]; replayBar?: React.ReactNode; pendingMessage?: string;
+  pending: PendingAction[]; replayBar?: ReactNode; pendingMessage?: string;
 }) {
   const t = useT();
   const lang = useContext(LangContext);
@@ -54,27 +53,28 @@ export function ChatPanel(props: {
   };
 
   return (
-    <section className="col">
+    <section className="col chat-panel" id="conversation" aria-labelledby="conversation-title">
       <div className="col-h">
-        <h2>{t("conversation")}</h2>
-        {props.scenario && <small>{props.scenario.title[lang]}</small>}
+        <span className="panel-icon chat-icon" aria-hidden="true">···</span>
+        <div><h2 id="conversation-title">{t("conversation")}</h2><small>{props.scenario?.title[lang] ?? t("sandbox")}</small></div>
+        <span className="chip plain panel-meta">{t(props.live ? "live" : "replay")}</span>
       </div>
-      <div className="col-b" ref={body}>
+      <div className="col-b chat-log" ref={body}>
         {props.scenario && (
           <div className="persona">
             <div className="avatar">{props.scenario.persona.name.split(" ").map((w) => w[0]).join("")}</div>
-            <div><b>{props.scenario.persona.name}</b><p>zip {props.scenario.persona.zip} · {props.scenario.persona.email}</p></div>
+            <div><b>{props.scenario.persona.name}</b><p>{t("zip")} {props.scenario.persona.zip} · {props.scenario.persona.email}</p></div>
           </div>
         )}
+        <p className="speaker">{t("agent")}</p>
         <div className="msg bot">{props.greeting}</div>
         {props.live && !props.turns.length && !props.scenario && (
           <>
-            <div className="empty" style={{ padding: "8px 0 10px" }}>{t("startHint")}</div>
+            <p className="start-hint">{t("startHint")}</p>
             <div className="scenarios">
               {props.scenarios.map((s) => (
                 <button key={s.id} className="scenario" onClick={() => props.onScenario(s)}>
-                  <b>{s.title[lang]}</b>
-                  <span>{s.persona.name} · {s.focus}</span>
+                  <b>{s.title[lang]}</b><span>{s.persona.name}</span>
                 </button>
               ))}
             </div>
@@ -83,28 +83,27 @@ export function ChatPanel(props: {
         {props.turns.map((turn) => {
           const kinds = countKinds(turn);
           const isLast = turn.n === lastTurn?.n;
-          const waiting = isLast && props.pending.length > 0 && !turn.running;
+          const mode = turn.replyEvidence?.mode;
           return (
-            <div key={turn.n}>
+            <div key={turn.n} className="chat-turn">
+              <p className="speaker customer">{t("customer")}</p>
               <div className="msg user">{turn.message}</div>
+              <p className="speaker">{t("agent")}</p>
               {turn.running ? (
-                <div className="msg bot typing"><i /><i /><i /></div>
+                <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
               ) : (
-                <div className={"msg bot" + (turn.error ? " error" : "") + (props.selected === turn.n ? " selected" : "")}
-                  onClick={() => props.onSelect(turn.n)} style={{ cursor: "pointer" }}>
-                  {turn.error ? `${t("error")}: ${turn.error}` : <Reveal text={turn.response || ""} animate={isLast && animated.has(turn.n) && props.live} />}
-                  {waiting && (
-                    <div className="confirm-card">
-                      <b>{t("awaiting")}</b>
-                      {props.pending.map((p) => <div key={p.op_id}>{p.kind} · {p.order_id || p.target_key} · {p.op_id}</div>)}
-                    </div>
-                  )}
+                <div className={"msg bot" + (turn.error ? " error" : "") + (props.selected === turn.n ? " selected" : "")}>
+                  {turn.error ? t("error") + ": " + turn.error : <Reveal text={turn.response || ""} animate={isLast && animated.has(turn.n) && props.live && !props.pending.length} />}
                   <div className="meta">
-                    <span className="chip plain">{lang === "zh" ? `第 ${turn.n} 轮` : `T${turn.n}`}</span>
-                    {kinds.model ? <span className="chip model">{kinds.model} model</span> : null}
-                    {kinds.tool ? <span className="chip tool">{kinds.tool} tool</span> : null}
-                    {turn.changes.some((c) => c.group === "business") && <span className="chip write">DB write</span>}
-                    {waiting && <span className="chip wait">{t("awaiting")}</span>}
+                    <button type="button" className="chip turn-link" aria-pressed={props.selected === turn.n} title={t("trace")} onClick={() => props.onSelect(turn.n)}>{turnLabel(lang, turn.n)} ↗</button>
+                    {kinds.model > 0 && <span className="chip model">{kinds.model} {t("legendModel")}</span>}
+                    {kinds.tool > 0 && <span className="chip tool">{kinds.tool} {t("legendTool")}</span>}
+                    {turn.changes.some((c) => c.group === "business") && <span className="chip write">{t("dbChanges")}</span>}
+                    {(mode === "checked" || mode === "controlled") && (
+                      <span className={"chip reply-evidence " + (mode === "checked" ? "write" : "wait")}>
+                        {t(mode === "checked" ? "evidenceChecked" : "evidenceAdjusted")}
+                      </span>
+                    )}
                     {turn.cost != null && <span className="chip plain mono">¥{turn.cost.toFixed(4)}</span>}
                   </div>
                 </div>
@@ -114,12 +113,28 @@ export function ChatPanel(props: {
         })}
         {props.pendingMessage && (
           <>
+            <p className="speaker customer">{t("customer")}</p>
             <div className="msg user">{props.pendingMessage}</div>
-            <div className="msg bot typing"><i /><i /><i /></div>
+            <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
           </>
         )}
         {props.starting && <div className="empty">{t("starting")}</div>}
       </div>
+      {!props.busy && props.pending.length > 0 && (
+        <aside className="confirm-card" aria-label={t("awaiting")}>
+          <div className="confirm-heading"><span aria-hidden="true">!</span><h3>{t("awaiting")}</h3><b>{props.pending.length}</b></div>
+          <ul>
+            {props.pending.map((p) => (
+              <li key={p.op_id}>
+                <strong>{operationLabel(p.kind, t)}</strong>
+                <span className="mono">{p.order_id || p.target_key}</span>
+                <code title={t("operation")}>{p.op_id}</code>
+              </li>
+            ))}
+          </ul>
+          {props.live && <p>{t("pendingHint")}</p>}
+        </aside>
+      )}
       {props.live ? (
         <>
           {suggestions.length > 0 && (
@@ -128,9 +143,9 @@ export function ChatPanel(props: {
             </div>
           )}
           <div className="composer">
-            <textarea placeholder={t("placeholder")} value={draft} onChange={(e) => setDraft(e.target.value)}
+            <textarea aria-label={t("placeholder")} placeholder={t("placeholder")} value={draft} onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }} />
-            <button className="send" disabled={!draft.trim() || props.busy || props.starting} onClick={() => send(draft)}>↑</button>
+            <button className="send" disabled={!draft.trim() || props.busy || props.starting} onClick={() => send(draft)}>{t("send")} <span aria-hidden="true">↑</span></button>
           </div>
         </>
       ) : props.replayBar}

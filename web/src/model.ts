@@ -46,6 +46,19 @@ export interface TraceNode {
   dbChanges: number;
 }
 
+export interface ReplyEvidence {
+  mode?: string;
+  facts?: Json[];
+  findings?: string[];
+}
+
+export interface PendingAction {
+  op_id: string;
+  kind: string;
+  order_id?: string | null;
+  target_key?: string;
+}
+
 export interface Turn {
   n: number;
   message: string;
@@ -54,6 +67,7 @@ export interface Turn {
   path: string[];
   running: boolean;
   response?: string;
+  replyEvidence?: ReplyEvidence;
   error?: string;
   cost?: number;
   latency?: number;
@@ -173,7 +187,7 @@ export function reducer(state: State, action: Action): State {
     case "turn_end":
     case "turn_error": {
       const next = updateTurn(state, ev.turn!, (turn) => ({
-        ...turn, running: false, response: ev.response, error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
+        ...turn, running: false, response: ev.response, replyEvidence: ev.response_guard, error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
       }));
       const snaps = { ...next.snapshots };
       if (!snaps[ev.turn!] && next.snapshot) snaps[ev.turn!] = next.snapshot;
@@ -215,7 +229,7 @@ export function nodeStatus(turn: Turn | undefined): Record<string, TraceNode["st
   return out;
 }
 
-export function pendingActions(snapshot: Snapshot | null): Json[] {
+export function pendingActions(snapshot: Snapshot | null): PendingAction[] {
   const rows = snapshot?.state?.pending_actions || {};
   return Object.values(rows).filter((row: Json) => row.status === "displayed");
 }

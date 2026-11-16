@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { TraceNode, Turn } from "../model";
 import { countKinds } from "../model";
-import { useT } from "../i18n";
+import { useT, type Key, type Translate } from "../i18n";
 import { Code } from "./Json";
 
 const STAGE: Record<string, string> = {
@@ -29,7 +29,7 @@ function modelOutput(node: TraceNode): string {
   return text ? snippet(text.replace(/\s+/g, " "), 110) : "";
 }
 
-function summary(node: TraceNode, turn: Turn): ReactNode {
+function summary(node: TraceNode, turn: Turn, t: Translate): ReactNode {
   const s = node.start || {};
   const e = node.end || {};
   switch (node.kind) {
@@ -38,14 +38,14 @@ function summary(node: TraceNode, turn: Turn): ReactNode {
       const route = kids.find((k) => k.kind === "route");
       if (route) return <>primary <b>{route.start.primary}</b>{route.start.supporting?.length ? ` + ${route.start.supporting.join(", ")}` : ""} · {snippet(route.start.reason, 60)}</>;
       if (e.route && node.name === "route_agent") return <>route = <b>{e.route}</b></>;
-      if (node.status === "waiting") return <>interrupt · waiting for the user's reply</>;
+      if (node.status === "waiting") return t("waitingReply");
       const parts = [e.phase, e.next_role && `next → ${e.next_role}`, e.waiting_reason].filter(Boolean);
       return parts.join(" · ");
     }
     case "model": return modelOutput(node) || (node.status === "running" ? "…" : "");
     case "tool": {
-      if (s.blocked_by) return <><b style={{ color: "var(--guard)" }}>blocked</b> by {s.blocked_by} · {snippet(s.error, 70)}</>;
-      if (!s.success || s.result_success === false) return <><b style={{ color: "var(--guard)" }}>failed</b> · {snippet(s.error || s.result?.error, 70)}</>;
+      if (s.blocked_by) return <><b className="tool-error">{t("toolBlocked")}</b> · {s.blocked_by} · {snippet(s.error, 70)}</>;
+      if (s.success === false || s.result_success === false) return <><b className="tool-error">{t("toolFailed")}</b> · {snippet(s.error || s.result?.error, 70)}</>;
       return snippet(s.input, 90);
     }
     case "agent": return node.status === "running" ? `${(s.tools || []).length} tools available` : snippet(e.content, 100);
@@ -111,7 +111,7 @@ function Details({ node }: { node: TraceNode }) {
         ) : (
           <Code title={t("final")} value={s.final} fold />
         )}
-        <Code title="record" value={s.record} fold />
+        <Code title={t("evidenceRecord")} value={s.record} fold />
       </>
     );
   }
@@ -165,20 +165,22 @@ function Card({ id, turn, open, toggle, onJump }: { id: string; turn: Turn; open
   if (!node) return null;
   const [cls, glyph] = DOT[node.kind] || ["d-step", "•"];
   const isOpen = open[id] ?? (node.status === "running" && node.kind !== "model");
-  const name = node.kind === "model" ? STAGE[node.name] || node.name : node.kind === "check" ? node.name.replace(/_/g, " ") : node.name;
+  const name = node.name === "response_guard" ? t("replyEvidence") : node.kind === "model" ? STAGE[node.name] || node.name : node.kind === "check" ? node.name.replace(/_/g, " ") : node.name;
   const kids = node.children;
   return (
     <div className={"card" + (isOpen ? " open" : "") + (node.status === "running" ? " running" : "") + (node.status === "error" ? " err" : "")}>
-      <div className="card-h" onClick={() => toggle(id)}>
-        <span className={"dot " + cls}>{glyph}</span>
-        <span className="name">{name}</span>
-        <span className="sub">{summary(node, turn)}</span>
+      <div className="card-h">
+        <button type="button" className="trace-toggle" aria-expanded={isOpen} onClick={() => toggle(id)}>
+          <span className={"dot " + cls}>{glyph}</span>
+          <span className="name">{name}</span>
+          <span className="sub">{summary(node, turn, t)}</span>
+          <span className="caret" aria-hidden="true">›</span>
+        </button>
         {node.dbChanges > 0 && (
           <button className="jump" onClick={(ev) => { ev.stopPropagation(); onJump(); }}>→ {node.dbChanges} {t("dbChanges")}</button>
         )}
         {kids.length > 0 && !isOpen && <span className="chip plain">{kids.length} {t("children")}</span>}
         <span className="ms mono">{node.status === "running" ? <span className="spinner" /> : node.ms != null ? fmtMs(node.ms) : ""}</span>
-        <span className="caret">›</span>
       </div>
       {isOpen && (
         <div className="card-b">
@@ -194,6 +196,41 @@ function Card({ id, turn, open, toggle, onJump }: { id: string; turn: Turn; open
         </div>
       )}
     </div>
+  );
+}
+
+function toolOutcome(node: TraceNode): [Key, string] {
+  const data = node.start;
+  if (data.blocked_by) return ["toolBlocked", "guard"];
+  if (data.success === false || data.result_success === false) return ["toolFailed", "guard"];
+  if (data.result?.action_status === "pending_confirmation") return ["awaitingConfirmation", "wait"];
+  if (data.success === true) return ["toolSuccess", "write"];
+  return ["toolRecorded", "plain"];
+}
+
+function ToolResults({ turn }: { turn: Turn }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const tools = Object.values(turn.nodes).filter((node) => node.kind === "tool");
+  if (!tools.length) return null;
+  return (
+    <section className="tool-results" aria-labelledby="tool-results-title">
+      <div className="evidence-heading"><h3 id="tool-results-title">{t("mcpResults")}</h3><span>{tools.length}</span></div>
+      {tools.map((node) => {
+        const [label, tone] = toolOutcome(node);
+        const open = expanded === node.id;
+        const businessOperation = !node.start.blocked_by && !node.start.not_executed && node.start.result?.op_id;
+        return (
+          <div className="tool-result" key={node.id}>
+            <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : node.id)}>
+              <code>{node.name}</code>{businessOperation && <span className="chip tool">MCP</span>}<span className={"chip " + tone}>{t(label)}</span>
+              <span aria-hidden="true">{open ? "−" : "+"}</span>
+            </button>
+            {open && <div className="tool-detail"><Details node={node} /></div>}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -215,11 +252,12 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
       <div className="turn-h">
         <span className="q">“{turn.message}”</span>
         <span className="stat mono">
-          {kinds.model || 0} model · {kinds.tool || 0} tool
+          {kinds.model || 0} {t("legendModel")} · {kinds.tool || 0} {t("legendTool")}
           {turn.latency != null && ` · ${fmtMs(turn.latency)}`}
           {turn.cost != null && ` · ¥${turn.cost.toFixed(4)}`}
         </span>
       </div>
+      <ToolResults turn={turn} />
       {turn.roots.map((id) => (
         <div className="mod" key={id}>
           <Card id={id} turn={turn} open={open} toggle={toggle} onJump={onJump} />
@@ -229,6 +267,9 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
         <div className="final-reply">
           <h5>{turn.error ? t("error") : t("final")}</h5>
           {turn.error || turn.response}
+          {turn.replyEvidence?.mode && (
+            <Code title={t("replyEvidence")} value={turn.replyEvidence} fold />
+          )}
         </div>
       )}
     </div>
