@@ -40,6 +40,22 @@ from mcp_tools.retail_domain import WRITE_KINDS
 
 logger = logging.getLogger(__name__)
 
+_RETAIL_CATALOG_SUBJECT = re.compile(
+    r"商品|产品|目录|型号|耳机|\b(?:catalog|product|model|item|sku|headset|headphones?|earbuds?)\b",
+    re.IGNORECASE,
+)
+_RETAIL_CATALOG_ATTRIBUTE = re.compile(
+    r"颜色|规格|参数|属性|尺寸|重量|材质|续航|兼容|蓝牙版本|"
+    r"\b(?:colou?rs?|specs?|specifications?|dimensions?|weight|materials?|battery life|compatib\w*)\b",
+    re.IGNORECASE,
+)
+_RETAIL_BUSINESS_OR_SOFTWARE = re.compile(
+    r"订单|退[货款换]|换货|收货地址|支付|售后|保修|政策|登录|后台|报错|崩溃|故障|"
+    r"\b(?:orders?|returns?|refunds?|exchange|delivery|shipping|payment|"
+    r"polic(?:y|ies)|warrant(?:y|ies)|login|log\s+in|errors?|crashes?)\b",
+    re.IGNORECASE,
+)
+
 
 def _stop_exception(ex: BaseException) -> bool:
     """预算停止与单轮请求上限必须向上传播，不能被包装成普通业务失败。"""
@@ -1207,14 +1223,9 @@ class AgentOrchestrator:
                 self._record_tool_trace(result)
                 return result
 
-        # 复杂请求可能涉及多个 Agent，例如同一条消息里既有登录失败
-        # 又有重复扣款。
+        # 支持状态先于默认角色选择。
         support_decision = self._support_routing(req)
-        local_role = req.retail_routing.get("role") if retail_mode and req.retail_routing.get("path") == "local" else None
-        local_decision = (RoutingDecision(primary_agent=AgentType(local_role), supporting_agents=[],
-                                          reason="selective_local_semantic_route", confidence=req.intent_confidence)
-                          if local_role and req.urgency != UrgencyLevel.CRITICAL else None)
-        decision = support_decision or local_decision or self._route_decision(req)
+        decision = support_decision or self._route_decision(req)
         flow_exit_reasons = {
             "support_return_flow_cancelled",
             "support_return_flow_switched_to_troubleshooting",
@@ -1262,7 +1273,7 @@ class AgentOrchestrator:
     async def _retail_selective_intent(self, req):
         """状态分支和本地分类先于唯一一次原识别器回退。"""
         router = getattr(self, "_retail_semantic_router", None)
-        if router is None or self.language != "zh":
+        if self.language != "zh":
             return None
         from core.intent_recognizer import IntentResult
         support = self._support_routing(req)
@@ -1280,6 +1291,8 @@ class AgentOrchestrator:
             req.retail_routing = {"path": "rule", "reason": "human" if human else support.reason,
                                   "role": role, "intent": label, "encoder_calls": 0}
         else:
+            if router is None:
+                return None
             req.retail_routing = await asyncio.to_thread(router.classify, req.message, req.history, req.retail_task)
             if req.retail_routing.get("path") != "local":
                 return None
@@ -1641,6 +1654,9 @@ class AgentOrchestrator:
                 confidence=max(req.intent_confidence, 0.8),
             )
 
+        if getattr(self, "retail_mode", False):
+            return self._retail_default_route(req)
+
         scores = self._domain_scores(req)
         degraded_agents = {
             agent_type
@@ -1679,9 +1695,6 @@ class AgentOrchestrator:
                 and score >= primary_score * 0.55
             ]
 
-        if getattr(self, "retail_mode", False):
-            # 零售对照固定主 Agent 加至多两个只读辅助。
-            supporting_agents = supporting_agents[:2]
         reason = self._routing_reason(req, available_scores, primary_agent, supporting_agents)
         if degraded_agents:
             degraded_text = ", ".join(sorted(agent.value for agent in degraded_agents))
@@ -1692,6 +1705,29 @@ class AgentOrchestrator:
             reason=reason,
             confidence=round(min(primary_score, 1.0), 3),
         )
+
+    def _retail_default_route(self, req: Request) -> RoutingDecision:
+        """Select a role by retail responsibilities after intent recognition."""
+        role = AgentType.GENERAL
+        reason = "retail_general"
+        if req.intent is IntentCategory.REFUND:
+            role, reason = AgentType.BILLING, "retail_transaction"
+        elif (
+            req.intent is IntentCategory.QUERY
+            and _RETAIL_CATALOG_SUBJECT.search(req.message)
+            and _RETAIL_CATALOG_ATTRIBUTE.search(req.message)
+            and not _RETAIL_BUSINESS_OR_SOFTWARE.search(req.message)
+        ):
+            role, reason = AgentType.TECHNICAL, "retail_public_catalog"
+
+        if role is not AgentType.GENERAL:
+            if not self._pool.get(role):
+                reason = f"{reason}, unavailable=[{role.value}]"
+                role = AgentType.GENERAL
+            elif self._monitor_degraded(role):
+                reason = f"{reason}, monitor_fallback=[{role.value}]"
+                role = AgentType.GENERAL
+        return RoutingDecision(primary_agent=role, reason=reason, confidence=req.intent_confidence)
 
     def _domain_scores(self, req: Request) -> Dict[AgentType, float]:
         """根据意图、关键词和实体为各领域 Agent 打分。"""
