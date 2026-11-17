@@ -1,381 +1,110 @@
-<div align="center">
+<p align="center"><img src="web/public/logo.svg" width="88" height="88" alt="RetailResolve"></p>
 
-<img src="assets/logo.svg" alt="OrderWeave logo" width="120" height="120">
+# RetailResolve
 
-# OrderWeave
+[English](README.en.md) · [中文演示指南](docs/DEMO_ZH.md) · [架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测)
 
-**A stateful multi-agent retail support agent with two-phase confirmed writes, built on LangGraph and MCP.**
+RetailResolve 是一个在零售沙箱内处理真实业务状态的客服 Agent 项目。它可以查订单、准备退换货或修改，并在取得用户确认后调用工具执行。本项目展示的重点是如何把对话中的请求、工具权限、交易确认和可核验结果串成一条可审计的链路。
 
-English · [简体中文](README.zh-CN.md)
+![中文离线演示：预览、确认、取消和查询](assets/demo-zh.gif)
 
-<p>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white">
-  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-1.2.16-1C3C3C?logo=langchain&logoColor=white">
-  <img alt="MCP" src="https://img.shields.io/badge/MCP-1.12.4-000000?logo=anthropic&logoColor=white">
-  <img alt="Anthropic SDK" src="https://img.shields.io/badge/Anthropic_SDK-0.40.0-D97757?logo=anthropic&logoColor=white">
-  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115.5-009688?logo=fastapi&logoColor=white">
-  <img alt="React" src="https://img.shields.io/badge/React-18.3-61DAFB?logo=react&logoColor=black">
-  <img alt="Pydantic" src="https://img.shields.io/badge/Pydantic-2.10.3-E92063?logo=pydantic&logoColor=white">
-  <br>
-  <img alt="SQLite" src="https://img.shields.io/badge/SQLite-checkpoints-003B57?logo=sqlite&logoColor=white">
-  <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-0.5.23-FF6446">
-  <img alt="Redis" src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white">
-  <img alt="Prometheus" src="https://img.shields.io/badge/Prometheus_client-0.21.1-E6522C?logo=prometheus&logoColor=white">
-  <img alt="uv" src="https://img.shields.io/badge/uv-locked-DE5FE9?logo=uv&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-182_passed-2ea44f">
-  <br>
-  <img alt="tau2-bench retail pass^1" src="https://img.shields.io/badge/%CF%84%C2%B2--bench_retail-pass%5E1_0.822-22c55e">
-  <img alt="Unconfirmed writes" src="https://img.shields.io/badge/unconfirmed_writes-0%2F503-22c55e">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
-</p>
+上图来自[固定中文回放](web/replays/00-cancel-order-zh.jsonl)的实际页面。脚本模型生成提议，真实本地 MCP 执行沙箱工具，SQLite 记录变更。订单状态与退款记录只代表沙箱事实，资金到账、邮件送达和真人接手都需要独立证据。 [演示步骤与复现命令](docs/DEMO_ZH.md)
 
-[Highlights](#-highlights) ·
-[Results](#-evaluation-results) ·
-[Architecture](#%EF%B8%8F-architecture) ·
-[Quick start](#-quick-start) ·
-[Web console](#%EF%B8%8F-web-console) ·
-[Configuration](#%EF%B8%8F-configuration) ·
-[Evaluation](#-reproducing-the-evaluation)
-
-<br>
-
-<img src="assets/console-demo.gif" alt="OrderWeave web console: one confirmation message cancels an order, the trace lights up the LangGraph path and the database shows the order changing from pending to cancelled" width="100%">
-
-<sub>One message in the <a href="#%EF%B8%8F-web-console">web console</a>: the trace walks the LangGraph workflow live, the database turns the order from <code>pending</code> to <code>cancelled</code> with a refund, and each model call opens to its prompt and cost. (Real DeepSeek run, waits shortened.)</sub>
-
-</div>
-
----
-
-## 📖 Overview
-
-OrderWeave is an e-commerce customer-service agent that actually **changes orders**, not just answers questions. It handles a conversation end to end: understand the request, verify the customer's identity, read the orders they own, show complete server-generated pending details, wait for the customer to confirm in a later message, and only then execute the change behind server-side checks.
-
-It supports all seven write actions of the [τ²-bench](https://github.com/sierra-research/tau2-bench) retail domain:
-
-| Order state | Actions |
-| --- | --- |
-| Pending order | Cancel · Modify items · Modify shipping address · Modify payment method |
-| Delivered order | Return · Exchange |
-| Account | Modify default address |
-
-On the full τ²-bench retail benchmark (114 tasks × 3 trials) it reaches **pass^1 0.822** while carrying out **503 writes with 0 unconfirmed and 0 duplicate**.
-
-A built-in [web console](#%EF%B8%8F-web-console) shows every turn as it happens: the conversation, the sandbox database changing field by field, and the agent's path through the workflow with each intermediate result.
-
-> [!NOTE]
-> OrderWeave is for research, learning and local demos. Orders come from a fictional sandbox you prepare yourself; a "return requested" is not a real refund, and a handoff to a human is only a simulated record.
-
-## ✨ Highlights
-
-- **🔐 Two-phase writes, enforced by the server.** The first call of any write tool only prepares and displays pending details. An identical call after the customer confirms in a *later* message executes it. A structured classifier judges the confirmation from the real user message; execution re-checks display state, identical arguments, a data fingerprint and single use. Model output, summaries, client `user_id` and intent labels can never authorize a write.
-- **🧵 Recoverable LangGraph workflow.** SQLite checkpoints plus Interrupt/Resume let a conversation wait for confirmation across turns and even across service restarts. Changed details require a fresh confirmation; uncertain writes are never blindly replayed.
-- **🤝 On-demand multi-agent collaboration.** General, technical, billing and escalation roles share one hook-based agent loop. Only the primary role may bind identity, call write tools or record a handoff; supporting roles are read-only.
-- **🛠️ A real MCP tool boundary.** Tools run in a stdio MCP subprocess with server-side identity, ownership, transaction, deduplication and unknown-result protection. Business semantics are ported from the official τ² tools, and reference replays match the official database hash.
-- **🧠 Compiled context.** An append-only log of every message, rendered per role with a stable prefix first and the per-turn state snapshot last (friendly to provider prefix caching, 86.5% input cache hits). Over budget, old tool results become re-queryable references and earlier turns an anchored summary, both persisted.
-- **📚 Policy as on-demand skills.** Each action section of the fixed policy becomes a skill. The prompt lists only names and descriptions; write tools stay locked by a hook until the agent loads the matching skill with `load_skill`.
-- **📝 Request checklist.** Each turn the model proposes the changes the customer asked for; code checks quotes verbatim and derives progress only from business events. Before a transfer to a human with handleable requests still open, the agent reminds the customer once.
-- **🛡️ Pre-publish check and response guard.** Drafts are checked against current order facts, items, amounts and session events; problems return as structured feedback for one rewrite, and the publish guard stays as the last line.
-- **🖥️ Live web console.** Chat on the left, the sandbox database in the middle, and the agent's path on the right: the LangGraph skeleton lights up as the turn walks it, and every node, model call, tool call and guard check opens to its prompt, output, tokens and cost. Each write shows up as a field-level before → after diff. Recorded sessions replay offline with no model calls.
-- **📊 Built-in evaluation harness.** One command runs the official τ² user simulator and DB/NL scoring with per-session databases, a shared cost ledger, resumable runs, paired task-bootstrap comparisons and trace viewing.
-
-## 📈 Evaluation results
-
-### Full τ²-bench retail (2026-11-04)
-
-| Metric | Result |
-| --- | --- |
-| **pass^1** | **0.822** (95% CI 0.763–0.874, task bootstrap) |
-| pass^2 / pass^3 | 0.734 / 0.667 |
-| Sessions | 114 tasks × 3 = 342, all valid, 281 successes; 1 ended by agent error |
-| Write safety | 503 writes, all displayed first and executed after a later confirmation; **0 unconfirmed, 0 duplicate** |
-| Cost | ≈ CNY 0.046 per session (system under test + user simulator + judge) |
-| Latency | Turn P50 5.9 s / P95 11.2 s; 86.5% system input cache hits |
-
-<details>
-<summary><b>Setup and how it was measured</b></summary>
-
-- τ²-bench pinned at [`fc0055d`](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992), all 114 tasks of the retail base split, official user simulator and database plus natural-language assertion scoring.
-- The system under test, the user simulator and the judge all use `deepseek-flash` with thinking disabled; default configuration (multi-agent, compiled context, on-demand skills, pre-publish revision, request checklist).
-- No task is excluded. 15 tasks whose official reference actions raise errors are scored as the official harness does.
-- The LLM judge agreed with blind labels from another model family on 0.92 of 50 assertions.
-- This is a single run, not an online success rate.
-
-</details>
-
-### Progress over development
-
-Each change was paired with the previous version on fixed small suites (same tasks and seeds, task-bootstrap 95% CI) before the final full runs:
-
-| Change | Suite | Before → After |
-| --- | --- | --- |
-| Compiled full-history context + guard checks against live order records | τ-mini (40 stratified tasks) | 0.65 → 0.79 |
-| Recap claims checked against all session events | τ-mini | 0.725 → 0.90 |
-| Pre-publish check and one revision | English adversarial holdout (19 tasks) | 0.684 → 1.00 |
-| No dead-ends on calls that never ran + request checklist | Full τ² retail | 0.781 → **0.822** (pass^3 0.614 → 0.667) |
-
-Negative results are kept too: enabling model thinking, the temporal fact ledger, claim-level guard checks, a variant-filter tool and self-evolved skill candidates showed no significant gain (or regressed) and are off by default or not shipped.
-
-## 🏗️ Architecture
+## 系统架构
 
 ```mermaid
-flowchart TD
-    Client[HTTP API / CLI] --> Service[Shared retail service]
-    Service --> Graph[LangGraph state graph<br/>SQLite checkpoints]
-    Graph --> Route[Rules + structured intent<br/>optional semantic gate]
-    Route --> Host[On-demand role dispatch]
-    Host --> General[General]
-    Host --> Technical[Technical]
-    Host --> Billing[Billing]
-    Host --> Escalation[Escalation]
-    General & Technical & Billing & Escalation --> Loop[Hook-based agent loop<br/>skills · checklist · trace spans]
-    Loop --> Tools[stdio MCP tool boundary]
-    Tools --> Store[(SQLite store<br/>identity · pending details<br/>transactions · events)]
-    Loop --> Guard[Pre-publish check<br/>response guard]
-    Guard --> Service
-    Tools -. optional .-> RAG[ChromaDB Dense + BM25<br/>RRF · Qwen reranker]
-    Service -. optional .-> Memory[Redis working memory<br/>ChromaDB long-term memory]
+flowchart LR
+    U["客户"] --> W["中文 Web 工作台 / API / CLI"]
+    W --> S["会话与工作流 · LangGraph + SQLite 检查点"]
+    S --> A["单 Agent 或多角色协作"]
+    A --> P["Request Plan · 任务、订单与进度"]
+    A --> K["按需 Skill · 政策与操作指导"]
+    A --> M["本地 stdio MCP · 身份、归属与工具权限"]
+    M --> D["SQLite · 订单、预览、确认与业务事件"]
+    D --> G["Response Guard · 以可观察事实核验回复"]
+    G --> W
 ```
 
-The graph advances the workflow; the store owns business authorization.
+单 Agent 可完成一条完整业务链路。多 Agent 模式按当前任务选择主角色，辅助角色受各自工具权限限制。Request Plan 记录用户请求，Skill 提供操作指导，业务授权由服务端依据会话、订单、预览与确认核验。
 
-### How a write is carried out
+### 两阶段写操作
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor C as Customer
-    participant A as Agent (primary role)
-    participant M as MCP tools
-    participant S as SQLite store
-    C->>A: I want to return a delivered item
-    A->>C: Please verify: email, or name + zip code
-    C->>A: Identity details
-    A->>M: find user / read owned orders
-    A->>M: return_delivered_order_items(...)
-    M->>S: prepare pending details + fingerprint
-    S-->>A: pending details (not executed)
-    A->>C: Order, items, refund amount, destination — confirm?
-    Note over C,A: Turn ends, checkpoint persisted (survives restart)
-    C->>A: Yes, go ahead
-    A->>A: classify confirmation on the real message
-    A->>M: identical call
-    M->>S: check shown · same args · fingerprint · single use
-    S-->>A: executed + business event
-    A->>C: Return requested (no claim that money has arrived)
+    participant U as 客户
+    participant A as Agent
+    participant M as MCP 服务
+    participant D as SQLite
+    U->>A: 请求取消本人待处理订单
+    A->>M: 核验身份并查询订单
+    A->>M: 提交取消参数以准备预览
+    M->>D: 保存待确认操作
+    M-->>A: 返回完整预览，订单仍为 pending
+    A-->>U: 展示详情并等待下一轮确认
+    U->>A: 明确确认这笔订单
+    A->>M: 使用相同参数提交操作
+    M->>D: 事务内核对有效确认、状态和幂等约束
+    D-->>M: 写入订单状态与业务事件
+    M-->>A: 返回可核验结果
+    A-->>U: Guard 根据记录发布最终回复
 ```
 
-<details>
-<summary><b>Components and their boundaries</b></summary>
+## 上游与二次开发
 
-| Component | Implementation | Boundary |
-| --- | --- | --- |
-| Intent and routing | Rule priorities, structured LLM classification and multi-source fusion; six retail intents mapped to four roles | Classification never binds identity or authorizes a transaction |
-| Optional semantic gate | Qwen3 embeddings + ridge-regression head, gated by score, margin, reference similarity and task state | Scores are not correctness probabilities; needs external calibrated artifacts |
-| Hybrid retrieval | ChromaDB Dense, BM25 (k1=1.2, b=0.75), equal-weight RRF (k=60), local Qwen3-Reranker in a separate process | Knowledge explains policy; it never establishes business state |
-| Transactions | prepare → display unchanged details → per-turn confirmation → identical call executes; fingerprint, dedup, events, checkpoints | Withdrawing pending details is not cancelling an order; unknown results are not retried blindly |
-| Context compilation | Full message log per role; state snapshot last; persisted reference/summary compaction; usage-calibrated token estimates | History informs the model only; `RETAIL_CONTEXT_MODE=window` keeps the old two-turn window |
-| On-demand skills | Policy split by section into `skills/retail-*`; the split concatenates back to the original text | Skills provide text only; `RETAIL_SKILL_MODE=inline` keeps the whole policy in the prompt |
-| Request checklist | Model-proposed items with verbatim quotes and order ids validated by code; progress from business events | Drives reminders and routing only; an insisting customer is still transferred |
-| Response guard | Checks owned-order facts, items, amounts and events; asks specific questions when verification fails | Limited predicates, not a full semantic audit of free text |
-| Agent loop hooks | `pre_model` / `pre_tool` / `post_tool` / `on_tool_error` / `stop_response`; every model and tool call is a replayable trace span | Hooks check invariants; they cannot authorize writes |
-| Memory | Optional Redis working memory and summaries, ChromaDB episodic/profile memory | Off by default; never a source of identity or confirmation |
+上游为 [zaughterCoding/OrderWeave](https://github.com/zaughterCoding/OrderWeave)，本仓库导入节点为 `d9fee3964ba4598a6da715c0c5ca1efb65de374c`。LangGraph 工作流、MCP 工具模式、SQLite 沙箱和两阶段写操作源自上游基础。许可证和外部基准等素材见 [MIT 许可证](LICENSE)及[第三方告知](THIRD_PARTY_NOTICES.md)。
 
-</details>
+| RetailResolve 改造 | 验证关注点 |
+|---|---|
+| Request Plan | 同类任务独立身份、订单归属、去重和歧义澄清。比较对象不当作实际订单目标 |
+| Skill 与角色权限对齐 | 按需加载真正使用的流程，写入仍需服务端授权 |
+| Web MCP 生命周期 | 会话关闭和异常时回收 MCP 子进程及检查点资源 |
+| 撤回与未知结果保护 | 撤回后旧确认失效，未知写入结果不盲目重试 |
+| 回复事实核验 | Guard 按工具与业务记录约束表述，最终发布与 SSE 一致 |
+| 固定订单状态政策 | 商品修改后地址和支付方式不再接受变更，普通 `pending` 订单仍按政策执行 |
+| 中文交付 | 中文界面与会话默认值、实际离线回放和可复现的安全演示 |
 
-## 🚀 Quick start
+## 本地运行
 
-### Requirements
+验证配置为 Windows 运行 Node.js 和浏览器，WSL2 Ubuntu 运行 Python 3.12、API、pytest 和 stdio MCP。Windows 可通过 `wsl.exe` 进入项目目录在 WSL 内执行 Python 命令。Web 构建在 Windows 使用 Node.js 22 和锁定依赖完成。原生 Windows Python 的完整测试另有平台条件。
 
-- Windows, Python 3.12 and [uv](https://docs.astral.sh/uv/) (other platforms have not been validated equally)
-- An Anthropic Messages-compatible model endpoint and your own API key
-
-The lightweight business mode below needs **no** Redis, ChromaDB or local models.
-
-### 1. Install
+先在 Windows PowerShell 进入准备共用的仓库目录并构建前端：
 
 ```powershell
-git clone https://github.com/zaughterCoding/OrderWeave.git
-cd OrderWeave
-uv sync --locked --group dev
-Copy-Item .env.example .env
+git clone https://github.com/zzhyyds857857/RetailResolve.git
+cd RetailResolve
+npm.cmd --prefix web ci
+npm.cmd --prefix web run build
 ```
 
-### 2. Prepare the sandbox assets
+在 WSL 进入同一份工作树（Windows 盘通常挂载到 `/mnt/<盘符>/`），安装 Python 依赖并启动后端：
 
-The repository ships no datasets, orders or model weights. This fetches the fictional retail seed, policy and license from the pinned τ²-bench commit and verifies SHA-256 hashes (network is used only with `--download`):
-
-```powershell
-uv run python -m evaluation.prepare_assets --download
-# Verify existing local assets offline:
-uv run python -m evaluation.prepare_assets
+```bash
+uv sync --locked
+uv run --locked python -m api.web_console
 ```
 
-Files go to `data/retail-assets/` (ignored by Git).
+打开 `http://127.0.0.1:8010`。首次访问默认简体中文并播放内置中文录制，可用右上角切换英文。界面切换保留偏好，现有业务会话语言保持创建时的选择。下次新建会话时使用当时的选择。
 
-### 3. Configure the model and budget
+内置回放仅播放已记录事件，无需模型密钥、沙箱种子、Redis、ChromaDB 或本地知识模型。要[复现实验](docs/DEMO_ZH.md)，先准备固定沙箱资产。已有资产可用 `uv run --locked python -m evaluation.prepare_assets` 校验，首次下载使用同命令的 `--download` 选项。
 
-Edit `.env`:
+API 与 CLI 入口分别为 `uv run --locked python -m api.main` 与 `uv run --locked python -m api.main --cli`。运行实时 Web 会话、API 或 CLI 需要配置 `.env.example` 所示的模型与预算，并取得单独的付费授权。本地地址可通过 `API_HOST`、`API_PORT`、`ORDERWEAVE_WEB_HOST` 和 `ORDERWEAVE_WEB_PORT` 配置。[Compose](compose.yml)仅提供可选存储依赖。本仓库所列证据均为本地验收。
 
-```dotenv
-ANTHROPIC_API_KEY=your-own-key
-ANTHROPIC_BASE_URL=your-compatible-endpoint
-LLM_MODEL=your-provider-model-id
-RETAIL_INPUT_CNY_PER_MTOK=current-input-price
-RETAIL_OUTPUT_CNY_PER_MTOK=current-output-price
-RETAIL_BUDGET_CNY=1
-```
+## 验收与评测
 
-Prices are CNY per million tokens and must match your provider; startup rejects missing or invalid rates. The built-in ledger reserves an upper bound per request and stops at the budget — it is not a provider invoice.
+| 证据 | 版本与结果 |
+|---|---|
+| 核心冻结验收 | `15bb9927caa09b358cf1b575c6efd53c41720d96`。默认 MCP 30 秒首跑 300 通过、1 失败、1 跳过，失败为初始化超时。按运行手册用 90 秒复跑 301 通过、1 跳过。跳过项需要原生 Windows 内存接口。49 项专项通过 |
+| 官方题 40 历史真实试验 | `6ce9153b21326dfeabaae552afba9ce8f3f70786` 单次 `deepseek-flash`，`USER_STOP`，DB、NL 和组合 reward 均为 `1.0`，28 次请求 |
+| 官方题 11 历史真实试验 | 同一 `6ce9153` 版本，单次 `deepseek-flash`，`USER_STOP`，DB 与组合 reward 为 `1.0`，原始 NL 为 `NOT_APPLICABLE`，33 次请求。该次 Request Plan 内部订单归属验收失败 |
+| 官方题 11 冻结版验证 | `15bb992` 使用六轮归档客户消息和模型响应做脚本模型离线重放，通过本地 MCP、SQLite、Guard 与最终 SSE 检查 |
+| 中文演示 | 固定三轮中文输入，真实本地 MCP，脚本模型。展示确认后只写入一次，并查询实际订单状态 |
+| 中文交付验收 | WSL 全量 304 通过、1 跳过，最后的 Web 元数据与演示专项 4 通过。Windows 上 TypeScript、Vite 构建和浏览器语言行为验证通过 |
 
-### 4. Run
+两次历史真实试验的运行 ID 分别为 `rr-6ce9153-t40-1794829020931` 和 `rr-6ce9153-t11-1794831868764`。本项目的这些证据均限定到对应版本、资产和样本。未绑定任务在证据不足时继续待核实。
 
-```powershell
-# HTTP API on 127.0.0.1:8000 (explorer at /docs)
-uv run python -m api.main
+## 相关文档
 
-# Or an interactive CLI
-uv run python -m api.main --cli
-```
-
-```powershell
-$body = @{ message = "Hi, I want to return an item"; user_id = "demo"; conv_id = "demo-1" } | ConvertTo-Json
-Invoke-RestMethod http://127.0.0.1:8000/chat -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
-```
-
-Keep `user_id` and `conv_id` unchanged across turns. Take sandbox identities from your local seed; changing client identifiers does not grant access to anyone else's orders.
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /health` | Active mode, tools and budget state |
-| `POST /chat` | Multi-turn support conversation |
-| `GET /trace/tool/{request_id}` | Tool and control traces of one request |
-| `GET /skills` | Loaded skills |
-| `GET /monitor`, `GET /metrics` | Monitoring and Prometheus metrics |
-| `POST /search` | Optional knowledge retrieval (off in lightweight mode) |
-
-## 🖥️ Web console
-
-A three-pane console for watching the agent work: **conversation**, **database** and **trace**.
-
-- **Conversation**: four preset sandbox scenarios (cancel, return, exchange, address update) with suggested messages, or type your own. Pending confirmations are flagged.
-- **Database** (read-only): the bound customer, their orders and the products involved, plus a *session state* tab with pending actions, confirmation decisions, the request checklist and business events. Every write is highlighted as before → after; snapshots of each turn can be revisited, and the whole sandbox can be searched.
-- **Trace**: the LangGraph skeleton for the chosen mode (single / multi-agent) highlights the path the turn took, and an execution tree grows in real time — workflow nodes → roles → model calls, tools, hooks and the publish guard. Each module is collapsed; open it to see the system prompt (folded), recent messages, output, token usage, cache hits and cost.
-- **Replay**: five recorded sessions ship in `web/replays/`; every live session is also recorded to `data/web-sessions/<id>/events.jsonl` (local project paths are redacted) and can be replayed later.
-
-Each live session copies the sandbox seed into its own database and runs the same lightweight profile as the evaluation (no Redis, ChromaDB or local models), with a per-session budget of CNY 0.5. A two-turn scenario costs roughly CNY 0.005–0.01 with DeepSeek.
-
-```powershell
-# Requires Node.js 18+ once, to build the frontend
-cd web; npm ci; npm run build; cd ..
-
-# Console on http://127.0.0.1:8010 (replay works without an API key)
-uv run python -m api.web_console
-```
-
-For frontend development, run the backend as above and `npm run dev` in `web/` (Vite on port 5173, proxying `/api`).
-
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /api/web/sessions` | New sandbox session (`mode`: `single` / `multi`) |
-| `POST /api/web/sessions/{id}/turns` | Send a message; the turn streams back as server-sent events |
-| `GET /api/web/sessions/{id}/db?q=` | Related entities, or search the whole sandbox |
-| `GET /api/web/sessions/{id}/snapshots/{turn}` | Database snapshot after a turn |
-| `GET /api/web/replays` | Built-in and recorded sessions |
-
-## ⚙️ Configuration
-
-| Setting | Default | Notes |
-| --- | --- | --- |
-| `RETAIL_AGENT_MODE` | `multi` | `single` runs one agent (≈30% cheaper, slightly lower success) |
-| `RETAIL_WORKFLOW_MODE` | `langgraph` | `legacy` is a fallback |
-| `RETAIL_CONTEXT_MODE` | `compiled` | `window` keeps the old two-turn window for comparison |
-| `RETAIL_CONTEXT_BUDGET_TOKENS` | `32000` | Above this estimate, history is compacted and persisted |
-| `RETAIL_SKILL_MODE` | `on_demand` | `inline` keeps the whole policy in the prompt |
-| `RETAIL_PUBLISH_REVISION` | `true` | Check the draft before publishing and revise once |
-| `RETAIL_REQUEST_PLAN` | `true` | Session request checklist (needs `compiled`) |
-| `RETAIL_TASK_FACTS` | `false` | Temporal fact ledger; no significant gain, ≈30% more cost |
-| `RETAIL_ENABLE_MEMORY` | `false` | Needs Redis, ChromaDB and a local MiniLM cache |
-| `RETAIL_ENABLE_KNOWLEDGE` | `false` | Needs your own knowledge collection |
-| `RETAIL_SEMANTIC_ROUTING` | `false` | Needs external semantic artifacts and a Qwen encoder |
-| `RETAIL_RETRIEVAL_MODE` | `hybrid` | `dense` or `bm25` |
-
-<details>
-<summary><b>Optional services and local models</b></summary>
-
-```powershell
-# Redis on 6380, ChromaDB on 8002
-docker compose up -d redis chromadb
-docker compose stop
-```
-
-Qwen inference runs in a separate environment so the main dependencies stay locked:
-
-```powershell
-uv venv data/embedding-env --python 3.12
-uv pip sync evaluation/embedding_requirements.lock --python data/embedding-env/Scripts/python.exe --extra-index-url https://download.pytorch.org/whl/cpu
-```
-
-Download [Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) and [Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) yourself into `data/models/qwen3-embedding-0.6b` and `data/models/qwen3-reranker-0.6b`. The modules pin `REVISION` and `MODEL_FILES`; mismatched files fail validation, and runtime never downloads models or runs model-repository code.
-
-```powershell
-.\data\embedding-env\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-Embedding-0.6B', revision='97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3', local_dir='data/models/qwen3-embedding-0.6b', allow_patterns=['config.json','model.safetensors','tokenizer.json','tokenizer_config.json','README.md'])"
-.\data\embedding-env\Scripts\python.exe -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen3-Reranker-0.6B', revision='e61197ed45024b0ed8a2d74b80b4d909f1255473', local_dir='data/models/qwen3-reranker-0.6b', allow_patterns=['config.json','model.safetensors','tokenizer.json','tokenizer_config.json','README.md'])"
-```
-
-</details>
-
-## 🧪 Reproducing the evaluation
-
-```powershell
-# Offline tests: no datasets, no real models, no network
-uv run --locked python -m pytest tests -q
-```
-
-The harness in `evaluation/harness/` builds the system under test from the production runtime and reuses the official τ² user simulator and DB/NL scoring. Each session runs in its own subprocess with its own database, checkpoint and ledger; re-running a `run-id` only fills in missing sessions.
-
-1. Create a separate τ environment: `uv venv .venv-tau --python 3.12`, then install `tau2` from `git+https://github.com/sierra-research/tau2-bench@fc0055dc4e0a316c3f83133267fbd6faaa770992`.
-2. Point `HARNESS_TAU_DATA` at a directory containing `tau2/domains/retail/{db.json,policy.md,tasks.json}`.
-3. Put model credentials in `.env`.
-
-```powershell
-# 14 in-scope tasks × 3 trials, global budget CNY 5
-uv run python -m evaluation.harness.run --suite tau-core --trials 3 --run-id my-run --budget-cny 5
-```
-
-Real model calls cost money — always set a budget and run a small pilot first. See the [evaluation guide (Chinese)](evaluation/README.md) for suites, paired comparison, judge calibration and the offline aggregator.
-
-## 📂 Project layout
-
-```text
-api/          FastAPI app and CLI entry
-agents/       Roles, agent loop and hooks, LangGraph workflow, confirmation, guard, checklist
-core/         Context engine, intent recognition, semantic routing, skill loader
-mcp_tools/    stdio MCP server/client, retail store and domain, retrieval, Qwen adapters
-memory/       Conversation memory and temporal fact ledger
-monitor/      Performance monitoring and Prometheus metrics
-evaluation/   τ² bridge, evaluation harness, metrics, ledger, asset preparation
-skills/       Runtime business skills (policy sections + procedures)
-tests/        Offline tests without private datasets
-web/          React web console and built-in replays
-```
-
-## ⚠️ Scope and limitations
-
-- No real payments, refunds, email, shipping labels or live agents — everything runs in a local sandbox.
-- The API has no production authentication/RBAC and its CORS targets local use; do not expose it to the public internet.
-- Guard predicates are limited and do not verify every natural-language claim; memory is never an authorization source.
-- Remaining τ² failures are mostly multi-action reasoning, recalling stale tool results, and user-simulator drift.
-
-## 🤝 Contributing
-
-Run the offline tests before proposing changes. When reporting issues, share minimal sanitized inputs, configuration and errors — never credentials, customer records, runtime databases, model caches or datasets.
-
-## 🙏 Acknowledgements
-
-- [τ²-bench](https://github.com/sierra-research/tau2-bench) by Sierra Research for the retail domain, user simulator and scoring.
-- [LangGraph](https://github.com/langchain-ai/langgraph), [Model Context Protocol](https://modelcontextprotocol.io/), [Qwen3](https://huggingface.co/Qwen) and [ChromaDB](https://www.trychroma.com/).
-
-## 📄 License
-
-[MIT](LICENSE). External resources keep their own terms; see [third-party notices](THIRD_PARTY_NOTICES.md).
+- [中文固定演示](docs/DEMO_ZH.md)
+- [英文说明](README.en.md)
+- [Skill 审查](docs/RETAIL_SKILL_AUDIT.md) · [Request Plan 修复记录](docs/REQUEST_PLAN_RECONCILIATION.md)
+- [测试运行手册](docs/TEST_RUNBOOK.md)
