@@ -1,6 +1,6 @@
 # RetailResolve
 
-[简体中文](README.md) · [Fixed Chinese demo](docs/DEMO_ZH.md) · [Offline recording](web/replays/00-cancel-order-zh.jsonl)
+[简体中文](README.md) · [Fixed Chinese demo](docs/DEMO_ZH.md) · [Offline recording](web/replays/00-cancel-order-zh.jsonl) · [Final acceptance (Chinese)](docs/FINAL_ACCEPTANCE.md)
 
 RetailResolve is a retail customer-service agent workbench for a fictional sandbox. A conversation can verify a customer, read their orders, prepare a complete change, wait for a later user confirmation, and execute the approved change through a local stdio MCP server. SQLite records business state and LangGraph records workflow progress. The Web console shows the conversation, database evidence and execution trace.
 
@@ -42,8 +42,12 @@ The API entry point is `uv run --locked python -m api.main` on port 8000. Add `-
 
 ## Validation
 
-- Frozen core `15bb9927caa09b358cf1b575c6efd53c41720d96`: 301 passed, 1 platform skip with the runbook’s 90-second MCP setting. The initial 30-second run recorded 300 passed, 1 MCP startup timeout and 1 platform skip. The focused suite passed 49 tests.
+Final offline acceptance at `70280e45594c68bf84bb15d6cae3ad63d7e475e2` recorded **317 passed and 1 Windows-specific skip** in WSL. The tests used scripted clients, real local stdio MCP and isolated SQLite. This version did not undergo a new full paid model evaluation. The [Chinese acceptance report](docs/FINAL_ACCEPTANCE.md) documents the scope and reproduction steps.
+
+Earlier validation:
+
+- Earlier core `15bb9927caa09b358cf1b575c6efd53c41720d96`: 301 passed, 1 platform skip with the runbook’s 90-second MCP setting. The initial 30-second run recorded 300 passed, 1 MCP startup timeout and 1 platform skip. The focused suite passed 49 tests.
 - Historical real run at `6ce9153b21326dfeabaae552afba9ce8f3f70786`: official task 40 completed with DB, NL and combined rewards `1.0`, using 28 requests. Task 11 completed with DB and combined rewards `1.0`, original NL `NOT_APPLICABLE`, and 33 requests. The internal Request Plan association check failed in that historical task 11 run.
-- The frozen core replays the archived six-turn task 11 with a scripted client. The Chinese demo also uses a scripted client and real local MCP. A sandbox refund record does not establish that funds have arrived.
+- That earlier core replays the archived six-turn task 11 with a scripted client. The Chinese demo also uses a scripted client and real local MCP. A sandbox refund record does not establish that funds have arrived.
 
 [Architecture diagrams and evaluation details](README.md#系统架构) · [Test runbook](docs/TEST_RUNBOOK.md)
