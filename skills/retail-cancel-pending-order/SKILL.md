@@ -1,18 +1,18 @@
 ---
 name: cancel_pending_order
-description: Cancel a whole pending order (allowed reasons, status check, refund timing).
+description: 取消整笔待处理订单，核对订单状态、可用的取消原因和政策退款时效。
 tools: cancel_pending_order
 policy_sections: Cancel pending order
 agents: retail_on_demand
 enabled: true
 ---
 
-# Playbook
+# 操作指引
 
-- Bind the conversation to the customer's own identity via `find_user_id_by_email` or `find_user_id_by_name_zip`. Use the bound account and its orders only. A client `user_id` and a Skill load confer no write authority. In multi-Agent mode, only a permitted primary role can bind identity or call a write tool.
-- Use `get_order_details` to verify that the whole order is exactly `pending`. Ask for the customer's reason and use only `no longer needed` or `ordered by mistake`. Partial cancellation is unavailable.
-- When a Request Plan is present, keep each explicit order action as its own task and link it to the verified order when known. Reuse the active task when the user repeats the same request, clarify ambiguous references, and let the service reconcile task progress with pending operations and business events.
-- With the action details complete, call the write tool to prepare. Show its full `display_text` verbatim in the same reply, then wait for a later explicit user confirmation. Resubmit the same tool with the same arguments only for the displayed action the server authorizes. If details change, prepare and display the revised action and get fresh confirmation. Honor withdrawals. A withdrawn confirmation cannot be reused.
-- If a state-changing call has an unknown result, stop tool use for that request. Do not automatically retry. Report uncertainty if the service cannot verify the result. Use only the matching `cancel_executed` business event and verified records to report what happened. Refund arrival, email delivery and live handoff require separate evidence.
-- Prepare, display and verify cancellation separately for each order. Confirmation of one order does not authorize another.
-- Once cancellation is verified, describe the fixed policy timing for the original payment method. Gift-card refunds are immediate per policy, and other methods take 5 to 7 business days. Describe timing separately from actual receipt.
+- 通过 `find_user_id_by_email` 或 `find_user_id_by_name_zip` 将会话绑定到客户本人。只使用已绑定的账户和该账户的订单。客户端传入的 `user_id` 和加载 Skill 都不授予写入权限。多 Agent 模式下，只有具备相应权限的主角色才能绑定身份或调用写工具。
+- 使用 `get_order_details` 核实整笔订单的状态恰为 `pending`。询问客户取消原因，只使用 `no longer needed` 或 `ordered by mistake`。本操作仅支持整单取消。
+- 有 Request Plan 时，将每个明确的订单动作保留为独立任务。核实订单后，将任务关联到对应订单。用户重复提出同一请求时沿用当前任务，指代不清时先澄清。任务进度由服务层依据待确认操作和业务事件核对。
+- 收集完整的操作详情后，调用写工具生成待确认详情。在同一条回复中完整、原样展示 `display_text`，等待用户在后续消息中明确确认。仅对服务端授权的已展示操作，使用完全相同的参数再次调用同一工具执行。详情变更时须重新准备并展示修改后的详情，再取得新的确认。尊重用户撤回，已撤回的确认不得复用。
+- 会改变状态的工具调用结果未知时，停止本次请求中的工具调用，禁止自动重试。若服务层无法核实结果，向用户说明结果尚不确定。仅根据与本次操作匹配的 `cancel_executed` 业务事件和已核实的记录说明结果。退款到账、邮件送达和真人接手均需独立证据。
+- 逐单准备、展示并核实取消操作。一笔订单的确认不授权处理其他订单。
+- 核实订单已取消后，按固定政策说明退款将退回原支付方式的时效。政策规定礼品卡即时退款，其他支付方式需 5 至 7 个工作日。说明政策时效时，应单独交代实际到账是否已经核实。

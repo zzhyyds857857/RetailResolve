@@ -42,10 +42,47 @@ def test_catalog_loads_all_skills_with_their_exact_tool_and_policy_bindings(libr
         result = load_skill.handler(None, {"name": name})
         assert result["success"] and result["skill"] == name
         assert result["tools"] == list(tools)
-        assert result["policy_text"] == "".join(library.sections[title] for title in sections).strip()
+        assert result["policy_text"] == "".join(library.sections[title] for title in sections)
         assert result["playbook"] == entry.playbook and result["playbook"]
         for tool in tools:
             assert library.bound_skills(tool) == [name]
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_skill_loader_localizes_guidance_without_changing_the_payload(library, language):
+    localized = RetailSkillLibrary(library.policy_text, language=language)
+    spec = localized.tool_spec()
+    assert spec.name == "load_skill"
+    assert spec.input_schema == library.tool_spec().input_schema
+    guidance = localized.base_policy()
+    error = spec.handler(None, {"name": "missing"})
+    assert set(error) == {"success", "error"} and error["success"] is False
+    if language == "zh":
+        assert "## 业务操作 Skill" in guidance
+        assert "加载 Skill 不授予写权限" in guidance and "英文固定政策原文" in guidance
+        assert spec.description.startswith("加载业务操作 Skill") and "也不授予写权限" in spec.description
+        assert error["error"].startswith("未知 Skill。可用项：")
+    else:
+        assert "## Action skills" in guidance
+        assert "does not authorize a write" in guidance and "original English policy" in guidance
+        assert spec.description.startswith("Load an action skill")
+        assert error["error"].startswith("Unknown skill. Available:")
+    assert all(name in error["error"] for name in EXPECTED_BINDINGS)
+
+    for name, skill in localized.skills.items():
+        assert skill.description in guidance and any("\u4e00" <= char <= "\u9fff" for char in skill.description)
+        result = spec.handler(None, {"name": name})
+        assert set(result) == {"success", "skill", "tools", "policy_text", "playbook"}
+        assert result == library.load(name)
+        assert result["playbook"].startswith("# 操作指引\n")
+        section = EXPECTED_BINDINGS[name][1]
+        if section:
+            start = library.policy_text.index(f"## {section[0]}\n")
+            next_heading = library.policy_text.find("\n## ", start)
+            end = next_heading + 1 if next_heading != -1 else len(library.policy_text)
+            assert result["policy_text"] == library.policy_text[start:end]
+        else:
+            assert result["policy_text"] == ""
 
 
 def test_policy_split_is_lossless(library):

@@ -1,18 +1,18 @@
 ---
 name: return_delivered_order
-description: Return items from a delivered order (item list, refund destination limits).
+description: 为已送达订单办理商品退货，核对退货清单及可用的退款去向。
 tools: return_delivered_order_items
 policy_sections: Return delivered order
 agents: retail_on_demand
 enabled: true
 ---
 
-# Playbook
+# 操作指引
 
-- Bind the conversation to the customer's own identity via `find_user_id_by_email` or `find_user_id_by_name_zip`. Use the bound account and its orders only. A client `user_id` and a Skill load confer no write authority. In multi-Agent mode, only a permitted primary role can bind identity or call a write tool.
-- Use `get_order_details` to verify `delivered`. If the order ID is unknown, use `get_user_details` to locate the customer's orders. Collect every item and quantity for this order before preparing the return. A repeated `item_id` represents another unit.
-- Ask the customer to choose the original payment method or an existing gift card they own. Do not require gift-card balance to receive a refund. If you quote an estimated refund, use the selected items' order prices.
-- When a Request Plan is present, keep each explicit order action as its own task and link it to the verified order when known. Reuse the active task when the user repeats the same request, clarify ambiguous references, and let the service reconcile task progress with pending operations and business events.
-- With the action details complete, call the write tool to prepare. Show its full `display_text` verbatim in the same reply, then wait for a later explicit user confirmation. Resubmit the same tool with the same arguments only for the displayed action the server authorizes. If details change, prepare and display the revised action and get fresh confirmation. Honor withdrawals. A withdrawn confirmation cannot be reused.
-- If a state-changing call has an unknown result, stop tool use for that request. Do not automatically retry. Report uncertainty if the service cannot verify the result. Use only the matching `return_requested` business event and verified records to report what happened. Refund arrival, email delivery and live handoff require separate evidence.
-- Prepare separate returns and obtain confirmation for each order. A confirmed request changes the order to `return requested`. The email described in policy is a later step and its delivery remains unverified here.
+- 通过 `find_user_id_by_email` 或 `find_user_id_by_name_zip` 将会话绑定到客户本人。只使用已绑定的账户和该账户的订单。客户端传入的 `user_id` 和加载 Skill 都不授予写入权限。多 Agent 模式下，只有具备相应权限的主角色才能绑定身份或调用写工具。
+- 使用 `get_order_details` 核实订单处于 `delivered` 状态。若订单号未知，使用 `get_user_details` 查找客户本人的订单。准备退货前收集齐本单所有待退商品及数量。每重复一次 `item_id`，代表再退一件。
+- 请客户选择退款退回原支付方式，或退到本人已有的礼品卡。接收退款无需礼品卡有余额。说明预计退款金额时，使用所选退货商品在订单中的成交价。
+- 有 Request Plan 时，将每个明确的订单动作保留为独立任务。核实订单后，将任务关联到对应订单。用户重复提出同一请求时沿用当前任务，指代不清时先澄清。任务进度由服务层依据待确认操作和业务事件核对。
+- 收集完整的操作详情后，调用写工具生成待确认详情。在同一条回复中完整、原样展示 `display_text`，等待用户在后续消息中明确确认。仅对服务端授权的已展示操作，使用完全相同的参数再次调用同一工具执行。详情变更时须重新准备并展示修改后的详情，再取得新的确认。尊重用户撤回，已撤回的确认不得复用。
+- 会改变状态的工具调用结果未知时，停止本次请求中的工具调用，禁止自动重试。若服务层无法核实结果，向用户说明结果尚不确定。仅根据与本次操作匹配的 `return_requested` 业务事件和已核实的记录说明结果。退款到账、邮件送达和真人接手均需独立证据。
+- 逐单准备退货并取得确认。经确认的退货申请会使订单进入 `return requested`。政策提到的邮件属于后续步骤，本次退货记录无法核实邮件是否送达。

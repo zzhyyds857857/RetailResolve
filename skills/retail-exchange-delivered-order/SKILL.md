@@ -1,18 +1,18 @@
 ---
 name: exchange_delivered_order
-description: Exchange items of a delivered order for other variants of the same product (once per order, price difference).
+description: 将已送达订单中的商品换为同款的其他规格，每笔订单只能换货一次，需核对差价。
 tools: exchange_delivered_order_items
 policy_sections: Exchange delivered order
 agents: retail_on_demand
 enabled: true
 ---
 
-# Playbook
+# 操作指引
 
-- Bind the conversation to the customer's own identity via `find_user_id_by_email` or `find_user_id_by_name_zip`. Use the bound account and its orders only. A client `user_id` and a Skill load confer no write authority. In multi-Agent mode, only a permitted primary role can bind identity or call a write tool.
-- Use `get_order_details` to verify `delivered`. Gather every item and quantity before preparing the one exchange allowed for that order. With `get_product_details`, identify an available variant of the same product with different options. Clarify ambiguous selections.
-- Ask which existing payment method should pay or receive the difference. A gift card must cover any amount due. Keep `item_ids` and `new_item_ids` aligned by position.
-- When a Request Plan is present, keep each explicit order action as its own task and link it to the verified order when known. Reuse the active task when the user repeats the same request, clarify ambiguous references, and let the service reconcile task progress with pending operations and business events.
-- With the action details complete, call the write tool to prepare. Show its full `display_text` verbatim in the same reply, then wait for a later explicit user confirmation. Resubmit the same tool with the same arguments only for the displayed action the server authorizes. If details change, prepare and display the revised action and get fresh confirmation. Honor withdrawals. A withdrawn confirmation cannot be reused.
-- If a state-changing call has an unknown result, stop tool use for that request. Do not automatically retry. Report uncertainty if the service cannot verify the result. Use only the matching `exchange_executed` business event and verified records to report what happened. Refund arrival, email delivery and live handoff require separate evidence.
-- Prepare separate exchanges and obtain confirmation for each order. A verified exchange request changes the order to `exchange requested`. No new order is needed. The request does not verify shipment or external settlement.
+- 通过 `find_user_id_by_email` 或 `find_user_id_by_name_zip` 将会话绑定到客户本人。只使用已绑定的账户和该账户的订单。客户端传入的 `user_id` 和加载 Skill 都不授予写入权限。多 Agent 模式下，只有具备相应权限的主角色才能绑定身份或调用写工具。
+- 使用 `get_order_details` 核实订单处于 `delivered` 状态。每笔订单只能换货一次，准备前须收集齐要换的商品及数量。使用 `get_product_details` 查找同一商品下选项不同且可售的规格。逐位置核对配对，任一新旧 `item_id` 相同都必须拒绝。选择不明确时向用户澄清。
+- 询问用户用哪种本人已有的支付方式支付或接收差价。若需补差价且使用礼品卡，余额须足以支付。保持 `item_ids` 和 `new_item_ids` 按位置一一对应。
+- 有 Request Plan 时，将每个明确的订单动作保留为独立任务。核实订单后，将任务关联到对应订单。用户重复提出同一请求时沿用当前任务，指代不清时先澄清。任务进度由服务层依据待确认操作和业务事件核对。
+- 收集完整的操作详情后，调用写工具生成待确认详情。在同一条回复中完整、原样展示 `display_text`，等待用户在后续消息中明确确认。仅对服务端授权的已展示操作，使用完全相同的参数再次调用同一工具执行。详情变更时须重新准备并展示修改后的详情，再取得新的确认。尊重用户撤回，已撤回的确认不得复用。
+- 会改变状态的工具调用结果未知时，停止本次请求中的工具调用，禁止自动重试。若服务层无法核实结果，向用户说明结果尚不确定。仅根据与本次操作匹配的 `exchange_executed` 业务事件和已核实的记录说明结果。退款到账、邮件送达和真人接手均需独立证据。
+- 逐单准备换货并取得确认。核实换货申请后，订单进入 `exchange requested`，无需另下新单。这条申请记录不能证明商品已发货或差价已在沙箱外结算。

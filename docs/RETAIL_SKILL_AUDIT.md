@@ -18,6 +18,20 @@
 | 账单退款处理规范 | `skills/billing_support/SKILL.md` | 无绑定 | 旧客服模式，`BillingAgent`。启用，按关键词注入 | EchoMind 旧域有效。订阅、发票、财务审核等流程与零售沙箱能力不符，保留原文供旧模式。 |
 | 技术支持处理规范 | `skills/technical_support/SKILL.md` | 无绑定 | 旧客服模式，`TechnicalAgent`。启用，按关键词注入 | EchoMind 旧域有效。通用登录、API、配置和生产排查超出零售商品资料角色范围，保留原文供旧模式。 |
 
+## 当前按需 Skill 中文化
+
+翻译基线是合并 Technical 工具隔离后的 `c575823a31d30979921012528c4736fefeeba4fa`。[五份英文原稿](https://github.com/zzhyyds857857/RetailResolve/tree/c575823a31d30979921012528c4736fefeeba4fa/skills)和中文稿保持相同条目顺序。下表每项按正文编号对应原英文字段或条件及其中文含义。
+
+| Skill | 原英文条目与中文规则对应 |
+| --- | --- |
+| `cancel_pending_order` | 1 `Bind the conversation` → 本人身份、归属、主角色及授权边界。2 `exactly pending` → 整单、精确状态及两种固定原因。3 `Request Plan` → 独立任务、核实订单、去重、澄清和服务层对账。4 `display_text` → 完整原样展示、后续明确确认、同工具同参数、修改重确认和撤回。5 `unknown result` → 停止工具、禁止自动重试、不确定性、`cancel_executed` 和外部事实证据。6 `separately for each order` → 逐单准备、展示和核实，确认范围不跨单。7 `fixed policy timing` → 原支付方式、礼品卡即时、其他方式 5 至 7 个工作日，与实际到账分别说明。 |
+| `return_delivered_order` | 1 `Bind the conversation` → 本人身份、归属、主角色及授权边界。2 `verify delivered` → 已送达、查本人订单、收齐商品数量及重复 `item_id` 的含义。3 `original payment method or an existing gift card` → 原支付方式或自有礼品卡、接收退款无需余额、按成交价估算。4 `Request Plan` → 独立任务、核实订单、去重、澄清和服务层对账。5 `display_text` → 完整原样展示、后续确认、同工具同参数、修改重确认和撤回。6 `unknown result` → 停止工具、禁止自动重试、不确定性、`return_requested` 和外部事实证据。7 `separate returns` → 逐单确认，状态为 `return requested`，政策邮件属于后续步骤且送达未核实。 |
+| `exchange_delivered_order` | 1 `Bind the conversation` → 本人身份、归属、主角色及授权边界。2 `different options` → 已送达、收齐数量、同款其他可售规格、澄清歧义。逐位置拒绝同一 `item_id` 与 [PR #17](https://github.com/zzhyyds857857/RetailResolve/pull/17) 一致。3 `pay or receive the difference` → 选择已有支付方式、补差价礼品卡余额充足、两个列表按位置配对。4 `Request Plan` → 独立任务、核实订单、去重、澄清和服务层对账。5 `display_text` → 完整原样展示、后续确认、同工具同参数、修改重确认和撤回。6 `unknown result` → 停止工具、禁止自动重试、不确定性、`exchange_executed` 和外部事实证据。7 `separate exchanges` → 逐单确认，状态为 `exchange requested`，无需新订单，不推断已发货或外部结算。 |
+| `modify_pending_order` | 1 `Bind identity` → 本人身份、归属、主角色及授权边界。2 `exact pending` → 精确状态，按动作和订单准备确认。3 `Items` → 商品只改一次、收齐数量、同款其他规格、位置配对、差价支付和余额、之后不能改单或取消。4 `Shipping address` → 地址字段、空第二行、与账户地址分开。5 `Payment` → 单条付款记录、不同自有支付方式、礼品卡覆盖订单总额。6 `Request Plan` → 核实订单、去重、澄清和服务层对账。7 `display_text` → 原样展示、后续确认、同工具同参数、修改重确认和撤回。8 `unknown state-tool result` → 停止工具、禁止自动重试，按三个对应执行事件及已核实记录报告，外部事实独立取证。 |
+| `modify_user_address` | 1 `Bind the conversation` → 本人身份、归属、主角色及授权边界。2 `default profile address` → 地址字段、空第二行、已核实用户 ID、补齐必填项、订单配送地址单独处理及确认。3 `standalone account task` → 独立账户任务无订单 ID、去重、澄清和服务层对账。4 `display_text` → 完整原样展示、后续确认、同工具同参数、修改重确认和撤回。5 `unknown result` → 停止工具、禁止自动重试、不确定性、`modify_user_address_executed` 和外部事实证据。6 `Verify the saved profile address` → 用对应执行证据核对账户地址，订单地址变化需另行核实。 |
+
+五份描述和操作指引使用简体中文。`name`、`tools`、`policy_sections`、`agents`、`enabled`、工具输入 schema 和返回字段沿用原有协议。`policy_text` 保留该动作的英文政策章节原文（含尾部换行），默认地址所用的规则继续在常驻政策中，故该字段为空。中文会话中目录、工具说明和未知 Skill 错误使用中文。英文会话保留英文加载指引，同样读取中文操作正文和英文固定政策。Technical 主辅角色的工具边界见 [PR #18](https://github.com/zzhyyds857857/RetailResolve/pull/18)。旧通用客服及零售单 Agent inline 的加载入口沿用原路径。
+
 ## 加载、权限与证据
 
 - `core/retail_skills.py` 只装配 `retail_on_demand` 项。启动时常驻政策序言、未拆分章节和目录。运行中 `load_skill` 返回对应原文章节和 playbook。成功结果由工具钩子记录。默认的 compiled 上下文持久化工具往返，可在后续轮次恢复加载状态。window 上下文不持久化这些工具往返，需要在门控要求时重新加载。 `SkillGateHook` 要求每个绑定写工具先加载对应 Skill。正文未加入固定政策原文的重复副本。
