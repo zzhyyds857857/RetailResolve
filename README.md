@@ -2,9 +2,9 @@
 
 # RetailResolve
 
-[English](README.en.md) · [中文演示指南](docs/DEMO_ZH.md) · [架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测)
+[English](README.en.md) · [中文演示指南](docs/DEMO_ZH.md) · [架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测) · [最终验收报告](docs/FINAL_ACCEPTANCE.md)
 
-RetailResolve 是一个在零售沙箱内处理真实业务状态的客服 Agent 项目。它可以查订单、准备退换货或修改，并在取得用户确认后调用工具执行。本项目展示的重点是如何把对话中的请求、工具权限、交易确认和可核验结果串成一条可审计的链路。
+RetailResolve 是面向虚构零售沙箱的客服 Agent 工作台。它可以查询订单、准备交易变更，并在用户后续明确确认后通过本地工具写入 SQLite。工作台展示对话、权限、交易确认和业务证据，供本地演示、研究和复现。
 
 ![中文离线演示：预览、确认、取消和查询](assets/demo-zh.gif)
 
@@ -53,19 +53,21 @@ sequenceDiagram
 
 上游为 [zaughterCoding/OrderWeave](https://github.com/zaughterCoding/OrderWeave)，本仓库导入节点为 `d9fee3964ba4598a6da715c0c5ca1efb65de374c`。LangGraph 工作流、MCP 工具模式、SQLite 沙箱和两阶段写操作源自上游基础。许可证和外部基准等素材见 [MIT 许可证](LICENSE)及[第三方告知](THIRD_PARTY_NOTICES.md)。
 
-| RetailResolve 改造 | 验证关注点 |
+| RetailResolve 改造 | 已交付行为 |
 |---|---|
-| Request Plan | 同类任务独立身份、订单归属、去重和歧义澄清。比较对象不当作实际订单目标 |
-| Skill 与角色权限对齐 | 按需加载真正使用的流程，写入仍需服务端授权 |
-| Web MCP 生命周期 | 会话关闭和异常时回收 MCP 子进程及检查点资源 |
-| 撤回与未知结果保护 | 撤回后旧确认失效，未知写入结果不盲目重试 |
-| 回复事实核验 | Guard 按工具与业务记录约束表述，最终发布与 SSE 一致 |
-| 固定订单状态政策 | 商品修改后地址和支付方式不再接受变更，普通 `pending` 订单仍按政策执行 |
-| 中文交付 | 中文界面与会话默认值、实际离线回放和可复现的安全演示 |
+| 单 Agent 与零售多 Agent | 单 Agent 可独立办理，零售多 Agent 分配主辅角色。Web 会话关闭或异常时回收 MCP 子进程和检查点资源 |
+| Request Plan | 同类任务保持独立身份，核对订单归属、去重并澄清歧义 |
+| 五个中文按需 Skill 与七个写工具 | 先加载对应 Skill，再准备交易。服务端独立核验身份、归属和确认 |
+| Technical 最小权限 | 主辅角色仅能调用公开商品查询与计算工具、可用的只读 Skill 和已启用的有限支持检索 |
+| 两阶段确认、撤回与幂等 | 完整展示待确认详情，后续明确确认才执行。撤回或改参数使旧授权失效，重复调用不能重复写入 |
+| 未知结果保护 | 状态工具结果未知后停止本轮工具调用，由服务层用匹配的持久化证据核验 |
+| 交易资格校验 | 服务端在准备和执行时拒绝同规格换货。订单商品修改后禁止再改配送地址和支付方式 |
+| Evidence-Grounded Response | Response Guard 使用工具结果和业务事件核对发布回复，区分沙箱状态与实际到账、邮件送达或真人接手 |
+| 中文 Web 演示 | 默认简体中文，可播放真实本地 stdio MCP 与 SQLite 产生的固定回放 |
 
 ## 本地运行
 
-验证配置为 Windows 运行 Node.js 和浏览器，WSL2 Ubuntu 运行 Python 3.12、API、pytest 和 stdio MCP。Windows 可通过 `wsl.exe` 进入项目目录在 WSL 内执行 Python 命令。Web 构建在 Windows 使用 Node.js 22 和锁定依赖完成。原生 Windows Python 的完整测试另有平台条件。
+最终验收使用 Windows 上的 Node.js 24.22.2 及浏览器，WSL2 Ubuntu 上的 Python 3.12.16、API、pytest 和 stdio MCP。Windows 可通过 `wsl.exe` 进入项目目录后运行 WSL 命令。完整版本与复现步骤见[最终验收报告](docs/FINAL_ACCEPTANCE.md)。
 
 先在 Windows PowerShell 进入准备共用的仓库目录并构建前端：
 
@@ -83,28 +85,42 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-打开 `http://127.0.0.1:8010`。首次访问默认简体中文并播放内置中文录制，可用右上角切换英文。界面切换保留偏好，现有业务会话语言保持创建时的选择。下次新建会话时使用当时的选择。
+打开 `http://127.0.0.1:8010`。首次访问默认简体中文并载入内置中文录制，可用右上角切换英文。界面切换保留偏好，现有业务会话语言保持创建时的选择。下次新建会话时使用当时的选择。
 
 内置回放仅播放已记录事件，无需模型密钥、沙箱种子、Redis、ChromaDB 或本地知识模型。要[复现实验](docs/DEMO_ZH.md)，先准备固定沙箱资产。已有资产可用 `uv run --locked python -m evaluation.prepare_assets` 校验，首次下载使用同命令的 `--download` 选项。
 
-API 与 CLI 入口分别为 `uv run --locked python -m api.main` 与 `uv run --locked python -m api.main --cli`。运行实时 Web 会话、API 或 CLI 需要配置 `.env.example` 所示的模型与预算，并取得单独的付费授权。本地地址可通过 `API_HOST`、`API_PORT`、`ORDERWEAVE_WEB_HOST` 和 `ORDERWEAVE_WEB_PORT` 配置。[Compose](compose.yml)仅提供可选存储依赖。本仓库所列证据均为本地验收。
+API 与 CLI 入口分别为 `uv run --locked python -m api.main` 与 `uv run --locked python -m api.main --cli`。运行实时 Web 会话、API 或 CLI 需要配置 `.env.example` 所示的模型与预算，并取得单独的付费授权。本地地址可通过 `API_HOST`、`API_PORT`、`ORDERWEAVE_WEB_HOST` 和 `ORDERWEAVE_WEB_PORT` 配置。[Compose](compose.yml)提供可选存储依赖。
 
 ## 验收与评测
 
+### 最终离线验收
+
+被测业务版本冻结在 [`70280e45594c68bf84bb15d6cae3ad63d7e475e2`](https://github.com/zzhyyds857857/RetailResolve/commit/70280e45594c68bf84bb15d6cae3ad63d7e475e2)。文档合入后另记文档提交 SHA，业务验收口径继续以该版本为准。 [最终验收报告与复现命令](docs/FINAL_ACCEPTANCE.md)
+
+- WSL 全量 pytest **317 项通过，1 项跳过**。跳过项依赖 Windows 专属内存接口。
+- 使用脚本模型、真实本地 stdio MCP 和隔离 SQLite，完成七类写操作的确定性离线验证。中文三轮取消、撤回变体与 Task 11 独立回放通过相应工程检查。Task 11 的两笔退货有持久化证据，无法唯一对应编号任务的归属仍待核实。
+- 固定资产 SHA-256 验证通过。Windows 使用锁定依赖完成 Web 构建，并在浏览器中核对了中文回放。
+
+冻结版未重新进行完整付费真实模型评测。完整英文模型表现、生产知识库、真实支付及外部邮件和客服系统均未验证。
+
+### 历史验证与评测
+
+下表保留较早版本的验收与试验口径。
+
 | 证据 | 版本与结果 |
 |---|---|
-| 核心冻结验收 | `15bb9927caa09b358cf1b575c6efd53c41720d96`。默认 MCP 30 秒首跑 300 通过、1 失败、1 跳过，失败为初始化超时。按运行手册用 90 秒复跑 301 通过、1 跳过。跳过项需要原生 Windows 内存接口。49 项专项通过 |
+| 历史核心阶段验收 | `15bb9927caa09b358cf1b575c6efd53c41720d96`。默认 MCP 30 秒首跑 300 通过、1 失败、1 跳过，失败为初始化超时。按运行手册用 90 秒复跑 301 通过、1 跳过。跳过项需要原生 Windows 内存接口。49 项专项通过 |
 | 官方题 40 历史真实试验 | `6ce9153b21326dfeabaae552afba9ce8f3f70786` 单次 `deepseek-flash`，`USER_STOP`，DB、NL 和组合 reward 均为 `1.0`，28 次请求 |
 | 官方题 11 历史真实试验 | 同一 `6ce9153` 版本，单次 `deepseek-flash`，`USER_STOP`，DB 与组合 reward 为 `1.0`，原始 NL 为 `NOT_APPLICABLE`，33 次请求。该次 Request Plan 内部订单归属验收失败 |
-| 官方题 11 冻结版验证 | `15bb992` 使用六轮归档客户消息和模型响应做脚本模型离线重放，通过本地 MCP、SQLite、Guard 与最终 SSE 检查 |
-| 中文演示 | 固定三轮中文输入，真实本地 MCP，脚本模型。展示确认后只写入一次，并查询实际订单状态 |
-| 中文交付验收 | WSL 全量 304 通过、1 跳过，最后的 Web 元数据与演示专项 4 通过。Windows 上 TypeScript、Vite 构建和浏览器语言行为验证通过 |
+| 官方题 11 历史离线回放 | `15bb992` 使用六轮归档客户消息和模型响应做脚本模型离线重放，通过本地 MCP、SQLite、Guard 与最终 SSE 检查 |
+| 早期中文演示 | 固定三轮中文输入，真实本地 MCP，脚本模型。展示确认后只写入一次，并查询实际订单状态 |
+| PR #15 中文交付验收 | WSL 全量 304 通过、1 跳过，最后的 Web 元数据与演示专项 4 通过。Windows 上 TypeScript、Vite 构建和浏览器语言行为验证通过 |
 
 两次历史真实试验的运行 ID 分别为 `rr-6ce9153-t40-1794829020931` 和 `rr-6ce9153-t11-1794831868764`。本项目的这些证据均限定到对应版本、资产和样本。未绑定任务在证据不足时继续待核实。
 
 ## 相关文档
 
-- [中文固定演示](docs/DEMO_ZH.md)
+- [最终验收报告](docs/FINAL_ACCEPTANCE.md) · [中文固定演示](docs/DEMO_ZH.md)
 - [英文说明](README.en.md)
 - [Skill 审查](docs/RETAIL_SKILL_AUDIT.md) · [Request Plan 修复记录](docs/REQUEST_PLAN_RECONCILIATION.md)
 - [测试运行手册](docs/TEST_RUNBOOK.md)
