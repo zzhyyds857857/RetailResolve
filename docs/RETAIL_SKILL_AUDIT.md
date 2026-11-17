@@ -1,6 +1,10 @@
 # RetailResolve Skill 审查
 
-审查基于正式 main `661e8ad6b39ec86ba01576fbf9c4e49d9f07d5ca`。路径以仓库根目录为准。按需项的工具绑定来自 front matter，并以 `WRITE_KINDS`、MCP 工具定义和固定政策小节交叉核对。
+这份历史审计基于当时的 main `661e8ad6b39ec86ba01576fbf9c4e49d9f07d5ca`。路径以仓库根目录为准。按需项的工具绑定来自 front matter，并以 `WRITE_KINDS`、MCP 工具定义和固定政策小节交叉核对。下文的历史验证结果对应当时版本。
+
+后续版本可查阅[订单地址与支付资格修复](ORDER_STATUS_POLICY_FIX.md)、[Request Plan 订单归属与回复一致性修复](REQUEST_PLAN_RECONCILIATION.md)及[任务目标与澄清范围修复](https://github.com/zzhyyds857857/RetailResolve/pull/14)。现行固定政策及其来源见 [τ²-bench 固定政策](https://github.com/sierra-research/tau2-bench/blob/fc0055dc4e0a316c3f83133267fbd6faaa770992/data/tau2/domains/retail/policy.md)。
+
+表中的通用客服、账单和技术支持规范用于 EchoMind 旧客服兼容路径。当前零售 Agent 的办理范围以固定交易政策和已绑定的工具为准，旧模式里的订阅、发票、会员等说明只适用于旧客服话术。
 
 | Skill | 路径 | 绑定写工具或关联工具 | Agent、启用及加载方式 | 审查结论与改动 |
 | --- | --- | --- | --- | --- |
@@ -18,10 +22,10 @@
 
 - `core/retail_skills.py` 只装配 `retail_on_demand` 项。启动时常驻政策序言、未拆分章节和目录。运行中 `load_skill` 返回对应原文章节和 playbook。成功结果由工具钩子记录。默认的 compiled 上下文持久化工具往返，可在后续轮次恢复加载状态。window 上下文不持久化这些工具往返，需要在门控要求时重新加载。 `SkillGateHook` 要求每个绑定写工具先加载对应 Skill。正文未加入固定政策原文的重复副本。
 - `core/skill_loader.py` 的旧加载器跳过按需项。零售单 Agent inline 的 `RetailAgent` 按 `retail` 匹配注入零售正文，且带完整政策。单 Agent on_demand 虽建立旧管理器，但 Agent 不使用它。零售多 Agent 角色不接入旧管理器，inline 只使用共享规则和完整政策。旧通用模式的关键词注入仍有效。
-- `agents/retail_multi_agent.py` 的 General、Billing 可以在作为主角色时调用业务写工具。Technical 限于公开资料工具，按需时也可读取 Skill。辅助角色的工具集为只读，Escalation 的实际处理路径记录模拟交接。工具权限和确认由运行时执行，Skill 内容或加载状态均不授予身份或写权限。
+- `agents/retail_multi_agent.py` 的 General、Billing 可以在作为主角色时调用业务写工具。Technical 的角色提示限定为公开商品资料，按需时也可读取 Skill。辅助角色的工具集为只读，Escalation 的实际处理路径记录模拟交接。工具权限和确认由运行时执行，Skill 内容或加载状态均不授予身份或写权限。
 - Request Plan 在相应配置下跟踪独立请求、订单关联、重复和证据进度。任务 ID 和待确认操作 ID 各有用途。轮次服务展示 `display_text`，SQLite 服务端按真实消息和操作范围核对确认，撤回使旧操作失效。单笔确认仅覆盖该操作，符合现有规则的明确批量确认仍逐项判定。
 - MCP 状态工具结果未知时，工具循环停止当前请求中的后续调用。服务层可用同一操作的持久化证据核对是否已执行。不能用同一订单的另一个动作、准备结果或模型回复替代核验。退款到账、邮件送达和真人接手不从沙箱状态推断。
-- `mcp_tools/retail_domain.py` 的订单地址和支付实现采用包含 `pending` 的状态判断，固定政策和现有主提示词要求恰为 `pending`。修改商品后实际记录的状态为 `pending (item modified)`，与政策原文的拼写有差异。Skill 保留固定政策的较严格条件，底层行为保留原样。
+- `mcp_tools/retail_domain.py` 的订单地址和支付实现采用包含 `pending` 的状态判断，固定政策和现有主提示词要求恰为 `pending`。修改商品后实际记录的状态为 `pending (item modified)`，与政策原文的拼写有差异。本次 Skill 审计保留了固定政策的严格条件。后续修复在 RetailStore 的准备和执行阶段都校验状态恰为 `pending`，底层 `apply_write` 继续沿用原参考行为。
 
 ## 目录与验证
 
