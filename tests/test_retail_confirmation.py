@@ -741,7 +741,7 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
     from fastapi.testclient import TestClient
 
     from agents.agent_orchestrator import AgentType, Request
-    from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, RETAIL_WRITE_TOOLS
+    from agents.retail_tools import RETAIL_PUBLIC_PRODUCT_TOOLS, RETAIL_READ_ONLY_TOOLS, RETAIL_WRITE_TOOLS
     from api import main as api_main
 
     _, model, _, _ = cancellation_runtime
@@ -762,7 +762,7 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
             technical = orchestrator._best_agent(AgentType.TECHNICAL)
             billing = orchestrator._best_agent(AgentType.BILLING)
             req = Request("Explain order cancellation.", "client", "conv", retail_primary="billing")
-            assert set(technical._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
+            assert set(technical._tools_for_request(req)) == {*RETAIL_PUBLIC_PRODUCT_TOOLS, "load_skill"}
             assert set(RETAIL_WRITE_TOOLS) <= set(billing._tools_for_request(req))
             req.retail_primary = "general"
             assert set(billing._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
@@ -1059,6 +1059,127 @@ def test_exchange_rejects_same_variant_over_real_mcp(cancellation_runtime, monke
             done, _ = await send(confirmation, tool, valid, approved=True)
             assert (done["action_status"], done["op_id"], done["status"]) == ("executed", preview["op_id"], "exchange requested")
             assert [e["op_id"] for e in events("exchange_executed")] == [preview["op_id"]]
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_technical_tool_isolation_over_real_mcp(cancellation_runtime, monkeypatch, language):
+    import json
+    from types import SimpleNamespace
+
+    from agents.agent_orchestrator import AgentType, Request
+    from agents.retail_multi_agent import RetailTechnicalAgent
+    from agents.retail_tools import retail_knowledge_tool
+    from evaluation.harness.config import SEED_PATH
+
+    build, _, order, email = cancellation_runtime
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+    seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    foreign = next(o for o in seed["orders"].values() if o["user_id"] != order["user_id"])
+    public = {"get_product_details", "get_item_details", "list_all_product_types", "calculate"}
+    order_args = {"order_id": order["order_id"]}
+    message = ("蓝牙耳机无法配对。请查询公开商品资料。" if language == "zh"
+               else "My earbuds won't pair. Please check the public catalog.")
+
+    async def run():
+        runtime = build("multi", language=language)
+        await runtime.start()
+        try:
+            store = runtime.store
+            orchestrator = runtime.agent.orchestrator
+            technical = orchestrator._best_agent(AgentType.TECHNICAL)
+            general = orchestrator._best_agent(AgentType.GENERAL)
+            billing = orchestrator._best_agent(AgentType.BILLING)
+            store.begin_turn("client", "bound")
+            assert store.find_user_by_email("client", "bound", email)["success"]
+
+            async def call(agent, primary, conv, calls, *, support=None):
+                requests = []
+                sequence = iter(calls)
+
+                async def create(**kwargs):
+                    requests.append((set(tool["name"] for tool in kwargs["tools"]), kwargs["system"]))
+                    invocation = next(sequence, None)
+                    if invocation is None:
+                        block = SimpleNamespace(type="text", text="Catalog lookup complete.")
+                    else:
+                        name, arguments = invocation
+                        block = SimpleNamespace(type="tool_use", id=f"probe-{len(requests)}",
+                                                name=name, input=arguments)
+                    return SimpleNamespace(content=[block], stop_reason=block.type, usage=None)
+
+                req = Request(message, "client", conv, turn=store.begin_turn("client", conv),
+                              retail_primary=primary, retail_user_id=store.bound_user_id("client", conv),
+                              retail_support=support, retail_skills=runtime.service.skill_library)
+                with monkeypatch.context() as scripted:
+                    scripted.setattr(agent, "_client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+                    reply = await agent.handle(req)
+                assert reply.success and len(reply.tool_traces) == len(calls), reply
+                return reply.tool_traces, requests
+
+            product = {"product_id": "9924732112"}
+            scenario = [("load_skill", {"name": "exchange_delivered_order"}),
+                        ("get_user_details", {}), ("get_order_details", order_args),
+                        ("get_product_details", product)]
+            before = runtime.mcp_client.call_count
+            outcomes = [await call(technical, primary, "bound", scenario) for primary in ("technical", "billing")]
+            responses = [[(row["tool_name"], row["result_success"], row.get("not_executed", False))
+                          for row in traces] for traces, _ in outcomes]
+            assert all(rows[1:3] == [("get_user_details", False, True), ("get_order_details", False, True)]
+                       for rows in responses), responses
+            assert runtime.mcp_client.call_count - before == 2
+            assert set(technical.profile.tool_scope) == public
+            for traces, requests in outcomes:
+                assert traces[0]["result"]["success"] and traces[3]["result"]["success"]
+                for names, prompt in requests:
+                    assert names == public | {"load_skill"}
+                    assert all(name in prompt for name in names)
+                    assert "get_user_details" not in prompt and "get_order_details" not in prompt
+
+            allowed = [("get_user_details", {}), ("get_order_details", order_args)]
+            for agent, primary in ((general, "general"), (billing, "general")):
+                traces, _ = await call(agent, primary, "bound", allowed)
+                assert traces[0]["result"]["user"]["user_id"] == order["user_id"]
+                assert traces[1]["result"]["order"]["order_id"] == order["order_id"]
+
+            for conv, calls in (("unbound", allowed),
+                                ("bound", [("get_order_details", {"order_id": foreign["order_id"]})])):
+                traces, _ = await call(general, "general", conv, calls)
+                assert all(row["success"] and not row["result_success"] and not row.get("not_executed")
+                           for row in traces)
+
+            if language == "zh":
+                support = {"enabled": True, "scope_state": "active", "supported": True,
+                           "product_id": "9924732112", "issue": "bluetooth_pairing"}
+                evidence = {"evidence_id": "probe-pairing", "language": "zh", "category": "product_support",
+                            "product_id": "9924732112", "issue": "bluetooth_pairing", "scope": "project_zh_earbuds",
+                            "support_version": "t17.1", "policy_release": "t17-sandbox-v1",
+                            "source_kind": "project_authored_sandbox"}
+
+                async def search(name, query, *, top_k, item_filter):
+                    assert item_filter(evidence)
+                    assert not item_filter({**evidence, "product_id": "wrong-product"})
+                    return SimpleNamespace(success=True, data=[evidence])
+
+                support_agent = RetailTechnicalAgent(None, "scripted", language="zh", support_enabled=True)
+                knowledge = retail_knowledge_tool(SimpleNamespace(search_with_rewrite=search), support_enabled=True)
+                support_agent.set_shared_tools({**runtime.agent.get_tools(), knowledge.name: knowledge})
+                support_tools = {"get_product_details", "calculate", "search_knowledge_base"}
+                assert set(support_agent.profile.tool_scope) == support_tools
+                for primary in ("technical", "general"):
+                    traces, requests = await call(
+                        support_agent, primary, "bound",
+                        [("search_knowledge_base", {"query": message}), ("get_product_details", product)],
+                        support=support,
+                    )
+                    assert traces[0]["result"]["results"] == [evidence]
+                    assert traces[1]["result"]["success"]
+                    for names, prompt in requests:
+                        assert names == support_tools | {"load_skill"}
+                        assert all(name in prompt for name in names)
         finally:
             await runtime.close()
 
