@@ -22,7 +22,7 @@ import uuid
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -44,7 +44,20 @@ WEB_DIST = ROOT / "web" / "dist"
 MAX_SESSIONS = max(1, int(os.getenv("ORDERWEAVE_WEB_MAX_SESSIONS", "4")))
 # 单会话账本上限只防失控；与评测单会话上限一致。
 SESSION_BUDGET_CNY = float(os.getenv("ORDERWEAVE_WEB_SESSION_BUDGET_CNY", "0.5"))
-GREETING = "Hi! How can I help you today?"
+GREETINGS = {"zh": "您好，请问有什么可以帮您？", "en": "Hi! How can I help you today?"}
+
+SCENARIO_MESSAGES_ZH = {
+    "cancel": ["您好，我叫 Ivan Santos，邮编是 75277。请取消订单 #W8770097，因为是我误下的。",
+               "确认取消订单 #W8770097。", "请查询订单 #W8770097 的最终状态，退款已经到账了吗？"],
+    "return": ["您好，我的邮箱是 sofia.li7352@example.com。我想退回订单 #W4689314 中的数码相机。",
+               "请退回原信用卡。", "确认按已展示的详情提交退货。"],
+    "exchange": ["您好，我叫 Yusuf Hernandez，邮编是 43175。订单 #W1633718 的咖啡机太小，能换成更大容量的吗？",
+                 "有库存的大容量款即可，尽量保留其他配置，差价使用原支付方式。",
+                 "确认按已展示的详情换货。"],
+    "address": ["您好，我叫 Emma Smith，邮箱是 emma.smith3991@example.com。我搬家了，请把默认地址改为 "
+                "120 Park Avenue, Apt 5B, New York, NY 10017, USA。",
+                "确认按已展示的详情修改默认地址。"],
+}
 
 # 预置演示场景：身份与订单来自公开 τ² retail 沙箱数据。
 SCENARIOS: List[Dict[str, Any]] = [
@@ -384,7 +397,7 @@ class SessionManager:
             session.snapshot = session.read_snapshot()
             session.turn_snapshots[0] = session.snapshot
             session.log({"type": "session", "id": session_id, "mode": mode, "language": language,
-                         "greeting": GREETING, "graph": graph_spec(mode), "ts": time.time(),
+                         "greeting": GREETINGS[language], "graph": graph_spec(mode), "ts": time.time(),
                          "snapshot": session.snapshot})
             if not ready.done():
                 session.owner = asyncio.current_task()
@@ -551,7 +564,7 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
 
 class SessionInput(BaseModel):
     mode: str = Field("multi", pattern="^(single|multi)$")
-    language: str = Field("en", pattern="^(en|zh)$")
+    language: str = Field("zh", pattern="^(en|zh)$")
 
 
 class TurnInput(BaseModel):
@@ -606,8 +619,11 @@ def build_router(manager: SessionManager) -> APIRouter:
     router = APIRouter(prefix="/api/web")
 
     @router.get("/scenarios")
-    async def scenarios():
-        return {"greeting": GREETING, "items": SCENARIOS}
+    async def scenarios(language: Literal["en", "zh"] = "zh"):
+        items = SCENARIOS if language == "en" else [
+            {**scenario, "messages": SCENARIO_MESSAGES_ZH[scenario["id"]]} for scenario in SCENARIOS
+        ]
+        return {"greeting": GREETINGS[language], "items": items}
 
     @router.get("/graph")
     async def graph(mode: str = "multi"):
@@ -621,7 +637,7 @@ def build_router(manager: SessionManager) -> APIRouter:
             session = await manager.create(body.mode, body.language)
         except RuntimeError as ex:
             raise HTTPException(503, str(ex))
-        return {"id": session.id, "mode": session.mode, "language": session.language, "greeting": GREETING,
+        return {"id": session.id, "mode": session.mode, "language": session.language, "greeting": GREETINGS[session.language],
                 "graph": graph_spec(session.mode), "snapshot": session.snapshot}
 
     @router.delete("/sessions/{session_id}")
@@ -633,7 +649,8 @@ def build_router(manager: SessionManager) -> APIRouter:
     async def post_turn(session_id: str, body: TurnInput):
         session = manager.get(session_id)
         if session.lock.locked():
-            raise HTTPException(409, "a turn is already running")
+            detail = "当前回合仍在处理，请稍后再试。" if session.language == "zh" else "a turn is already running"
+            raise HTTPException(409, detail)
         await session.lock.acquire()
         try:
             queue = await run_turn(session, body.message.strip())
@@ -695,7 +712,7 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
         finally:
             await manager.close_all()
 
-    app = FastAPI(title="OrderWeave Console", lifespan=lifespan, docs_url="/api/docs")
+    app = FastAPI(title="RetailResolve Web Console", lifespan=lifespan, docs_url="/api/docs")
     app.state.sessions = manager
     app.include_router(build_router(manager))
     if WEB_DIST.is_dir():

@@ -24,6 +24,8 @@ const dict = {
     brandSubtitle: "Retail Support Agent Workbench", workspace: "Workspace",
     source: "Session source", agentMode: "Agent mode",
     language: "Interface language", ready: "Ready",
+    welcome: "Hi! How can I help you today?", sessionLanguage: "Session language",
+    chinese: "Simplified Chinese", english: "English", chineseRecording: "Cancel a pending order (Chinese, offline)",
     replaying: "Replaying", database: "Business evidence",
     trace: "Execution trace", sandbox: "Sandbox session",
     customer: "Customer", agent: "RetailResolve Agent",
@@ -82,6 +84,8 @@ const dict = {
     brandSubtitle: "智能零售售后 Agent 工作台", workspace: "工作台",
     source: "会话来源", agentMode: "Agent 模式",
     language: "界面语言", ready: "就绪",
+    welcome: "您好，请问有什么可以帮您？", sessionLanguage: "会话语言",
+    chinese: "简体中文", english: "英语", chineseRecording: "取消待处理订单（中文离线演示）",
     replaying: "回放中", database: "业务证据",
     trace: "执行轨迹", sandbox: "沙盒会话",
     customer: "客户", agent: "RetailResolve Agent",
@@ -122,7 +126,7 @@ const dict = {
 };
 
 export type Key = keyof typeof dict.en;
-export const LangContext = createContext<Lang>("en");
+export const LangContext = createContext<Lang>("zh");
 
 export function useT() {
   const lang = useContext(LangContext);

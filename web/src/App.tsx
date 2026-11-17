@@ -43,7 +43,7 @@ function useReplay(dispatch: (e: LiveEvent) => void, reset: () => void) {
 }
 
 export default function App() {
-  const [lang, setLang] = useState<Lang>(() => readPref("ow.lang", "en"));
+  const [lang, setLang] = useState<Lang>(() => readPref<string>("ow.lang", "zh") === "en" ? "en" : "zh");
   return (
     <LangContext.Provider value={lang}>
       <Console lang={lang} setLang={(l) => { setLang(l); writePref("ow.lang", l); }} />
@@ -63,7 +63,6 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [source, setSource] = useState<Source>(() => readPref("ow.source", "replay"));
   const [agentMode, setAgentMode] = useState<string>(() => readPref<string>("ow.mode", "multi"));
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
-  const [greeting, setGreeting] = useState("Hi! How can I help you today?");
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const [replays, setReplays] = useState<ReplayItem[]>([]);
   const [replayKey, setReplayKey] = useState("");
@@ -77,9 +76,17 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [idleGraph, setIdleGraph] = useState<GraphSpec | null>(null);
   const sessionRef = useRef<string | null>(null);
   const replay = useReplay(dispatch, reset);
+  const conversationLanguage = state.session?.language === "en" ? "en" : state.session?.language === "zh" ? "zh" : lang;
 
   useEffect(() => {
-    api.scenarios().then((r) => { setScenarios(r.items); setGreeting(r.greeting); }).catch((e) => setToast(String(e)));
+    let current = true;
+    setScenarios([]);
+    setScenario(null);
+    api.scenarios(conversationLanguage).then((r) => { if (current) setScenarios(r.items); })
+      .catch((e) => { if (current) setToast(String(e)); });
+    return () => { current = false; };
+  }, [conversationLanguage]);
+  useEffect(() => {
     api.replays().then((r) => setReplays(r.items)).catch(() => undefined);
   }, []);
 
@@ -91,9 +98,10 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   // 切到回放时自动载入第一份录制。
   useEffect(() => {
     if (source !== "replay" || !replays.length || replayKey) return;
-    const first = replays[0];
+    const preferred = lang === "zh" ? "00-cancel-order-zh" : "01-cancel-order";
+    const first = replays.find((r) => r.source === "builtin" && r.name === preferred) || replays[0];
     setReplayKey(`${first.source}/${first.name}`);
-  }, [source, replays, replayKey]);
+  }, [source, replays, replayKey, lang]);
   useEffect(() => {
     if (source !== "replay" || !replayKey) return;
     const [src, name] = replayKey.split("/");
@@ -111,7 +119,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     if (sessionRef.current) return sessionRef.current;
     setStarting(true);
     try {
-      const s = await api.createSession(agentMode, "en");
+      const s = await api.createSession(agentMode, lang);
       sessionRef.current = s.id;
       rawDispatch({ type: "session", session: s, snapshot: s.snapshot });
       return s.id;
@@ -218,7 +226,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
                 {!replays.length && <option value="">{t("replayPick")}</option>}
                 {replays.map((r) => (
                   <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.source)} · {r.name} · {r.turns} {t("turns")}
+                    {t(r.source)} · {r.name === "00-cancel-order-zh" && r.source === "builtin" ? t("chineseRecording") : r.name} · {r.turns} {t("turns")}
                   </option>
                 ))}
               </select>
@@ -239,7 +247,8 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       </div>
 
       <main className="columns">
-        <ChatPanel greeting={state.session?.greeting || greeting} turns={turns} live={source === "live"} busy={busy || running}
+        <ChatPanel greeting={state.session?.greeting || t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
+          turns={turns} live={source === "live"} busy={busy || running}
           starting={starting} scenarios={scenarios} scenario={scenario} onScenario={setScenario} onSend={send}
           selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n); setPinnedSnap(n); }}
           pending={pendingActions(state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />

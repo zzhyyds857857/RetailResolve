@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { PendingAction, Turn } from "../model";
 import { countKinds } from "../model";
 import type { Scenario } from "../api";
-import { LangContext, operationLabel, turnLabel, useT } from "../i18n";
+import { LangContext, operationLabel, turnLabel, useT, type Lang } from "../i18n";
 
 /** 打字机效果：新到达的回复逐字显示；回放或历史消息直接完整显示。 */
 function Reveal({ text, animate }: { text: string; animate: boolean }) {
@@ -21,7 +21,7 @@ function Reveal({ text, animate }: { text: string; animate: boolean }) {
 }
 
 export function ChatPanel(props: {
-  greeting: string; turns: Turn[]; live: boolean; busy: boolean; starting: boolean;
+  greeting: string; sessionLanguage: Lang | null; turns: Turn[]; live: boolean; busy: boolean; starting: boolean;
   scenarios: Scenario[]; scenario: Scenario | null; onScenario: (s: Scenario) => void;
   onSend: (text: string) => void; selected: number; onSelect: (n: number) => void;
   pending: PendingAction[]; replayBar?: ReactNode; pendingMessage?: string;
@@ -56,7 +56,10 @@ export function ChatPanel(props: {
     <section className="col chat-panel" id="conversation" aria-labelledby="conversation-title">
       <div className="col-h">
         <span className="panel-icon chat-icon" aria-hidden="true">···</span>
-        <div><h2 id="conversation-title">{t("conversation")}</h2><small>{props.scenario?.title[lang] ?? t("sandbox")}</small></div>
+        <div><h2 id="conversation-title">{t("conversation")}</h2><small>
+          {props.scenario?.title[lang] ?? t("sandbox")}
+          {props.sessionLanguage && " · " + t("sessionLanguage") + " " + t(props.sessionLanguage === "zh" ? "chinese" : "english")}
+        </small></div>
         <span className="chip plain panel-meta">{t(props.live ? "live" : "replay")}</span>
       </div>
       <div className="col-b chat-log" ref={body}>
