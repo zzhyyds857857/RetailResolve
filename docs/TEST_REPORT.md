@@ -20,7 +20,7 @@
 
 | 分类 | 证据入口 | 如何使用 |
 | --- | --- | --- |
-| A 原项目历史 | [README 的全量 τ²](../README.md#full-τ²-bench-retail-2026-11-04)、[历史评测结果](../evaluation/RESULTS.md) | README 记载 114 题 × 3，281/342 成功，pass¹/²/³ 为 0.822/0.734/0.667。另一历史能力子集为 13 题 × 3，36/39。中文意图、角色路由、历史 Fake 事务 10/10、804 项本机与 139 项公开子集各有独立口径。保留版本与资产限制。 |
+| A 原项目历史 | [OrderWeave 导入版 README 的全量 τ² 记录](https://github.com/zzhyyds857857/RetailResolve/blob/d9fee3964ba4598a6da715c0c5ca1efb65de374c/README.md#L84-L103)、[历史评测结果](../evaluation/RESULTS.md) | OrderWeave 2026-11-04 的历史报告使用 [τ²-bench 固定版本 `fc0055d`](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)。114 题 × 3，281/342 成功，pass¹/²/³ 为 0.822/0.734/0.667。导入提交固定的是报告来源，报告未给出该次被测代码的精确 SHA。该批次没有在当前 RetailResolve 冻结版上重跑。另一历史能力子集为 13 题 × 3，36/39。中文意图、角色路由、历史 Fake 事务 10/10、804 项本机与 139 项公开子集各有独立口径。 |
 | B RetailResolve 工程可靠性 | [接管基线](baseline-test-report.md)、PR #1–#3、`tests/test_retail_actions.py`、`tests/test_retail_confirmation.py`、`tests/test_web_console.py` | 接管原项目时是 181 通过、1 跳过，另有事务、守卫、监控和 Web 收尾探针。修复 PR 的脚本模型和故障注入按上表分列。历史基线的监控可见性缺口需要在新验收重新核对。 |
 | C Evidence-Grounded Response | [改造报告](evidence-grounded-response-report.md)、`tests/test_agents.py`、`tests/test_retail_confirmation.py`、下表冻结对照 | AE-11、AE-12 的脚本错误草稿有本地 MCP、SQLite 和最终回复证据。对照保留历史正确回复及业务终态。 |
 | D Request Plan | PR #5、`tests/test_retail_plan.py`、下表冻结对照 | AE-13 只执行清单验证组件。AE-04 和专项分别覆盖脚本化状态推进、两个独立任务身份、歧义、恢复和事件归属。 |
