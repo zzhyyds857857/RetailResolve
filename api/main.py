@@ -1,4 +1,4 @@
-"""OrderWeave 客服系统的 FastAPI 入口。
+"""RetailResolve 客服系统的 FastAPI 入口。
 
 核心组件在 lifespan 处理器中创建。导入本模块不会连接 Redis、
 ChromaDB 或付费模型端点。
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 BANNER = r"""
   ==========================================
-   OrderWeave Customer Service Agent
+   RetailResolve Customer Service Agent
   ==========================================
 """
 
@@ -204,7 +204,7 @@ async def lifespan(app: FastAPI):
             _tool_manager = None
             _skill_manager = None
             _knowledge_base = None
-            logger.info("OrderWeave 零售模式已关闭")
+            logger.info("RetailResolve 零售模式已关闭")
         return
 
     try:
@@ -307,7 +307,7 @@ async def lifespan(app: FastAPI):
             report_dir=report_dir,
         )
 
-        logger.info("OrderWeave 已就绪")
+        logger.info("RetailResolve 已就绪")
         yield
     finally:
         if _monitor is not None:
@@ -325,11 +325,11 @@ async def lifespan(app: FastAPI):
         _evaluator = None
         _skill_manager = None
         _knowledge_base = None
-        logger.info("OrderWeave 已关闭")
+        logger.info("RetailResolve 已关闭")
 
 
 app = FastAPI(
-    title="OrderWeave 智能客服",
+    title="RetailResolve 智能客服",
     version="0.1.0",
     lifespan=lifespan,
     docs_url="/docs",
@@ -842,14 +842,14 @@ async def _retail_cli() -> None:
                 print(f"\n系统: {ex}\n")
                 continue
             roles = ",".join(result.agent_types) or "retail"
-            print(f"\nOrderWeave [retail:{roles}]: {result.response}\n")
+            print(f"\nRetailResolve [retail:{roles}]: {result.response}\n")
     finally:
         await runtime.close()
 
 
 async def _cli() -> None:
     print(BANNER)
-    print("OrderWeave CLI — 输入 quit 退出\n")
+    print("RetailResolve CLI — 输入 quit 退出\n")
 
     if _retail_mode():
         await _retail_cli()
@@ -939,7 +939,7 @@ async def _cli() -> None:
                 user_id, conv_id, MsgRole.ASSISTANT, result.response
             )
             print(
-                f"\nOrderWeave [{result.agent_type.value}]: "
+                f"\nRetailResolve [{result.agent_type.value}]: "
                 f"{result.response}\n"
             )
     finally:

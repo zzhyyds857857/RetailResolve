@@ -88,7 +88,35 @@ def test_escalation_agent_is_a_real_non_llm_handoff_node():
     assert result.success is True
     assert result.escalate is True
     assert "人工升级" in result.content
+    assert "当前未创建工单或转接真人" in result.content
     assert client.calls == []
+
+
+def test_legacy_profiles_use_only_their_compatible_skills():
+    from pathlib import Path
+
+    from agents.retail_tools import RETAIL_WRITE_TOOLS
+    from core.skill_loader import SkillManager
+
+    manager = SkillManager(str(Path(__file__).resolve().parent.parent / "skills"))
+    manager.load()
+    manager.reload()
+    req = make_request()
+    skills = {skill.name for skill in manager.skills}
+    cases = (
+        (GeneralAgent, "通用客服接待规范", "inspect_request_context"),
+        (BillingAgent, "账单退款处理规范", "check_billing_fields"),
+        (TechnicalAgent, "技术支持处理规范", "lookup_error_code"),
+    )
+    for agent_type, expected, tool in cases:
+        agent = agent_type(FakeClient(), "scripted", manager)
+        prompt = agent._build_system_prompt(req)
+        assert "RetailResolve" in prompt and "兼容模式" in prompt
+        assert "EchoMind" not in prompt and "OrderWeave" not in prompt
+        assert expected in prompt and all(name not in prompt for name in skills - {expected})
+        assert tool in agent._tools_for_request(req)
+        assert not set(RETAIL_WRITE_TOOLS).intersection(agent._tools_for_request(req))
+        assert "load_skill" not in agent._tools_for_request(req)
 
 
 def test_composer_fallback_preserves_primary_and_supporting_results():

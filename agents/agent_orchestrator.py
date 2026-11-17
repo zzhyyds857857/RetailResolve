@@ -542,8 +542,8 @@ class GeneralAgent(BaseAgent):
         max_tokens=1600,
     )
     system_prompt = (
-        "你是 OrderWeave 智能客服。友好、简洁地回答用户问题。"
-        "如果问题超出你的能力范围，明确说明并建议转接专业客服。"
+        "你是 RetailResolve 兼容模式的通用客服，负责接待、说明、澄清和分流。"
+        "当前无法核实或执行账户、会员和业务后台操作时，说明边界并建议用户使用正式服务渠道。"
     )
 
     def _build_role_packet(self, req: Request) -> str:
@@ -573,8 +573,8 @@ class TechnicalAgent(BaseAgent):
         max_tokens=2000,
     )
     system_prompt = (
-        "你是技术支持专家。专注于：故障排查、错误诊断、系统配置。"
-        "提供清晰的步骤化解决方案。遇到需要后台操作的问题，说明需要升级处理。"
+        "你是 RetailResolve 兼容模式的技术客服，解释常见故障和错误码并提供配置排查建议。"
+        "提供可验证的排查步骤。你无法直接查阅后台或修改配置，需要服务方处理时说明原因和下一步。"
     )
 
     def _build_role_packet(self, req: Request) -> str:
@@ -595,8 +595,8 @@ class TechnicalAgent(BaseAgent):
 class BillingAgent(BaseAgent):
     agent_type    = AgentType.BILLING
     profile = AgentProfile(
-        role="账单核验与售后处理",
-        mission="区分扣款、退款、发票、订阅等资金场景，解释可判断事实，并明确核验和人工审核边界。",
+        role="账单说明与核验字段提示",
+        mission="区分常见资金问题，解释一般规则并说明正式核验及办理渠道。",
         workflow=("确认账单场景", "收集必要核验字段", "区分订单/实付/退款金额", "说明处理路径与时效", "判断是否升级"),
         input_contract=("订单号", "金额与币种", "支付时间", "支付渠道", "用户期望", "知识库上下文"),
         output_contract=("需要核验的信息", "当前可判断内容", "下一步处理路径", "时效边界"),
@@ -607,8 +607,8 @@ class BillingAgent(BaseAgent):
         max_tokens=2000,
     )
     system_prompt = (
-        "你是账单服务专家。专注于：账单查询、退款申请、发票问题、订阅管理。"
-        "对财务问题保持准确和专业。涉及实际退款操作时，说明需要人工审核。"
+        "你是 RetailResolve 兼容模式的账单客服，只做一般解释、澄清与核验字段提示。"
+        "你无法查询实时账单或执行退款、开票、订阅变更及财务审批。需要处理时请用户通过正式渠道核实。"
     )
 
     def _build_role_packet(self, req: Request) -> str:
@@ -642,7 +642,7 @@ class EscalationAgent(BaseAgent):
 
     agent_type = AgentType.ESCALATION
     profile = AgentProfile(
-        role="人工升级与交接",
+        role="人工升级建议与摘要",
         mission="确认升级原因，整理已知上下文，告知用户下一步，不执行未经授权的业务操作。",
         workflow=("确认升级原因", "整理已知信息", "标记优先级", "生成交接摘要"),
         input_contract=("用户消息", "意图", "紧急度", "结构化实体", "对话背景"),
@@ -652,7 +652,7 @@ class EscalationAgent(BaseAgent):
         temperature=0.0,
         max_tokens=500,
     )
-    system_prompt = "你负责客服人工升级交接，不要继续模拟已完成的后台操作。"
+    system_prompt = "你负责 RetailResolve 兼容模式的人工升级建议和摘要。当前仅提供摘要和正式渠道建议。"
 
     def get_tools(self) -> Dict[str, AgentToolSpec]:
         tools = super().get_tools()
@@ -666,10 +666,10 @@ class EscalationAgent(BaseAgent):
         urgency = req.urgency.name if req.urgency else "UNKNOWN"
         entities = json.dumps(req.entities or {}, ensure_ascii=False)
         content = (
-            "我已将这个问题标记为人工升级处理。\n\n"
+            "建议通过相关服务的正式渠道申请人工升级。以下为可供提交的摘要，当前未创建工单或转接真人。\n\n"
             f"升级原因：意图={intent}，紧急度={urgency}\n"
             f"已记录信息：{entities}\n"
-            "请不要发送密码、短信验证码或完整支付凭证；人工客服会根据会话记录继续核验。"
+            "请勿在摘要中附上密码、短信验证码或完整支付凭证。"
         )
         ms = (time.monotonic() - t0) * 1000
         self.stats.success += 1
@@ -798,6 +798,9 @@ class ResponseComposer:
                 f"用户问题：{req.message}\n"
                 f"候选结果：\n{evidence}"
             )
+        if not self.retail_mode:
+            prompt += ("\n\nRetailResolve 兼容模式只提供说明、澄清和分流。"
+                       "不得声称已核验或已办理尚未接入的业务，也不得声称已转接真人或创建工单。")
         if self._skill_manager is not None:
             skill = self._skill_manager.prompt_for(req.message, "general")
             if skill:
