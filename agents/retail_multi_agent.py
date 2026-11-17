@@ -14,7 +14,7 @@ import json
 import logging
 import time
 from dataclasses import replace
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from agents.agent_orchestrator import (
     AgentProfile,
@@ -25,7 +25,7 @@ from agents.agent_orchestrator import (
     Request,
     _stop_exception,
 )
-from agents.retail_support import handoff_summary_from_packet
+from agents.retail_support import handoff_summary_from_packet, technical_support_view
 from agents.retail_handoff import handoff_note
 from agents.retail_hooks import role_hooks
 from agents.retail_tools import (
@@ -206,7 +206,7 @@ class RetailRoleMixin:
         }
 
     def _loop_hooks(self, req: Request):
-        return role_hooks()
+        return role_hooks(public_context_only=self.agent_type == AgentType.TECHNICAL)
 
     def _build_system_prompt(self, req: Request) -> str:
         prompt = super()._build_system_prompt(req)
@@ -351,6 +351,16 @@ class RetailTechnicalAgent(RetailRoleMixin, BaseAgent):
         "与兼容性问题。你不能读取用户账户、订单或退货状态，也不得猜测；不准备、不提交退货。"
         "用户需要账户或订单操作时，说明应由订单或账单支持流程处理。"
     )
+
+    def _initial_messages(self, req: Request) -> List[Dict[str, Any]]:
+        # Both context modes can carry private data in free text. Build this role's
+        # input from explicit sources before the tool loop adds current tool results.
+        blocks = [{"type": "text", "text": req.message.encode("utf-8", errors="ignore").decode("utf-8")}]
+        progress = technical_support_view(req.retail_support) if self.support_enabled else {}
+        if progress:
+            label = "[Troubleshooting progress]" if self.language == "en" else "[排查进度]"
+            blocks.insert(0, {"type": "text", "text": f"{label}\n{json.dumps(progress, ensure_ascii=False)}"})
+        return [{"role": "user", "content": blocks}]
 
 
 class RetailBillingAgent(RetailRoleMixin, BaseAgent):

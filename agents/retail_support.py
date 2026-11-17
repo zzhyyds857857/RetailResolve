@@ -1043,6 +1043,45 @@ def build_support_packet(
     return packet
 
 
+def technical_support_view(packet: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Project the active earbuds work record onto public troubleshooting progress."""
+    if not isinstance(packet, dict) or (
+        packet.get("enabled") is not True
+        or packet.get("supported") is not True
+        or packet.get("scope_state") != "active"
+        or packet.get("product_id") != SUPPORT_PRODUCT_ID
+        or packet.get("issue") != SUPPORT_ISSUE
+    ):
+        return {}
+
+    record = packet.get("work_record")
+    if not isinstance(record, dict) or (
+        record.get("product_id") != SUPPORT_PRODUCT_ID or record.get("issue") != SUPPORT_ISSUE
+    ):
+        record = {}
+
+    def values(rows, field, allowed):
+        if not isinstance(rows, list):
+            return []
+        return [row[field] for row in rows if isinstance(row, dict) and row.get(field) in allowed]
+
+    tried = values(record.get("taken_steps"), "step_id", SUPPORT_STEP_IDS)
+    tried += values(packet.get("taken_steps"), "step_id", SUPPORT_STEP_IDS)
+    suggested = values(record.get("suggestions"), "step_id", SUPPORT_STEP_IDS)
+    feedback = values(record.get("feedback"), "kind", ("resolved", "unresolved"))
+    feedback += values(packet.get("user_feedback"), "kind", ("resolved", "unresolved"))
+    view = {
+        "product_id": SUPPORT_PRODUCT_ID,
+        "product_name": SUPPORT_PRODUCT_NAME,
+        "issue": SUPPORT_ISSUE,
+        "tried_step_ids": [step for step in SUPPORT_STEP_IDS if step in tried],
+        "suggested_step_ids": [step for step in SUPPORT_STEP_IDS if step in suggested],
+    }
+    if feedback:
+        view["feedback"] = feedback[-1]
+    return view
+
+
 def support_evidence_applicable(item: Any, packet: Optional[Dict[str, Any]]) -> bool:
     """共享知识适配器的适用过滤；旧 29 段可继续作为政策／准备证据。"""
     if not isinstance(item, dict):

@@ -176,14 +176,29 @@ class PublishCheckHook(LoopHook):
 
     name = "publish_check"
 
+    def __init__(self, *, public_context_only: bool = False):
+        self.public_context_only = public_context_only
+
     def pre_publish(self, ctx, text, tool_traces) -> Optional[str]:
         check = getattr(ctx.req, "publish_check", None)
         if check is None or not text.strip():
             return None
-        findings = [f for f in check(text, tool_traces) if f in REVISABLE]
-        if not findings:
+        if self.public_context_only:
+            from agents.retail_response_guard import constrain_response
+
+            # A retail Technical draft has no authorized account or order facts.
+            # Apply the same guard without consulting the session's private state.
+            checked = constrain_response(
+                text, traces=tool_traces, events=[], pending_before=[], pending_after=[],
+                turn=ctx.req.turn, bound_user_id=None, language=ctx.agent.language,
+                check_business_claims=False,
+            )
+            findings = checked.record["findings"]
+        else:
+            findings = check(text, tool_traces)
+        problems = "\n".join(f"- {_FEEDBACK[f]}" for f in dict.fromkeys(findings) if f in REVISABLE)
+        if not problems:
             return None
-        problems = "\n".join(f"- {_FEEDBACK[f]}" for f in dict.fromkeys(findings))
         return ("[Reply check by the system, not the customer] Your draft reply was not sent. Problems:\n"
                 f"{problems}\nRewrite the complete reply to the customer, fixing only these points.")
 
@@ -193,10 +208,10 @@ def single_agent_hooks():
             ConfirmationStopHook(), PublishCheckHook()]
 
 
-def role_hooks():
+def role_hooks(*, public_context_only: bool = False):
     # 顺序即拒绝优先级：未知结果最先，其次跨轮执行，再角色权限；清单提醒只在其余检查通过后生效。
     return [UnknownResultHook(), SameTurnExecutionHook(), PrimaryOnlyHook(), SkillGateHook(),
-            OpenRequestsHandoffHook(), ConfirmationStopHook(), WriteStateHook(), PublishCheckHook()]
+            OpenRequestsHandoffHook(), ConfirmationStopHook(), WriteStateHook(), PublishCheckHook(public_context_only=public_context_only)]
 
 
 __all__ = ["UnknownResultHook", "SameTurnExecutionHook", "PrimaryOnlyHook", "ConfirmationStopHook",
