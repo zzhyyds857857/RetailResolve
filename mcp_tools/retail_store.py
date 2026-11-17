@@ -1668,6 +1668,13 @@ class RetailStore:
                 "Order modifications require the order status to be pending.",
             ))
 
+    def _require_distinct_exchange_items(self, kind: str, args: Dict[str, Any]) -> None:
+        if kind == "exchange" and any(old_id == new_id for old_id, new_id in zip(args["item_ids"], args["new_item_ids"])):
+            raise RetailStoreError(self._t(
+                "换货的新商品规格必须与原规格不同。",
+                "Each replacement variant must differ from the original variant.",
+            ))
+
     def _products(self, connection: sqlite3.Connection) -> Dict[str, Any]:
         rows = connection.execute("SELECT product_id, payload FROM products").fetchall()
         return {str(r["product_id"]): json.loads(r["payload"]) for r in rows}
@@ -1875,6 +1882,7 @@ class RetailStore:
                 user_id = self._require_binding(connection, client_user_id, conv_id)
                 _, order, user = self._action_target(connection, kind, args, user_id)
                 self._require_pending_order_modification(kind, order)
+                self._require_distinct_exchange_items(kind, args)
                 products = self._products(connection)
                 _, _, preview = apply_write(kind, args, order, user, products)
                 if kind in {"exchange", "modify_items"}:
@@ -1959,6 +1967,7 @@ class RetailStore:
                                                    "The session-bound user does not match the pending record"))
                 order_row, order, user = self._action_target(connection, kind, args, user_id)
                 self._require_pending_order_modification(kind, order)
+                self._require_distinct_exchange_items(kind, args)
                 if self._fingerprint(order, user) != row["base_fingerprint"]:
                     raise RetailStoreError(self._t("订单或账户在展示后已变化；请重新查询、展示并确认。",
                                                    "The order or account changed after the details were shown; "

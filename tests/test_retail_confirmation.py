@@ -964,6 +964,107 @@ def test_pending_order_modification_policy_over_real_mcp(cancellation_runtime, m
     asyncio.run(run())
 
 
+
+@pytest.mark.parametrize("mode", ["single", "multi"])
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_exchange_rejects_same_variant_over_real_mcp(cancellation_runtime, monkeypatch, mode, language):
+    import json
+
+    from evaluation.harness.config import SEED_PATH
+
+    build, model, _, _ = cancellation_runtime
+    monkeypatch.setenv("RETAIL_CONTEXT_MODE", "compiled")
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+    seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    for order in seed["orders"].values():
+        if order["status"] != "delivered":
+            continue
+        user = seed["users"][order["user_id"]]
+        payment = next((p["id"] for p in user["payment_methods"].values() if p["source"] != "gift_card"), None)
+        if payment is None:
+            continue
+        pairs = []
+        for item in order["items"]:
+            variants = seed["products"][item["product_id"]]["variants"]
+            old = item["item_id"]
+            new = next((v for v in variants if v != old and variants[v]["available"]), None)
+            if new and variants[old]["available"] and all(old != pair[0] for pair in pairs):
+                pairs.append((old, new))
+        if len(pairs) >= 2:
+            break
+    else:
+        pytest.fail("The fixed retail seed needs a delivered order with two exchangeable variants")
+
+    tool = "exchange_delivered_order_items"
+    old, new = map(list, zip(*pairs[:2]))
+    valid = {"order_id": order["order_id"], "item_ids": old, "new_item_ids": new, "payment_method_id": payment}
+    same = {**valid, "item_ids": old[:1], "new_item_ids": old[:1]}
+    mixed = {**valid, "new_item_ids": [new[0], old[1]]}
+    policy_error = ("换货的新商品规格必须与原规格不同。"
+                    if language == "zh" else "Each replacement variant must differ from the original variant.")
+    request = (f"请为订单 {order['order_id']} 办理换货。" if language == "zh"
+               else f"I would like to exchange items in order {order['order_id']}.")
+    confirmation = ("确认按已展示的详情换货。" if language == "zh"
+                    else "Yes, please proceed with the exchange exactly as shown.")
+
+    async def run():
+        runtime = build(mode, language=language)
+        await runtime.start()
+        try:
+            store = runtime.store
+            store.begin_turn("client", "conv")
+            assert store.find_user_by_email("client", "conv", user["email"])["success"]
+
+            async def send(message, name, args, *, approved=False):
+                model.tool_name, model.tool, model.approved = name, args, approved
+                turn = await runtime.service.handle_turn(message, "client", "conv")
+                trace = next(row for row in turn.tool_traces if row["tool_name"] == name)
+                return trace["result"], turn
+
+            def events(*types):
+                return [e for e in store.list_events("client", "conv") if e["event_type"] in types]
+
+            loaded, _ = await send(request, "load_skill", {"name": "exchange_delivered_order"})
+            assert loaded["success"]
+            before = store.business_snapshot()
+            for invalid in (same, mixed):
+                rejected, turn = await send(request, tool, invalid)
+                assert rejected == {"success": False, "error": policy_error}
+                assert not turn.prepared_op_ids
+            assert store.active_pending("client", "conv") == []
+            assert not events("exchange_prepared", "exchange_displayed", "exchange_executed")
+            assert store.business_snapshot() == before
+
+            # Simulate the prior server creating and displaying a real pending row.
+            # The subsequent MCP subprocess always uses the current Store checks.
+            old_turn = store.current_turn("client", "conv")
+            with monkeypatch.context() as legacy:
+                legacy.setattr(store, "_require_distinct_exchange_items", lambda kind, args: None, raising=False)
+                preview = store.write_action("client", "conv", tool, same, request)
+            assert preview["action_status"] == "pending_confirmation"
+            legacy_id = preview["op_id"]
+            assert store.mark_pending_displayed("client", "conv", legacy_id, old_turn, False)
+
+            rejected, turn = await send(confirmation, tool, same, approved=True)
+            assert store.confirmation_decision("client", "conv", turn.turn, legacy_id)["approved"]
+            assert rejected == {"success": False, "error": policy_error}
+            assert [(p["op_id"], p["status"]) for p in store.active_pending("client", "conv")] == [(legacy_id, "displayed")]
+            assert not events("exchange_executed")
+            assert store.business_snapshot() == before
+
+            preview, turn = await send(request, tool, valid)
+            assert preview["action_status"] == "pending_confirmation"
+            assert preview["display_text"] in turn.response
+            assert store.business_snapshot() == before
+            done, _ = await send(confirmation, tool, valid, approved=True)
+            assert (done["action_status"], done["op_id"], done["status"]) == ("executed", preview["op_id"], "exchange requested")
+            assert [e["op_id"] for e in events("exchange_executed")] == [preview["op_id"]]
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
 def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch):
     from fastapi.testclient import TestClient
     from prometheus_client.parser import text_string_to_metric_families
