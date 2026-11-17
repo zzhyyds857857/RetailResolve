@@ -145,6 +145,116 @@ def test_routing_decision_can_target_escalation_pool():
     assert not decision.multi_agent
 
 
+@pytest.mark.parametrize("semantic_mode", ["local", "rejected", "disabled"])
+def test_retail_role_selection_after_intent(semantic_mode):
+    from agents.retail_multi_agent import (
+        RetailBillingAgent,
+        RetailEscalationAgent,
+        RetailGeneralAgent,
+        RetailTechnicalAgent,
+    )
+    from core.intent_recognizer import IntentRecognizer
+    from core.retail_semantic_router import LABEL_ROLES, QUICK_LABELS
+
+    intent_client = FakeClient()
+    recognizer = IntentRecognizer(client=intent_client, model="scripted", language="zh")
+
+    def classify(message, history, state):
+        if semantic_mode == "local" and label in QUICK_LABELS:
+            return {"path": "local", "intent": label, "role": LABEL_ROLES[label], "score": 0.99}
+        return {"path": "llm", "reason": "uncertain"}
+
+    router = None if semantic_mode == "disabled" else SimpleNamespace(classify=classify)
+    orchestrator = AgentOrchestrator(
+        model="scripted", client=FakeClient(), intent_recognizer=recognizer,
+        language="zh", retail_mode=True, retail_support_enabled=True, retail_semantic_router=router,
+        retail_role_classes={"general": RetailGeneralAgent, "technical": RetailTechnicalAgent,
+                             "billing": RetailBillingAgent, "escalation": RetailEscalationAgent},
+    )
+
+    async def run():
+        nonlocal label
+        for message, label, expected in (
+            ("商品 ID 9924732112 的型号是 X500 吗？支持哪些规格？", "query", AgentType.TECHNICAL),
+            ("这款无线耳机兼容哪些蓝牙版本？", "query", AgentType.TECHNICAL),
+            ("这款耳机什么规格？另请说明退货政策。", "query", AgentType.GENERAL),
+            ("这款商品的退货退款多久处理？", "query", AgentType.GENERAL),
+            ("这个型号呢？", "query", AgentType.GENERAL),
+            ("后台报 500，登录失败提示 HTTP 401。", "other", AgentType.GENERAL),
+            ("管理后台崩溃报错 500，如何排查？", "query", AgentType.GENERAL),
+            ("我的订单 #W1234567 现在的状态？后台也报错 500。", "order_status", AgentType.GENERAL),
+            ("我现在要办理退货，另外公司后台报 401、500 并崩溃。", "refund", AgentType.BILLING),
+        ):
+            intent_client.response = SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(
+                {"intent": label, "confidence": 0.99, "reasoning": "scripted"}
+            ))])
+            req = Request(message, "user", "conversation")
+            before = len(intent_client.calls)
+            decision = await orchestrator.prepare_route(req)
+            expected_local = semantic_mode == "local" and label in QUICK_LABELS
+            assert len(intent_client.calls) - before == (0 if expected_local else 1)
+            assert req.retail_routing.get("path", "llm") == ("local" if expected_local else "llm")
+            assert req.intent.value == label
+            assert decision.primary_agent is expected and not decision.supporting_agents, message
+
+        before = len(intent_client.calls)
+        support = {"enabled": True, "scope_state": "active", "current_demand": {"kind": "troubleshooting"}}
+        req = Request("无线耳机蓝牙搜不到。", "user", "conversation", retail_support=support)
+        decision = await orchestrator.prepare_route(req)
+        assert decision.primary_agent is AgentType.TECHNICAL and not decision.supporting_agents
+        assert req.retail_routing["path"] == "rule"
+
+        req = Request("请转人工客服", "user", "conversation")
+        decision = await orchestrator.prepare_route(req)
+        assert decision.primary_agent is AgentType.ESCALATION and not decision.supporting_agents
+
+        support["return_flow"] = {"status": "awaiting_confirmation", "action": "provide_info"}
+        req = Request("确认按展示的退货详情执行。", "user", "conversation", retail_support=support,
+                      retail_pending=[{"confirmation_approved": True}])
+        decision = await orchestrator.prepare_route(req)
+        assert decision.primary_agent is AgentType.BILLING and not decision.supporting_agents
+        assert decision.reason == "pending_confirmation_routed_to_billing"
+        assert len(intent_client.calls) == before
+
+        technical = orchestrator._best_agent(AgentType.TECHNICAL)
+        technical.stats.monitor_penalty = 0.95
+        label = "query"
+        intent_client.response = SimpleNamespace(content=[SimpleNamespace(
+            type="text", text='{"intent":"query","confidence":0.99,"reasoning":"scripted"}'
+        )])
+        decision = await orchestrator.prepare_route(Request("这款无线耳机有哪些颜色？", "user", "conversation"))
+        assert decision.primary_agent is AgentType.GENERAL
+        assert "monitor_fallback=[technical]" in decision.reason
+
+    label = ""
+    asyncio.run(run())
+
+
+def test_legacy_chinese_software_error_runs_technical_tool():
+    from core.intent_recognizer import IntentRecognizer
+
+    intent_client = FakeClient(SimpleNamespace(content=[SimpleNamespace(
+        type="text", text='{"intent":"technical_login","confidence":0.99,"reasoning":"scripted"}'
+    )]))
+    role_outputs = iter([
+        SimpleNamespace(type="tool_use", name="lookup_error_code", id="http401", input={"error_code": "401"}),
+        SimpleNamespace(type="text", text="请检查身份验证。"),
+    ])
+
+    async def create(**kwargs):
+        return SimpleNamespace(content=[next(role_outputs)])
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    orchestrator = AgentOrchestrator(
+        model="scripted", client=client, language="zh",
+        intent_recognizer=IntentRecognizer(client=intent_client, model="scripted", language="zh"),
+    )
+    response = asyncio.run(orchestrator.run(Request("登录时报 HTTP 401，怎么处理？", "user", "conversation")))
+    assert response.primary_agent is AgentType.TECHNICAL and not response.supporting_agents
+    assert response.success and response.tools_used == ["lookup_error_code"]
+    assert response.response == "请检查身份验证。"
+
+
 def test_composite_request_routes_explicit_billing_signal_as_supporting_agent():
     orchestrator = AgentOrchestrator.__new__(AgentOrchestrator)
     orchestrator._pool = {
