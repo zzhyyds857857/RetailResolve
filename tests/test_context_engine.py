@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from agents.agent_loop import LoopHook, run_tool_loop
 import pytest
 
+from agents.agent_orchestrator import Request
+from agents.retail_multi_agent import RetailTechnicalAgent
 from agents.tools import AgentToolSpec
 from core.context_engine import ContextEngine
 from evaluation.harness import config as cfg
@@ -48,13 +50,32 @@ def test_history_is_append_only_prefix(tmp_path):
 
 
 @needs_seed
-def test_missing_tool_renders_as_text(tmp_path):
+def test_business_role_missing_tool_renders_as_text(tmp_path):
     store = _store(tmp_path)
     engine = ContextEngine(store)
     _turn(engine, store, 1, "hi", [_exchange("t1", "cancel_pending_order", {"ok": True})], "ok")
     view = engine.view("u", "c", engine.user_blocks(2, {}, "next"), {"get_order_details"})
     assert not any(b.get("type") in {"tool_use", "tool_result"} for m in view for b in m["content"])
     assert "cancel_pending_order" in json.dumps(view)
+
+
+@needs_seed
+def test_technical_view_omits_unscoped_context(tmp_path):
+    store = _store(tmp_path)
+    engine = ContextEngine(store)
+    marker = "PRIVATE-COMPILED-STATE"
+    _turn(engine, store, 1, marker, [_exchange("private", "get_order_details", {"address": marker})], marker)
+    store.save_context_state("u", "c", {"elided_upto_turn": 1, "summary": {"upto_turn": 1, "text": marker}})
+    current = engine.user_blocks(2, {
+        key: marker for key in ("bound_user_id", "pending_confirmation", "task", "recent_events",
+                                "user_facts", "requests", "memory")
+    }, "Tell me about Wireless Earbuds.")
+    agent = RetailTechnicalAgent(None, "test", language="en")
+    req = Request(current[-1]["text"], "u", "c", context=marker, entities={"account": marker},
+                  retail_handoff={"previous_role": {"note": marker}},
+                  context_view=lambda agent, tools: engine.view("u", "c", current, tools))
+    assert marker in json.dumps(req.context_view(agent, {}))
+    assert agent._initial_messages(req) == [{"role": "user", "content": [current[-1]]}]
 
 
 @needs_seed
@@ -152,3 +173,29 @@ def test_publish_check_revises_once():
     out = asyncio.run(run_tool_loop(agent, req, [{"role": "user", "content": "hi"}], {}, [_Check()],
                                     system="s", stop_check=lambda r, e: False))
     assert out.content == "bad again"
+
+
+def test_technical_revision_uses_public_context():
+    requests = []
+    for private_findings in ([], ["inconsistent_order_status"]):
+        client = _FakeClient([
+            [_Block(type="text", text="Order #W1234567 status: delivered.")],
+            [_Block(type="text", text="I can help with public product information.")],
+        ])
+        agent = RetailTechnicalAgent(client, "test", language="en")
+        private_checks = []
+
+        def check_private_records(text, traces):
+            private_checks.append(text)
+            return private_findings
+
+        req = Request("Tell me about the product.", "u", "c", turn=2,
+                      retail_user_id="PRIVATE-BOUND-USER", publish_check=check_private_records)
+        reply = asyncio.run(agent.handle(req))
+        assert reply.success and not private_checks
+        assert len(client.requests) == 2
+        request = client.requests[-1]
+        assert "[Reply check by the system" in json.dumps(request)
+        assert "PRIVATE-BOUND-USER" not in json.dumps(request)
+        requests.append(request)
+    assert requests[0] == requests[1]

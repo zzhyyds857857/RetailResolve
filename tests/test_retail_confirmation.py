@@ -1315,3 +1315,205 @@ def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_
     assert delta("tool_calls_total", tool="find_user_id_by_email", result="success") == 1
     assert delta("tool_calls_total", tool="find_user_id_by_email", result="failure") == 1
     assert all({name for name, _ in labels} <= {"mode", "tool", "result", "le"} for _, labels in after)
+
+
+@pytest.mark.parametrize("context_mode", ["compiled", "window"])
+@pytest.mark.parametrize("primary", ["technical", "billing"])
+def test_technical_context_isolation_over_real_mcp(
+    cancellation_runtime, monkeypatch, context_mode, primary, record_property
+):
+    import copy
+    import json
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from agents.agent_orchestrator import AgentType, RoutingDecision
+
+    build, model, order, email = cancellation_runtime
+    order_id = order["order_id"]
+    private_result = "PRIVATE-MCP-ADDRESS-TECHNICAL-CONTEXT"
+    private_reply = "PRIVATE-HISTORY-REPLY-TECHNICAL-CONTEXT"
+    private_handoff = "PRIVATE-HANDOFF-TECHNICAL-CONTEXT"
+    private_memory = "PRIVATE-MEMORY-TECHNICAL-CONTEXT"
+    private_summary = "PRIVATE-SUMMARY-TECHNICAL-CONTEXT"
+    product_question = "What public catalog information is available for Wireless Earbuds?"
+    product_id = "9924732112"
+    monkeypatch.setenv("RETAIL_CONTEXT_MODE", context_mode)
+
+    async def run():
+        runtime = build("multi")
+        await runtime.start()
+        try:
+            store = runtime.store
+            # Add a synthetic address to this session's isolated database only.
+            with closing(sqlite3.connect(store.db_path)) as connection, connection:
+                payload, = connection.execute("SELECT payload FROM orders WHERE order_id=?", (order_id,)).fetchone()
+                row = json.loads(payload)
+                row["address"]["address1"] = private_result
+                connection.execute("UPDATE orders SET payload=? WHERE order_id=?", (json.dumps(row), order_id))
+            orchestrator = runtime.agent.orchestrator
+            decision = RoutingDecision(AgentType.GENERAL)
+            requests = []
+
+            async def route(req):
+                req.retail_primary = decision.primary_agent.value
+                return decision
+
+            async def create(**kwargs):
+                requests.append(copy.deepcopy(kwargs))
+                block = (
+                    SimpleNamespace(type="tool_use", id="public-catalog", name="get_product_details",
+                                    input={"product_id": product_id})
+                    if len(requests) % 2 else
+                    SimpleNamespace(type="text", text="The public catalog lists Wireless Earbuds.")
+                )
+                return SimpleNamespace(content=[block], stop_reason="end_turn", usage=None)
+
+            async def memory(*args, **kwargs):
+                return SimpleNamespace(to_prompt_text=lambda: private_memory)
+
+            async def ignore_write(*args, **kwargs):
+                pass
+
+            monkeypatch.setattr(runtime.service, "memory", SimpleNamespace(
+                get_context=memory, add_message=ignore_write, update_profile=ignore_write
+            ))
+            monkeypatch.setattr(orchestrator, "prepare_route", route)
+            technical = orchestrator._best_agent(AgentType.TECHNICAL)
+            monkeypatch.setattr(technical, "_client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+            model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
+            bound = await runtime.service.handle_turn(f"My email is {email}.", "client", "conv")
+            assert bound.success and store.bound_user_id("client", "conv") == order["user_id"]
+            model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
+            model.reply = private_reply
+            looked_up = await runtime.service.handle_turn(f"Where is order {order_id}?", "client", "conv")
+            assert looked_up.success
+            (lookup,) = [trace for trace in looked_up.tool_traces if trace["tool_name"] == "get_order_details"]
+            assert lookup["result"]["order"]["address"]["address1"] == private_result
+
+            technical_role = AgentType.TECHNICAL
+            decision = RoutingDecision(AgentType(primary), [AgentType.GENERAL] + (
+                [technical_role] if primary == "billing" else []
+            ))
+            model.reply = private_handoff
+            model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
+            before = runtime.mcp_client.call_count
+            result = await runtime.service.handle_turn(product_question, "client", "conv")
+            assert result.success and technical_role.value in result.agent_types
+            assert runtime.mcp_client.call_count - before == 2
+            assert store.bound_user_id("client", "conv") == order["user_id"]
+            history = store.conversation_log("client", "conv")[:]
+            if context_mode == "compiled":
+                assert private_result in json.dumps(history)
+                store.save_context_state("client", "conv", {"elided_upto_turn": looked_up.turn})
+                await runtime.service.handle_turn(product_question, "client", "conv")
+                store.save_context_state("client", "conv", {"summary": {
+                    "upto_turn": looked_up.turn, "text": private_summary,
+                }})
+                await runtime.service.handle_turn(product_question, "client", "conv")
+                assert store.conversation_log("client", "conv")[:len(history)] == history
+
+            assert len(requests) == (6 if context_mode == "compiled" else 2)
+            for request in requests:
+                assert product_question in json.dumps(request["messages"])
+            for request in requests[1::2]:
+                blocks = [block for msg in request["messages"] if isinstance(msg["content"], list)
+                          for block in msg["content"] if block["type"] == "tool_result"]
+                assert public_catalog_result(blocks, product_id)
+            markers = (private_result, private_reply, private_handoff, private_memory, private_summary,
+                       order_id, order["user_id"], email)
+            exposed = {
+                f"call_{index}": [marker for marker in markers if marker in json.dumps(request)]
+                for index, request in enumerate(requests, 1)
+            }
+            record_property("exposed_markers", json.dumps(exposed))
+            assert not any(exposed.values()), exposed
+        finally:
+            await runtime.close()
+
+    def public_catalog_result(blocks, product_id):
+        for block in blocks:
+            if block["tool_use_id"] == "public-catalog":
+                result = json.loads(block["content"])
+                return result["success"] and result["product"]["product_id"] == product_id
+        return False
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("context_mode", ["compiled", "window"])
+def test_technical_earbuds_progress_over_real_service(cancellation_runtime, monkeypatch, context_mode):
+    import copy
+    import json
+    from types import SimpleNamespace
+
+    from agents.agent_orchestrator import AgentType, RoutingDecision
+    from agents.retail_multi_agent import RetailTechnicalAgent
+    from agents.retail_tools import retail_knowledge_tool
+
+    build, _, _, _ = cancellation_runtime
+    monkeypatch.setenv("RETAIL_CONTEXT_MODE", context_mode)
+    evidence = {
+        "evidence_id": "T17.E03", "step_id": "PAIR-02", "title": "断开其他设备",
+        "content": "先断开耳机与其他设备的蓝牙连接。", "language": "zh", "category": "product_support",
+        "product_id": "9924732112", "issue": "bluetooth_pairing", "scope": "project_zh_earbuds",
+        "support_version": "t17.1", "policy_release": "t17-sandbox-v1",
+        "source_kind": "project_authored_sandbox",
+    }
+    private = "PRIVATE-SUPPORT-RECORD-FREE-TEXT"
+
+    async def run():
+        runtime = build("multi", language="zh")
+        await runtime.start()
+        try:
+            service = runtime.service
+            service.support_enabled = True
+            orchestrator = runtime.agent.orchestrator
+            orchestrator.retail_support_enabled = True
+            requests = []
+
+            async def route(req):
+                req.retail_primary = "technical"
+                return RoutingDecision(AgentType.TECHNICAL)
+
+            async def search(name, query, *, top_k, item_filter):
+                assert item_filter(evidence)
+                assert not item_filter({**evidence, "product_id": "other-product"})
+                return SimpleNamespace(success=True, data=[evidence])
+
+            async def create(**kwargs):
+                requests.append(copy.deepcopy(kwargs))
+                block = (
+                    SimpleNamespace(type="tool_use", id="search-first", name="search_knowledge_base",
+                                    input={"query": "无线耳机蓝牙配对"})
+                    if len(requests) == 1 else
+                    SimpleNamespace(type="text", text="PAIR-02：先断开其他设备。")
+                )
+                return SimpleNamespace(content=[block], stop_reason="end_turn", usage=None)
+
+            agent = RetailTechnicalAgent(SimpleNamespace(messages=SimpleNamespace(create=create)),
+                                         "scripted", language="zh", support_enabled=True)
+            tool = retail_knowledge_tool(SimpleNamespace(search_with_rewrite=search), support_enabled=True)
+            agent.set_shared_tools({**runtime.agent.get_tools(), tool.name: tool})
+            monkeypatch.setitem(orchestrator._pool, AgentType.TECHNICAL, [agent])
+            monkeypatch.setattr(orchestrator, "prepare_route", route)
+
+            first = await service.handle_turn(f"无线耳机找不到蓝牙，已经充满电了。{private}", "client", "conv")
+            assert first.success and first.knowledge_hits == 1
+            assert evidence["content"] in json.dumps(requests[1], ensure_ascii=False)
+            second = await service.handle_turn("还是连不上，下一步怎么做？", "client", "conv")
+            assert second.success
+            assert len(requests) == 3
+            assert private not in json.dumps(requests[2], ensure_ascii=False)
+            progress, current = requests[2]["messages"][0]["content"]
+            assert current["text"] == "还是连不上，下一步怎么做？"
+            assert json.loads(progress["text"].split("\n", 1)[1]) == {
+                "product_id": "9924732112", "product_name": "Wireless Earbuds", "issue": "bluetooth_pairing",
+                "tried_step_ids": ["PAIR-01"], "suggested_step_ids": ["PAIR-02"], "feedback": "unresolved",
+            }
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
