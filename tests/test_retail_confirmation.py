@@ -763,7 +763,12 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
             orchestrator = runtime.agent.orchestrator
             technical = orchestrator._best_agent(AgentType.TECHNICAL)
             billing = orchestrator._best_agent(AgentType.BILLING)
-            req = Request("Explain order cancellation.", "client", "conv", retail_primary="billing")
+            req = Request("咨询订单退款、发票订阅及接口 401 错误。", "client", "conv", retail_primary="billing")
+            for role in (orchestrator._best_agent(AgentType.GENERAL), billing, technical):
+                prompt = role._build_system_prompt(req)
+                assert not any(name in prompt for name in (
+                    "通用客服接待规范", "账单退款处理规范", "技术支持处理规范",
+                ))
             assert set(technical._tools_for_request(req)) == {*RETAIL_PUBLIC_PRODUCT_TOOLS, "load_skill"}
             assert set(RETAIL_WRITE_TOOLS) <= set(billing._tools_for_request(req))
             req.retail_primary = "general"
@@ -1182,6 +1187,82 @@ def test_technical_tool_isolation_over_real_mcp(cancellation_runtime, monkeypatc
                     for names, prompt in requests:
                         assert names == support_tools | {"load_skill"}
                         assert all(name in prompt for name in names)
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+@pytest.mark.parametrize("knowledge_enabled", [False, True])
+def test_single_agent_prompt_matches_registered_tools(cancellation_runtime, monkeypatch, language, knowledge_enabled):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from agents.agent_orchestrator import Request
+
+    build, _, _, _ = cancellation_runtime
+    monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
+
+    async def run():
+        runtime = build("single", language=language)
+        support_enabled = language == "zh" and knowledge_enabled
+        if knowledge_enabled:
+            runtime.config = replace(runtime.config, enable_knowledge=True, embedding_model="minilm",
+                                     support_enabled=support_enabled)
+            runtime.agent.support_enabled = support_enabled
+            evidence = {
+                "evidence_id": "prompt-probe", "language": "zh", "category": "all", "scope": "project_zh",
+                "policy_release": "v1.0.1", "policy_commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+                "source_kind": "project_authored",
+            }
+
+            async def search(name, query, *, top_k, item_filter, **kwargs):
+                assert item_filter(evidence)
+                return SimpleNamespace(success=True, data=[evidence])
+
+            runtime.tool_manager = SimpleNamespace(_reranker=None, search_with_rewrite=search)
+
+        await runtime.start()
+        try:
+            calls = []
+
+            async def create(**kwargs):
+                calls.append(kwargs)
+                if knowledge_enabled and len(calls) == 1:
+                    block = SimpleNamespace(type="tool_use", id="knowledge", name="search_knowledge_base",
+                                            input={"query": "退货准备"})
+                else:
+                    block = SimpleNamespace(type="text", text="I can explain the applicable policy.")
+                return SimpleNamespace(content=[block], usage=None,
+                                       stop_reason="tool_use" if block.type == "tool_use" else "end_turn")
+
+            turn = runtime.store.begin_turn("client", "conv")
+            monkeypatch.setattr(runtime.agent, "_client", SimpleNamespace(messages=SimpleNamespace(create=create)))
+            result = await runtime.agent.handle(Request("What are the return rules?", "client", "conv", turn=turn))
+            assert result.success
+            assert "get_order_details" in runtime.mcp_client.tools()
+            names = {tool["name"] for tool in calls[0]["tools"]}
+            prompt = calls[0]["system"]
+            # Policy provenance can include the local checkout path.
+            opening = ("你是 RetailResolve 的零售客服 Agent" if language == "zh"
+                       else "You are the retail customer service agent for RetailResolve")
+            assert prompt.startswith(opening)
+            assert ("search_knowledge_base" in names) is knowledge_enabled
+            assert ("search_knowledge_base" in prompt) is knowledge_enabled
+            assert ("PAIR-01" in prompt) is support_enabled
+            if language == "zh":
+                assert "停止本请求中的工具调用，不自动重试" in prompt
+                assert "与本次操作匹配的持久化业务证据" in prompt
+                assert "猜测、模型回复或其他订单的事件" in prompt
+                assert ("固定政策和已核实的业务证据" in prompt) is not knowledge_enabled
+            else:
+                assert "Stop all further tool calls for this request and do not retry" in prompt
+                assert "matching persisted business evidence" in prompt
+                assert "guesses, model replies, or events for another order" in prompt
+                assert ("fixed policy and verified business evidence only" in prompt) is not knowledge_enabled
+            if knowledge_enabled:
+                assert result.tool_traces[0]["result"]["results"] == [evidence]
         finally:
             await runtime.close()
 
