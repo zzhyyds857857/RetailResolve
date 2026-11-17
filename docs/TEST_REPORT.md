@@ -1,6 +1,6 @@
 # RetailResolve 测试总报告
 
-> 最终离线验收使用业务代码 `70280e45594c68bf84bb15d6cae3ad63d7e475e2`。正文保留各历史阶段的原始结论和计数。旧的 `PARTIAL`、`NOT_RUN` 及待付费计划对应当时的阶段和版本。 [最终验收报告](FINAL_ACCEPTANCE.md)
+> 本页保留历史冻结验收，历史业务代码为 `70280e45594c68bf84bb15d6cae3ad63d7e475e2`。正文保留各历史阶段的原始结论和计数。旧的 `PARTIAL`、`NOT_RUN` 及待付费计划对应当时的阶段和版本。 [最终验收报告](FINAL_ACCEPTANCE.md)
 
 此页登记阶段一与二核对的已有证据和待验收范围，阶段三的正式结果见本页后半部分。配套文档为 [功能覆盖矩阵](TEST_MATRIX.md) 和 [测试操作与后续方案](TEST_RUNBOOK.md)。
 

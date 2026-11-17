@@ -42,7 +42,7 @@ The API entry point is `uv run --locked python -m api.main` on port 8000. Add `-
 
 ## Validation
 
-Final offline acceptance at `70280e45594c68bf84bb15d6cae3ad63d7e475e2` recorded **317 passed and 1 Windows-specific skip** in WSL. The tests used scripted clients, real local stdio MCP and isolated SQLite. This version did not undergo a new full paid model evaluation. The [Chinese acceptance report](docs/FINAL_ACCEPTANCE.md) documents the scope and reproduction steps.
+Final offline acceptance at `41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e` on `main` recorded **329 passed, 1 Windows-specific skip, and no failures** in WSL. Scripted tests exercised real local stdio MCP, isolated SQLite, Technical isolation, retail routing, seven transaction writes, and the Task 11 and Chinese replays. The 162 paired routing records are deterministic scripted tests. Live semantic and paid models remain unverified. The preceding freeze at `70280e45594c68bf84bb15d6cae3ad63d7e475e2` recorded **317 passed and 1 Windows-specific skip**. See the [Chinese acceptance report](docs/FINAL_ACCEPTANCE.md) for evidence and reproduction steps.
 
 Earlier validation:
 

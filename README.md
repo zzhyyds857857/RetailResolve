@@ -67,7 +67,7 @@ sequenceDiagram
 
 ## 本地运行
 
-最终验收使用 Windows 上的 Node.js 24.22.2 及浏览器，WSL2 Ubuntu 上的 Python 3.12.16、API、pytest 和 stdio MCP。Windows 可通过 `wsl.exe` 进入项目目录后运行 WSL 命令。完整版本与复现步骤见[最终验收报告](docs/FINAL_ACCEPTANCE.md)。
+历史冻结版 `70280e4` 的前端验收使用 Windows 上的 Node.js 24.22.2 及浏览器。当前冻结版在 WSL2 Ubuntu 上复核 Python 3.12.16、pytest、API 回放和本地 stdio MCP。Windows 可通过 `wsl.exe` 进入项目目录后运行 WSL 命令。完整版本与复现步骤见[最终验收报告](docs/FINAL_ACCEPTANCE.md)。
 
 先在 Windows PowerShell 进入准备共用的仓库目录并构建前端：
 
@@ -95,13 +95,13 @@ API 与 CLI 入口分别为 `uv run --locked python -m api.main` 与 `uv run --l
 
 ### 最终离线验收
 
-被测业务版本冻结在 [`70280e45594c68bf84bb15d6cae3ad63d7e475e2`](https://github.com/zzhyyds857857/RetailResolve/commit/70280e45594c68bf84bb15d6cae3ad63d7e475e2)。文档合入后另记文档提交 SHA，业务验收口径继续以该版本为准。 [最终验收报告与复现命令](docs/FINAL_ACCEPTANCE.md)
+当前冻结业务版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，即 [PR #23](https://github.com/zzhyyds857857/RetailResolve/pull/23) 合入后的 `main`。 [最终验收报告与复现命令](docs/FINAL_ACCEPTANCE.md)
 
-- WSL 全量 pytest **317 项通过，1 项跳过**。跳过项依赖 Windows 专属内存接口。
-- 使用脚本模型、真实本地 stdio MCP 和隔离 SQLite，完成七类写操作的确定性离线验证。中文三轮取消、撤回变体与 Task 11 独立回放通过相应工程检查。Task 11 的两笔退货有持久化证据，无法唯一对应编号任务的归属仍待核实。
-- 固定资产 SHA-256 验证通过。Windows 使用锁定依赖完成 Web 构建，并在浏览器中核对了中文回放。
+- WSL 全量 pytest **329 项通过，1 项跳过，0 项失败**。跳过项依赖 Windows 专属内存接口。
+- 离线回归覆盖 Technical 工具和上下文隔离、三条零售路由入口、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试，合并后复跑了同一矩阵并完成 48 条目录补测。
+- 固定 τ² 资产、回放夹具和锁文件已完成 SHA-256 核对。 [资产与证据清单](docs/FINAL_ACCEPTANCE.md#sha-256-证据清单)
 
-冻结版未重新进行完整付费真实模型评测。完整英文模型表现、生产知识库、真实支付及外部邮件和客服系统均未验证。
+本轮使用脚本模型、真实本地 stdio MCP 和隔离 SQLite。真实语义分类、付费模型效果、生产知识库、真实支付与外部邮件和客服系统待验证。
 
 ### 历史验证与评测
 
@@ -109,6 +109,7 @@ API 与 CLI 入口分别为 `uv run --locked python -m api.main` 与 `uv run --l
 
 | 证据 | 版本与结果 |
 |---|---|
+| PR #20 历史冻结验收 | `70280e45594c68bf84bb15d6cae3ad63d7e475e2`，WSL 全量 317 通过、1 跳过。Windows 构建与浏览器中文回放通过。 |
 | 历史核心阶段验收 | `15bb9927caa09b358cf1b575c6efd53c41720d96`。默认 MCP 30 秒首跑 300 通过、1 失败、1 跳过，失败为初始化超时。按运行手册用 90 秒复跑 301 通过、1 跳过。跳过项需要原生 Windows 内存接口。49 项专项通过 |
 | 官方题 40 历史真实试验 | `6ce9153b21326dfeabaae552afba9ce8f3f70786` 单次 `deepseek-flash`，`USER_STOP`，DB、NL 和组合 reward 均为 `1.0`，28 次请求 |
 | 官方题 11 历史真实试验 | 同一 `6ce9153` 版本，单次 `deepseek-flash`，`USER_STOP`，DB 与组合 reward 为 `1.0`，原始 NL 为 `NOT_APPLICABLE`，33 次请求。该次 Request Plan 内部订单归属验收失败 |
