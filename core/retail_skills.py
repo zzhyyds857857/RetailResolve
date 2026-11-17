@@ -40,10 +40,11 @@ def _split_policy(policy: str) -> Tuple[str, Dict[str, str]]:
 
 
 class RetailSkillLibrary:
-    def __init__(self, policy_text: str, root_dir: Optional[Path] = None):
+    def __init__(self, policy_text: str, root_dir: Optional[Path] = None, *, language: str = "zh"):
         from core.skill_loader import SkillManager
 
         self.policy_text = policy_text
+        self._english = language == "en"
         self.preamble, self.sections = _split_policy(policy_text)
         parser = SkillManager.__new__(SkillManager)
         skills: Dict[str, RetailSkill] = {}
@@ -81,19 +82,37 @@ class RetailSkillLibrary:
         return [s.name for s in self.skills.values() if tool in s.tools]
 
     def base_policy(self) -> str:
-        """常驻部分：序言、未拆分章节原文与 Skill 目录。"""
+        """常驻部分由政策序言、未认领章节原文和操作目录组成。"""
         body = self.preamble + "".join(self.sections[t] for t in self.base_sections)
-        catalog = "\n".join(f"- {s.name}: {s.description} (tools: {', '.join(s.tools)})" for s in self.skills.values())
-        return (body.rstrip() + "\n\n## Action skills\n\n"
-                "The policy sections for each action are provided as skills. Before preparing any action, call "
-                f"{SKILL_TOOL} with the skill name to read that action's policy text and procedure; a write tool "
-                "is rejected until its skill has been loaded in this conversation.\n\n" + catalog + "\n")
+        tool_label = "tools" if self._english else "工具"
+        catalog = "\n".join(
+            f"- {skill.name}: {skill.description} ({tool_label}: {', '.join(skill.tools)})"
+            for skill in self.skills.values()
+        )
+        if self._english:
+            heading = "Action skills"
+            guidance = (
+                f"Before preparing an action, call {SKILL_TOOL} with the corresponding skill name "
+                "to read the original English policy and the Chinese playbook. The bound write tool "
+                "is unavailable until its skill has been loaded in this conversation. Loading a skill "
+                "does not authorize a write. The server still verifies identity, ownership and confirmation."
+            )
+        else:
+            heading = "业务操作 Skill"
+            guidance = (
+                f"准备操作前，先调用 {SKILL_TOOL} 并传入对应的 Skill 名称，"
+                "阅读英文固定政策原文与中文操作指引。当前会话未加载对应 Skill 时，绑定的写工具会被拒绝。"
+                "加载 Skill 不授予写权限，身份、归属和确认仍由服务端核验。"
+            )
+        return f"{body.rstrip()}\n\n## {heading}\n\n{guidance}\n\n{catalog}\n"
 
     def load(self, name: str) -> Dict[str, Any]:
         skill = self.skills.get(str(name or "").strip())
         if skill is None:
-            return {"success": False, "error": f"Unknown skill. Available: {', '.join(self.skills)}"}
-        policy = "".join(self.sections[t] for t in skill.policy_sections).strip()
+            available = ", ".join(self.skills)
+            error = f"Unknown skill. Available: {available}" if self._english else f"未知 Skill。可用项：{available}"
+            return {"success": False, "error": error}
+        policy = "".join(self.sections[t] for t in skill.policy_sections)
         return {"success": True, "skill": skill.name, "tools": list(skill.tools),
                 "policy_text": policy, "playbook": skill.playbook}
 
@@ -101,10 +120,16 @@ class RetailSkillLibrary:
         def handler(req: Any, args: Dict[str, Any]) -> Dict[str, Any]:
             return self.load(args.get("name", ""))
 
+        description = (
+            "Load an action skill. Returns the original English policy and the Chinese playbook. "
+            "Call it before preparing the action. Loading is read-only and does not authorize writes."
+            if self._english else
+            "加载业务操作 Skill，返回对应的英文固定政策原文与中文操作指引。"
+            "准备操作前先调用。加载只读，不修改数据，也不授予写权限。"
+        )
         return AgentToolSpec(
             name=SKILL_TOOL,
-            description=("Load an action skill: returns the original policy text for that action and its procedure. "
-                         "Call it before preparing that action; loading does not change any data."),
+            description=description,
             input_schema={"type": "object", "properties": {"name": {"type": "string", "enum": list(self.skills),
                                                                     "description": "Skill name"}},
                           "required": ["name"]},

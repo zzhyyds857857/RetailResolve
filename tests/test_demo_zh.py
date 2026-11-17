@@ -88,6 +88,25 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
                 if tools:
                     name, inputs = tools.popleft()
                     assert name in {t["name"] for t in kwargs["tools"]}, name
+                    if name == "load_skill":
+                        system = kwargs["system"]
+                        assert "## 业务操作 Skill" in system
+                        assert "- cancel_pending_order: 取消整笔待处理订单" in system
+                        assert "加载 Skill 不授予写权限" in system
+                        spec = next(t for t in kwargs["tools"] if t["name"] == name)
+                        assert spec["description"].startswith("加载业务操作 Skill")
+                        assert inputs["name"] in spec["input_schema"]["properties"]["name"]["enum"]
+                    if name == "cancel_pending_order" and current == request:
+                        results = [
+                            json.loads(part["content"])
+                            for message in kwargs["messages"]
+                            if isinstance(message["content"], list)
+                            for part in message["content"] if part["type"] == "tool_result"
+                        ]
+                        [loaded] = [result for result in results if result.get("skill") == cancel[0]]
+                        assert loaded["playbook"].startswith("# 操作指引")
+                        assert "整单取消" in loaded["playbook"] and "禁止自动重试" in loaded["playbook"]
+                        assert loaded["policy_text"].startswith("## Cancel pending order\n")
                     block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"demo-{len(calls)}")
                 else:
                     block = SimpleNamespace(type="text", text=role_text)

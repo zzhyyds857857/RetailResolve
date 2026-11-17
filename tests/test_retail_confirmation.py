@@ -757,6 +757,8 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
         assert catalog["count"] == len(catalog["skills"]) == 5
         runtime = api_main._retail_runtime
         assert catalog == runtime.service.skill_library.summary()
+        assert "## Action skills" in runtime.service.skill_library.base_policy()
+        assert runtime.service.skill_library.tool_spec().description.startswith("Load an action skill")
         if mode == "multi":
             orchestrator = runtime.agent.orchestrator
             technical = orchestrator._best_agent(AgentType.TECHNICAL)
