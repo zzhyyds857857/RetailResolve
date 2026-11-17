@@ -30,6 +30,7 @@ from agents.retail_handoff import handoff_note
 from agents.retail_hooks import role_hooks
 from agents.retail_tools import (
     RETAIL_ALL_TOOLS,
+    RETAIL_PUBLIC_PRODUCT_TOOLS,
     RETAIL_READ_ONLY_TOOLS,
     RETAIL_STATE_TOOLS,
     RETAIL_SUPPORT_TECHNICAL_TOOLS,
@@ -71,6 +72,16 @@ _SUPPORT_RULES_ZH = """
 - 排查失败不等于退货资格。作为商品资料角色不得读取账户订单、不得绑定身份、不得准备／提交退货或记录交接。
 - 用户选择退货或人工时，由既有业务流程处理；不承诺退款、真实坐席或工单。
 """
+
+_TECHNICAL_RULES_EN = (
+    "Use only the tools offered for this request. If load_skill is offered, use it for read-only policy reference. "
+    "The fixed policy also describes tasks for other roles. Leave identity binding, account and order lookups, "
+    "writes, and handoff to the responsible role. Answer in English using verified product information."
+)
+_TECHNICAL_RULES_ZH = (
+    "只使用本次请求提供的工具。提供 load_skill 时，可只读查阅业务政策。固定政策也描述其他角色负责的操作。"
+    "身份绑定、账户和订单查询、业务写入及人工交接由对应角色处理。用中文依据已核实的商品资料回答。"
+)
 
 _SHARED_RULES_EN = """
 Shared retail rules:
@@ -127,6 +138,11 @@ class RetailRoleMixin:
     ):
         lang = str(language or "zh").lower()
         base_profile = profile or self.profile
+        self.support_enabled = bool(support_enabled)
+        if self.agent_type == AgentType.TECHNICAL:
+            if self.support_enabled:
+                self.retail_allowed_tools = RETAIL_SUPPORT_TECHNICAL_TOOLS
+            base_profile = replace(base_profile, tool_scope=self.retail_allowed_tools)
         # 零售对照冻结业务角色参数；技能管理器不参与，避免旧中文 Skill 泄露。
         super().__init__(
             client,
@@ -139,10 +155,6 @@ class RetailRoleMixin:
         self.max_tool_uses_per_response = 1
         self.capture_tool_results = True
         self.policy_text = str(policy_text or "")
-        self.support_enabled = bool(support_enabled)
-        if self.support_enabled and self.agent_type == AgentType.TECHNICAL:
-            # 仅支持模式实际下发商品查询、计算与知识检索；关闭时保持原白名单。
-            self.retail_allowed_tools = RETAIL_SUPPORT_TECHNICAL_TOOLS
         self.system_prompt = self._compose_system_prompt(lang)
 
     def _compose_system_prompt(self, language: str) -> str:
@@ -150,7 +162,7 @@ class RetailRoleMixin:
             header = self.retail_prompt_en.strip()
             if self.support_enabled and self.agent_type == AgentType.TECHNICAL:
                 header = _SUPPORT_TECH_HEADER_EN
-            rules = _SHARED_RULES_EN.strip()
+            rules = _TECHNICAL_RULES_EN if self.agent_type == AgentType.TECHNICAL else _SHARED_RULES_EN.strip()
             if self.support_enabled:
                 rules = f"{rules}\n\n{_SUPPORT_RULES_EN.strip()}"
             if self.policy_text.strip():
@@ -162,7 +174,7 @@ class RetailRoleMixin:
         header = self.retail_prompt_zh.strip()
         if self.support_enabled and self.agent_type == AgentType.TECHNICAL:
             header = _SUPPORT_TECH_HEADER_ZH
-        rules = _SHARED_RULES_ZH.strip()
+        rules = _TECHNICAL_RULES_ZH if self.agent_type == AgentType.TECHNICAL else _SHARED_RULES_ZH.strip()
         if self.support_enabled:
             rules = f"{rules}\n\n{_SUPPORT_RULES_ZH.strip()}"
         if self.policy_text.strip():
@@ -303,7 +315,7 @@ class RetailTechnicalAgent(RetailRoleMixin, BaseAgent):
     """商品资料角色：只读商品目录与计算，不接触账户和退货写入。"""
 
     agent_type = AgentType.TECHNICAL
-    retail_allowed_tools = RETAIL_READ_ONLY_TOOLS
+    retail_allowed_tools = RETAIL_PUBLIC_PRODUCT_TOOLS
     profile = AgentProfile(
         role="Retail product information",
         mission=(
@@ -322,20 +334,20 @@ class RetailTechnicalAgent(RetailRoleMixin, BaseAgent):
             "No return actions",
         ),
         handoff_conditions=("The request needs account or order action",),
-        tool_scope=RETAIL_READ_ONLY_TOOLS,
+        tool_scope=RETAIL_PUBLIC_PRODUCT_TOOLS,
         temperature=0.1,
         max_tokens=2048,
     )
     retail_prompt_en = (
         "You are the technical product information agent for retail. Answer "
-        "only public product catalog and compatibility questions using "
-        "get_product_details and calculate. You cannot read the user's account, "
+        "only public product catalog and compatibility questions using the public "
+        "catalog tools and calculate. You cannot read the user's account, "
         "orders, or return state and must not guess them. Do not prepare or "
         "submit returns; when the user needs account or order action, say that "
         "the order or billing support flow must handle it."
     )
     retail_prompt_zh = (
-        "你是零售商品资料 Agent，只使用 get_product_details 和 calculate 回答公开商品目录"
+        "你是零售商品资料 Agent，只使用公开商品目录工具和 calculate 回答商品目录"
         "与兼容性问题。你不能读取用户账户、订单或退货状态，也不得猜测；不准备、不提交退货。"
         "用户需要账户或订单操作时，说明应由订单或账单支持流程处理。"
     )

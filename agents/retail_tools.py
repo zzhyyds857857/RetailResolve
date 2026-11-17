@@ -24,13 +24,16 @@ _RETAIL_KNOWLEDGE_DESCRIPTION = (
 
 # 零售多角色权限：只有主执行者可以绑定身份、准备／提交退货和记录交接；
 # 辅助角色的工具白名单只保留只读查询。
-RETAIL_READ_ONLY_TOOLS = (
-    "get_user_details",
-    "get_order_details",
+RETAIL_PUBLIC_PRODUCT_TOOLS = (
     "get_product_details",
     "get_item_details",
     "list_all_product_types",
     "calculate",
+)
+RETAIL_READ_ONLY_TOOLS = (
+    "get_user_details",
+    "get_order_details",
+    *RETAIL_PUBLIC_PRODUCT_TOOLS,
 )
 # 七类写工具均为两阶段：首次调用只生成待确认详情，展示并经确认后同参数再次调用才执行。
 RETAIL_WRITE_TOOLS = tuple(WRITE_KINDS)
