@@ -8,7 +8,8 @@
 | --- | --- |
 | [系统架构](../README.md#系统架构) | 单 Agent、零售多 Agent、角色职责及服务端 MCP 边界 |
 | [本地运行](../README.md#本地运行) | Web、API、CLI 与环境配置 |
-| [中文固定演示](DEMO_ZH.md) | 录制入口、复现步骤与沙箱状态 |
+| [真实模型演示](DEMO_ZH.md#真实模型录制) | DeepSeek 多 Agent 三轮案例、回放来源和 SHA-256 |
+| [确定性离线演示](DEMO_ZH.md#零费用复现) | 固定脚本录制、复现步骤和沙箱状态 |
 | [最终离线验收](FINAL_ACCEPTANCE.md) | 当前冻结提交、测试成绩、资产摘要及复现命令 |
 | [当前测试入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) | 完整与专项离线用例 |
 | [测试运行手册](TEST_RUNBOOK.md) | 各历史阶段的环境、步骤与判据 |

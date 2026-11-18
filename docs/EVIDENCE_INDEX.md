@@ -22,6 +22,8 @@
 | 真实 DeepSeek 多 Agent 录制 | [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [元数据与 SHA-256](../web/replays/06-real-cancel-order-zh.meta.json) · [验证与费用](DEMO_ZH.md#真实模型录制) · [Web 回放 GIF](../assets/real-model-demo-zh.gif) |
 | Web 分支后端回归 | 录制代码 `3ab1dab85a80453ef293c95d802c76e451f2cb3b` 的 WSL 离线全量结果为 **331 通过、1 跳过、0 失败**。跳过项依赖 Windows 内存接口。 |
 
+简体中文工作台默认播放已验证的真实录制，校验失败时提示并回退到固定脚本录制。历史资产保留原路径，包括列入冻结版 SHA-256 清单的 `assets/console-demo.gif`，以及用于 PR #26 对照的前后截图。首次真实模型尝试的原始 JSONL、SQLite 和账本仅保存在维护者本地的录制工作树。 [PR #26](https://github.com/zzhyyds857857/RetailResolve/pull/26) · [冻结资产清单](FINAL_ACCEPTANCE.md#sha-256-证据清单)
+
 ## 路径与完整性
 
 本地原始证据、SQLite、模型轨迹和失败复现按原路径原位归档。表中的 `data/evaluation/` 路径以维护者本地项目根目录为基准，由 Git 忽略。公开复现使用仓库中的测试、固定夹具、命令和录制。 [复现入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) · [固定中文录制](../web/replays/00-cancel-order-zh.jsonl) · [Task 11 夹具](../tests/data/retail_task11_replay.json)

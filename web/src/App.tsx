@@ -9,6 +9,17 @@ import { TraceTree } from "./components/TraceTree";
 
 type Source = "live" | "replay";
 
+const REAL_ZH_REPLAY = "06-real-cancel-order-zh";
+const SCRIPTED_ZH_REPLAY = "00-cancel-order-zh";
+const replayKeyOf = (recording: ReplayItem) => `${recording.source}/${recording.name}`;
+const isRealChineseDemo = (recording: ReplayItem) =>
+  recording.source === "builtin" && recording.name === REAL_ZH_REPLAY;
+
+function isVerifiedDemo(recording: ReplayItem) {
+  return recording.origin === "real" && recording.metadata?.status === "success"
+    && /^[a-f0-9]{64}$/.test(recording.metadata.sha256);
+}
+
 function readPref<T extends string>(key: string, fallback: T): T {
   try { return (localStorage.getItem(key) as T) || fallback; } catch { return fallback; }
 }
@@ -74,6 +85,8 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [replayKey, setReplayKey] = useState("");
   const [replayStatus, setReplayStatus] = useState<"loading" | "ready" | "error">("loading");
   const [replayError, setReplayError] = useState("");
+  const [showReplayFallback, setShowReplayFallback] = useState(false);
+  const tryingDefaultRealReplay = useRef(false);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [toast, setToast] = useState("");
@@ -86,7 +99,8 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const inFlight = useRef(false);
   const replay = useReplay(dispatch, reset);
   const { load: loadReplay, clear: clearReplay } = replay;
-  const recording = replays.find((item) => `${item.source}/${item.name}` === replayKey);
+  const recording = replays.find((item) => replayKeyOf(item) === replayKey);
+  const chineseFallback = replays.find((item) => item.source === "builtin" && item.name === SCRIPTED_ZH_REPLAY);
   const conversationLanguage = state.session?.language === "en" ? "en" : state.session?.language === "zh" ? "zh" : lang;
 
   useEffect(() => {
@@ -103,8 +117,9 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     setReplayError("");
     api.replays(controller.signal).then((r) => {
       if (controller.signal.aborted) return;
-      setReplays(r.items);
-      if (!r.items.length) setReplayStatus("ready");
+      const available = r.items.filter((item) => !isRealChineseDemo(item) || isVerifiedDemo(item));
+      setReplays(available);
+      if (!available.length) setReplayStatus("ready");
     }).catch((error) => {
       if (!controller.signal.aborted) {
         setReplayStatus("error");
@@ -124,34 +139,46 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }, [agentMode]);
   useEffect(() => { if (toast) { const id = setTimeout(() => setToast(""), 6000); return () => clearTimeout(id); } }, [toast]);
 
-  // 切到回放时自动载入第一份录制。
   useEffect(() => {
     if (source !== "replay" || !replays.length || replayKey) return;
-    const preferred = lang === "zh" ? "00-cancel-order-zh" : "01-cancel-order";
-    const first = replays.find((r) => r.source === "builtin" && r.name === preferred) || replays[0];
-    setReplayKey(`${first.source}/${first.name}`);
-  }, [source, replays, replayKey, lang]);
+    const realDemo = lang === "zh" ? replays.find(isRealChineseDemo) : undefined;
+    const englishDemo = replays.find((item) => item.source === "builtin" && item.name === "01-cancel-order");
+    const first = lang === "zh" ? realDemo ?? chineseFallback : englishDemo ?? replays[0];
+    if (!first) {
+      setReplayStatus("error");
+      setReplayError("noChineseRecording");
+      return;
+    }
+    tryingDefaultRealReplay.current = first === realDemo;
+    setShowReplayFallback(lang === "zh" && first === chineseFallback);
+    setReplayKey(replayKeyOf(first));
+  }, [source, replays, replayKey, lang, chineseFallback]);
   useEffect(() => {
-    if (source !== "replay" || !replayKey) return;
-    const [src, name] = replayKey.split("/");
+    if (source !== "replay" || !recording) return;
     const controller = new AbortController();
     setReplayStatus("loading");
     setReplayError("");
     clearReplay();
     setPinnedTurn(null);
     setPinnedSnap(null);
-    api.replay(src, name, controller.signal).then((events) => {
+    api.replay(recording, controller.signal).then((events) => {
       if (controller.signal.aborted) return;
       loadReplay(events);
       setReplayStatus("ready");
     }).catch((error) => {
-      if (!controller.signal.aborted) {
-        setReplayStatus("error");
-        setReplayError(String(error));
+      if (controller.signal.aborted) return;
+      if (tryingDefaultRealReplay.current && isRealChineseDemo(recording) && chineseFallback) {
+        tryingDefaultRealReplay.current = false;
+        setShowReplayFallback(true);
+        setReplayKey(replayKeyOf(chineseFallback));
+        return;
       }
+      setShowReplayFallback(false);
+      setReplayStatus("error");
+      setReplayError(String(error));
     });
     return () => controller.abort();
-  }, [source, replayKey, loadReplay, clearReplay]);
+  }, [source, recording, chineseFallback, loadReplay, clearReplay]);
 
   function closeLive() {
     const id = sessionRef.current;
@@ -204,6 +231,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     if (next === "replay") {
       closeLive();
       setReplayKey("");
+      setShowReplayFallback(false);
       setReplays([]);
       setReplayStatus("loading");
     }
@@ -237,7 +265,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     : replayStatus === "loading" ? t("loadingRecording") : replayStatus === "error" ? t("recordingFailed")
       : replay.playing ? t("replaying") : atEnd ? t("replayFinished") : hasReplay ? t("replayPaused") : t("noRecordings");
   const active = source === "live" ? busy : replay.playing && hasReplay;
-  const metadata = recording?.metadata;
+  const metadata = hasReplay ? recording?.metadata : undefined;
 
   function restartReplay() {
     setPinnedTurn(null);
@@ -301,13 +329,15 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
             <label className="control recording-control">
               <span>{t("replayPick")}</span>
               <select className="select" value={replayKey} onChange={(e) => {
+                tryingDefaultRealReplay.current = false;
+                setShowReplayFallback(false);
                 setReplayKey(e.target.value);
                 setReplayStatus("loading");
               }} disabled={!replays.length} title={t("replayHint")}>
-                {!replays.length && <option value="">{t("replayPick")}</option>}
+                {!replayKey && <option value="">{t("replayPick")}</option>}
                 {replays.map((r) => (
                   <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === "00-cancel-order-zh" ? t("chineseRecording") : r.origin === "real" && r.name === "06-real-cancel-order-zh" ? t("realCancelRecording") : r.name}
+                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : isRealChineseDemo(r) ? t("realCancelRecording") : r.name}
                   </option>
                 ))}
               </select>
@@ -324,7 +354,12 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           {source === "live" && <button className="btn primary" disabled={busy} onClick={() => newSession()}>+ {t("newSession")}</button>}
         </div>
         <p className="control-hint" id="architecture-hint">{t(source === "live" ? "liveArchitectureHint" : "replayArchitectureHint")}</p>
-        {source === "replay" && replayError && <p className="recording-error" role="alert">{t("recordingFailed")} · {replayError}</p>}
+        {source === "replay" && showReplayFallback && <p className="recording-error" role="status">{t("recordingFallback")}</p>}
+        {source === "replay" && replayError && (
+          <p className="recording-error" role="alert">
+            {t("recordingFailed")} · {replayError === "noChineseRecording" ? t("noChineseRecording") : replayError}
+          </p>
+        )}
         {source === "replay" && metadata && (
           <details className="recording-details">
             <summary>{t("recordingDetails")} · {metadata.provider} / {metadata.model}</summary>
