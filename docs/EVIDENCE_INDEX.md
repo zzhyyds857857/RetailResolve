@@ -1,0 +1,47 @@
+# RetailResolve 验收证据索引
+
+业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)。最终验收文档合并后的 `main` 为 `28804420ebc6b17d206d98d637ad201133654368`。 [最终验收报告](FINAL_ACCEPTANCE.md)
+
+## 当前与近期验收
+
+| 批次与 Git SHA | 验证范围与结果 | 维护者本地原件 |
+| --- | --- | --- |
+| 合并后的业务冻结 `41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e` | WSL2 Ubuntu 24.04.5 LTS、Python 3.12.16、pytest 8.3.4。全量 **329 通过、1 跳过、0 失败**。32 项专项及独立退货确认测试通过，覆盖零售路由、Technical 隔离、七类写操作、Task 11 与中文演示。 | `data/evaluation/final-main-41467fb-pr23/` 中的 `full.log`、`full.xml`、`targeted.*`、`matrix-summary.json` 与 `SHA256SUMS` |
+| PR #23 候选 `f4bcef59e7a3c0db66cd7099f66a4049cbd0276e` | WSL 离线，全量 **329 通过、1 跳过**，专项 **87 通过**。162 对修复前后路由为确定性脚本证据。合并前另有 48 条目录补测及 9 项优先级回归。 | `data/evaluation/retail-role-routing-9af66a4/` 中的全量日志、对照表和前后矩阵，以及 `data/evaluation/final-review-pr23-f4bcef5/` |
+| PR #22 候选 `9c92a5813792aff110f17b64a59889b5ce98be33` | WSL 离线，全量 **325 通过、1 跳过**。复现并验证 Technical 主辅角色的工具和上下文隔离，覆盖 compiled/window 与耳机续轮。首跑及修正后日志各自保留。 | `data/evaluation/technical-context-isolation-9c92a58/` 的 `before.log`、`full-first.log`、`full.log` 与 `full.xml` |
+| 历史冻结 `70280e45594c68bf84bb15d6cae3ad63d7e475e2` | WSL 离线全量 **317 通过、1 跳过**。包含该版本的 Windows Web 构建、浏览器中文回放与交易专项。 | `data/evaluation/final-main-70280e4-JjeVLW/` 的 `pytest-full.*`、资产清单和演示证据 |
+
+当前冻结和上述安全、路由验收采用脚本模型、真实本地 stdio MCP 与隔离 SQLite。真实语义分类、付费模型效果和生产系统仍待验证。历史真实试验只对应当时的代码、资产和题目。
+
+## 路径与完整性
+
+本地原始证据、SQLite、模型轨迹和失败复现按原路径原位归档。表中的 `data/evaluation/` 路径以维护者本地项目根目录为基准，由 Git 忽略。公开复现使用仓库中的测试、固定夹具、命令和录制。 [复现入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) · [固定中文录制](../web/replays/00-cancel-order-zh.jsonl) · [Task 11 夹具](../tests/data/retail_task11_replay.json)
+
+| 本地校验对象 | SHA-256 |
+| --- | --- |
+| 当前冻结批次 `SHA256SUMS`（26 项） | `74723e566229a6734e6274e2708d66190b48965f6795dcae51e736dca909cb99` |
+| 当前冻结批次 `full.log` | `9bb0b5118abe26cde7357d82dd050c731c89387c6739fbf306b4b05dba476990` |
+| PR #23 候选 `full.log` | `0c6579f6dc2f3c110280d54b2ee8dbc44b5e2f74d6f46482dbd294f8f91626ab` |
+| PR #23 候选 `comparison-summary.json` | `ce17ba3f706c448158c4dc98ccea03c12962721838f4bf219fc2b8d51dfd67ae` |
+| PR #22 候选最终 `full.log` | `c733b8c90c1dfef20032d8e7c7f489cee367ad0e67c4a90670a78f485bfb74b7` |
+| 历史冻结 `70280e4` 批次 `pytest-full.log` | `bbe627e49eb55c79a4a61b26f0d96beef0c075a6774d67f2f3c0f59f526cb0f8` |
+
+可在当前冻结批次目录运行 `sha256sum -c SHA256SUMS`。固定 τ² 四份资产、录制和锁文件的摘要见验收报告。 [资产 SHA-256](FINAL_ACCEPTANCE.md#sha-256-证据清单)
+
+## 早期验证与评测
+
+Task 40 历史试验原件在 `data/evaluation/final-main-6ce9153-1794829020931/`。Task 11 历史试验原件在 `data/evaluation/rr-6ce9153-t11-1794831868764-prep/`。其它阶段、失败与补测继续使用已有报告中的目录。 [历史测试报告](TEST_REPORT.md) · [τ² 历史成绩](../evaluation/RESULTS.md)
+
+下表保留较早版本的验收与试验口径。
+
+| 证据 | 版本与结果 |
+|---|---|
+| PR #20 历史冻结验收 | `70280e45594c68bf84bb15d6cae3ad63d7e475e2`，WSL 全量 317 通过、1 跳过。Windows 构建与浏览器中文回放通过。 |
+| 历史核心阶段验收 | `15bb9927caa09b358cf1b575c6efd53c41720d96`。默认 MCP 30 秒首跑 300 通过、1 失败、1 跳过，失败为初始化超时。按运行手册用 90 秒复跑 301 通过、1 跳过。跳过项需要原生 Windows 内存接口。49 项专项通过 |
+| 官方题 40 历史真实试验 | `6ce9153b21326dfeabaae552afba9ce8f3f70786` 单次 `deepseek-flash`，`USER_STOP`，DB、NL 和组合 reward 均为 `1.0`，28 次请求 |
+| 官方题 11 历史真实试验 | 同一 `6ce9153` 版本，单次 `deepseek-flash`，`USER_STOP`，DB 与组合 reward 为 `1.0`，原始 NL 为 `NOT_APPLICABLE`，33 次请求。该次 Request Plan 内部订单归属验收失败 |
+| 官方题 11 历史离线回放 | `15bb992` 使用六轮归档客户消息和模型响应做脚本模型离线重放，通过本地 MCP、SQLite、Guard 与最终 SSE 检查 |
+| 早期中文演示 | 固定三轮中文输入，真实本地 MCP，脚本模型。展示确认后只写入一次，并查询实际订单状态 |
+| PR #15 中文交付验收 | WSL 全量 304 通过、1 跳过，最后的 Web 元数据与演示专项 4 通过。Windows 上 TypeScript、Vite 构建和浏览器语言行为验证通过 |
+
+两次历史真实试验的运行 ID 分别为 `rr-6ce9153-t40-1794829020931` 和 `rr-6ce9153-t11-1794831868764`。本项目的这些证据均限定到对应版本、资产和样本。未绑定任务在证据不足时继续待核实。

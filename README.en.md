@@ -1,26 +1,53 @@
+<p align="center"><img src="web/public/logo.svg" width="88" height="88" alt="RetailResolve"></p>
+
 # RetailResolve
 
-[简体中文](README.md) · [Fixed Chinese demo](docs/DEMO_ZH.md) · [Offline recording](web/replays/00-cancel-order-zh.jsonl) · [Final acceptance (Chinese)](docs/FINAL_ACCEPTANCE.md)
+[简体中文](README.md) · [Fixed Chinese demo](docs/DEMO_ZH.md) · [Architecture](#architecture) · [Run locally](#run-locally) · [Validation](#validation) · [Documentation](docs/README.md)
 
-RetailResolve is a retail customer-service agent workbench for a fictional sandbox. A conversation can verify a customer, read their orders, prepare a complete change, wait for a later user confirmation, and execute the approved change through a local stdio MCP server. SQLite records business state and LangGraph records workflow progress. The Web console shows the conversation, database evidence and execution trace.
+RetailResolve is a customer-service agent workbench for a fictional retail sandbox. It can verify a customer, look up their orders, prepare a change, and execute it through local MCP after explicit confirmation in a later turn. The console shows the reply, tool trace, and SQLite business records so readers can check what happened at each step.
 
-## Origin and changes
+![Chinese replay showing an order preview, explicit confirmation, cancellation, and status lookup](assets/demo-zh.gif)
 
-RetailResolve builds on [zaughterCoding/OrderWeave](https://github.com/zaughterCoding/OrderWeave), imported into this repository at `d9fee3964ba4598a6da715c0c5ca1efb65de374c`. The upstream project provided the LangGraph workflow, local MCP boundary, SQLite sandbox and two-phase writes. See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+Scripted model responses, real local MCP, and isolated SQLite produced the fixed Chinese recording. The console plays the recorded session, and the demo guide explains how to rerun the scenario. [Original recording](web/replays/00-cancel-order-zh.jsonl) · [Demo guide](docs/DEMO_ZH.md)
 
-- Request Plan preserves separate task identities and links orders using customer and business evidence.
-- On-demand Skills and role-specific tool permissions match the supported retail policies.
-- Web session lifecycle management releases the MCP child process and checkpoint resources.
-- Withdrawal invalidates old confirmations. Uncertain write results are protected against blind retries.
-- Response Guard uses observable tool results and business events to check the published reply.
-- Address and payment changes require a `pending` order. The server rejects those changes after item modification changes the order status.
-- The console opens in Simplified Chinese unless a saved preference selects English. The language of an existing business session is fixed at creation.
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Web / API / CLI"] --> W["LangGraph session workflow"]
+    W --> A["Single agent or retail multi-agent"]
+    A --> M["Local stdio MCP"]
+    M --> S["SQLite transactions"]
+    S --> G["Response Guard"]
+    G --> U
+```
+
+A single retail agent can handle the full workflow. In multi-agent mode, LangGraph selects a primary role for the current task, with separate tool permissions for supporting roles. Request Plan tracks individual tasks and uses business evidence to associate them with orders. The legacy general customer-service mode retains its original scoring and collaboration logic. The role and tool boundaries below apply to retail mode.
+
+| Retail role | Responsibility |
+| --- | --- |
+| General | Intake, identity verification, the customer's order lookup, policy questions, and clarification |
+| Technical | Public catalog lookup and calculation, plus applicable knowledge retrieval when limited earbud support is enabled |
+| Billing | Transactions, returns, exchanges, and order changes using tools subject to server-side confirmation |
+| Escalation | Records a simulated handoff in the sandbox for eligible requests |
+
+Retail intent routing applies the same role policy after local semantic acceptance, fallback, or semantic routing being disabled. Clear standalone catalog queries can go to Technical. The relevant business role handles policy, order, and mixed requests. Pending confirmation, handoff, limited earbud support, and monitor degradation also inform routing. Technical's tool scope and model input are restricted in primary and supporting roles. The model receives the current question and allowed public or support evidence. Private order history, summaries, memory, and handoff content are isolated.
+
+### Two-phase writes
+
+1. On-demand Skills supply policy and operating instructions. SkillGate requires the corresponding Skill before protected write tools can run.
+2. The MCP server checks session identity and order ownership, prepares the full change, and waits for explicit confirmation in a later turn.
+3. The server checks authorization and arguments again, then applies transactional and idempotency safeguards. Withdrawal invalidates pending authorization. An uncertain write stops tool calls for the current turn and leaves reconciliation to persistent business evidence.
+
+Response Guard checks replies against tool results and business events. Order status, refund records, and handoffs are sandbox facts. Actual settlement, email delivery, and human pickup require independent verification. [Skill and tool audit](docs/RETAIL_SKILL_AUDIT.md)
+
+## Technology stack
+
+Python 3.12, FastAPI, LangGraph, local stdio MCP, SQLite, React, TypeScript, and Vite. Redis and ChromaDB are optional services. [Compose configuration](compose.yml)
 
 ## Run locally
 
-The verified delivery setup uses Windows for Node and the browser, and WSL2 Ubuntu for Python 3.12, the API, pytest and stdio MCP.
-
-In Windows PowerShell, clone the repository and build the frontend:
+Build the frontend in Windows PowerShell.
 
 ```powershell
 git clone https://github.com/zzhyyds857857/RetailResolve.git
@@ -29,25 +56,27 @@ npm.cmd --prefix web ci
 npm.cmd --prefix web run build
 ```
 
-Open the same checkout from WSL through the Windows drive mount, then start the backend:
+Open the same checkout from WSL2 Ubuntu, install the locked Python dependencies, and start the backend.
 
 ```bash
 uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Open `http://127.0.0.1:8010`. The built-in recording needs no model credentials or external sandbox assets. The fixed scenario can be re-executed using its [scripted test and instructions](docs/DEMO_ZH.md). A lightweight demo does not require Redis, ChromaDB or a local retrieval model.
+Visit `http://127.0.0.1:8010`. The built-in recording plays without model credentials, external seed data, Redis, ChromaDB, or a local retrieval model. Reruns use pinned τ² assets. Run `uv run --locked python -m evaluation.prepare_assets` to verify them and add `--download` for initial retrieval. [Reproduction commands](docs/FINAL_ACCEPTANCE.md#当前冻结版复现入口)
 
-The API entry point is `uv run --locked python -m api.main` on port 8000. Add `--cli` for the terminal client. Live model interaction requires a configured provider, a budget and separate paid authorization. The repository’s [Compose configuration](compose.yml) runs optional Redis and ChromaDB services.
+Start the API with `uv run --locked python -m api.main`, which defaults to port `8000`. Add `--cli` for the terminal client. Live model sessions use explicit provider, model, and budget configuration. [Environment example](.env.example)
 
 ## Validation
 
-Final offline acceptance at `41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e` on `main` recorded **329 passed, 1 Windows-specific skip, and no failures** in WSL. Scripted tests exercised real local stdio MCP, isolated SQLite, Technical isolation, retail routing, seven transaction writes, and the Task 11 and Chinese replays. The 162 paired routing records are deterministic scripted tests. Live semantic and paid models remain unverified. The preceding freeze at `70280e45594c68bf84bb15d6cae3ad63d7e475e2` recorded **317 passed and 1 Windows-specific skip**. See the [Chinese acceptance report](docs/FINAL_ACCEPTANCE.md) for evidence and reproduction steps.
+The frozen business commit [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) recorded **329 passed, 1 skipped, and 0 failed** in the full WSL pytest suite. The skipped test requires a Windows memory API. Coverage includes Technical tool and context isolation, retail routing, seven transaction writes, Task 11, and the fixed Chinese demo. The 162 paired routing records are deterministic scripted tests. Live semantic classification, paid model results, and production services remain unverified. [Final acceptance](docs/FINAL_ACCEPTANCE.md)
 
-Earlier validation:
+The `main` commit that merged the final acceptance documentation is `28804420ebc6b17d206d98d637ad201133654368`. The business freeze and documentation commit are recorded separately. [Historical evidence index](docs/EVIDENCE_INDEX.md)
 
-- Earlier core `15bb9927caa09b358cf1b575c6efd53c41720d96`: 301 passed, 1 platform skip with the runbook’s 90-second MCP setting. The initial 30-second run recorded 300 passed, 1 MCP startup timeout and 1 platform skip. The focused suite passed 49 tests.
-- Historical real run at `6ce9153b21326dfeabaae552afba9ce8f3f70786`: official task 40 completed with DB, NL and combined rewards `1.0`, using 28 requests. Task 11 completed with DB and combined rewards `1.0`, original NL `NOT_APPLICABLE`, and 33 requests. The internal Request Plan association check failed in that historical task 11 run.
-- That earlier core replays the archived six-turn task 11 with a scripted client. The Chinese demo also uses a scripted client and real local MCP. A sandbox refund record does not establish that funds have arrived.
+## Documentation
 
-[Architecture diagrams and evaluation details](README.md#系统架构) · [Test runbook](docs/TEST_RUNBOOK.md)
+[Documentation index](docs/README.md) · [Chinese demo](docs/DEMO_ZH.md) · [Test runbook](docs/TEST_RUNBOOK.md)
+
+## Origin and changes
+
+RetailResolve builds on OrderWeave, imported at `d9fee3964ba4598a6da715c0c5ca1efb65de374c`. [OrderWeave](https://github.com/zaughterCoding/OrderWeave) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
