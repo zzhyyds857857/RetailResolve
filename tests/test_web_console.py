@@ -1,5 +1,6 @@
 """Web 控制台机制检查：事件父子关系、快照差异与一轮 SSE 主路径；模型为脚本 Fake。"""
 import asyncio
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -381,3 +382,42 @@ def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypa
         assert "different task than it was entered in" not in caplog.text
 
     asyncio.run(scenario())
+
+
+def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, monkeypatch):
+    builtins = tmp_path / "builtin"
+    builtins.mkdir()
+    monkeypatch.setattr(web_console, "BUILTIN_REPLAYS", builtins)
+    events = [
+        {"type": "session", "mode": "multi"},
+        {"type": "turn_start", "turn": 1},
+        {"type": "start", "kind": "model", "id": "m1", "data": {"model": "model-alias"}},
+        {"type": "end", "kind": "model", "id": "m1", "status": "ok", "data": {"response_model": "model-id"}},
+        {"type": "turn_end", "turn": 1, "success": True, "session_cost_cny": 0.012001},
+    ]
+    recording = builtins / "sample.jsonl"
+    payload = "".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events).encode()
+    recording.write_bytes(payload)
+    metadata = {
+        "provider": "Example", "model": "model-id", "recorded_at": "2026-11-18T10:00:00+08:00",
+        "git_sha": "a" * 40, "mode": "multi", "status": "success", "model_calls": 1,
+        "cost_cny": 0.012001, "sha256": hashlib.sha256(payload).hexdigest(),
+        "internal": "never return extra manifest fields",
+    }
+    manifest = recording.with_suffix(".meta.json")
+    with TestClient(web_console.create_app(web_console.SessionManager(tmp_path / "sessions"))) as client:
+        assert "origin" not in client.get("/api/web/replays").json()["items"][0]
+        manifest.write_text(json.dumps(metadata), encoding="utf-8")
+        [item] = client.get("/api/web/replays").json()["items"]
+        assert item["origin"] == "real" and item["mode"] == "multi" and item["turns"] == 1
+        assert item["metadata"]["model"] == "model-id" and "internal" not in item["metadata"]
+        assert client.get("/api/web/replays/builtin/sample").content == payload
+
+        manifest.write_text(json.dumps({**metadata, "model_calls": 2}), encoding="utf-8")
+        assert "origin" not in client.get("/api/web/replays").json()["items"][0]
+        manifest.write_text(json.dumps(metadata), encoding="utf-8")
+        recording.write_bytes(payload + b"\n")
+        assert "origin" not in client.get("/api/web/replays").json()["items"][0]
+        events[2]["data"]["model"] = "scripted-zh-demo"
+        recording.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        assert client.get("/api/web/replays").json()["items"][0]["origin"] == "scripted"

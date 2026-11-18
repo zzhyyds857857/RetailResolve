@@ -136,3 +136,6 @@ venv/
 logs/
 # Web 控制台内置演示回放（公开τ沙箱数据录制）
 !/web/replays/*.jsonl
+!/assets/web-console-before.png
+!/assets/web-console-after.png
+!/assets/real-model-demo-zh.gif

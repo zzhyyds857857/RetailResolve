@@ -10,11 +10,25 @@ export interface Scenario {
   messages: string[];
 }
 
+export interface ReplayMetadata {
+  provider: string;
+  model: string;
+  recorded_at: string;
+  git_sha: string;
+  status: "success" | "failure";
+  model_calls: number;
+  cost_cny?: number;
+  sha256: string;
+}
+
 export interface ReplayItem {
   source: "builtin" | "recorded";
   name: string;
   turns: number;
   modified: number;
+  mode?: "single" | "multi";
+  origin?: "scripted" | "real";
+  metadata?: ReplayMetadata;
 }
 
 async function json<T>(res: Response): Promise<T> {
@@ -33,13 +47,22 @@ async function json<T>(res: Response): Promise<T> {
 export const api = {
   scenarios: (language: Lang) => fetch("/api/web/scenarios?language=" + language)
     .then((r) => json<{ greeting: string; items: Scenario[] }>(r)),
-  graph: (mode: string) => fetch(`/api/web/graph?mode=${mode}`).then((r) => json<GraphSpec>(r)),
-  replays: () => fetch("/api/web/replays").then((r) => json<{ items: ReplayItem[] }>(r)),
-  async replay(source: string, name: string): Promise<LiveEvent[]> {
-    const res = await fetch(`/api/web/replays/${source}/${encodeURIComponent(name)}`);
+  graph: (mode: string, signal?: AbortSignal) => fetch(`/api/web/graph?mode=${mode}`, { signal }).then((r) => json<GraphSpec>(r)),
+  replays: (signal?: AbortSignal) => fetch("/api/web/replays", { signal }).then((r) => json<{ items: ReplayItem[] }>(r)),
+  async replay(source: string, name: string, signal: AbortSignal): Promise<LiveEvent[]> {
+    const res = await fetch(`/api/web/replays/${source}/${encodeURIComponent(name)}`, { signal });
     if (!res.ok) throw new Error(`${res.status} replay not found`);
-    const text = await res.text();
-    return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const lines = (await res.text()).split("\n");
+    return lines.flatMap((line, index) => {
+      if (!line.trim()) return [];
+      try {
+        const event = JSON.parse(line) as LiveEvent;
+        if (!event || typeof event.type !== "string") throw new Error("Missing event type");
+        return [event];
+      } catch {
+        throw new Error(`Invalid JSONL at line ${index + 1}`);
+      }
+    });
   },
   createSession: (mode: string, language: Lang) =>
     fetch("/api/web/sessions", {
@@ -58,10 +81,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
     });
-    if (!res.ok || !res.body) await json(res);
-    const reader = res.body!.getReader();
+    if (!res.ok) await json(res);
+    if (!res.body) throw new Error("Missing SSE response body");
+    const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let finished = false;
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -71,8 +96,13 @@ export const api = {
         const chunk = buffer.slice(0, cut);
         buffer = buffer.slice(cut + 2);
         const line = chunk.split("\n").find((l) => l.startsWith("data: "));
-        if (line) onEvent(JSON.parse(line.slice(6)));
+        if (line) {
+          const event: LiveEvent = JSON.parse(line.slice(6));
+          onEvent(event);
+          if (event.type === "turn_end" || event.type === "turn_error") finished = true;
+        }
       }
     }
+    if (!finished) throw new Error("SSE stream closed before the turn ended");
   },
 };

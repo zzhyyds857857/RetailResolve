@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -32,7 +33,7 @@ from anyio import CancelScope  # noqa: E402
 from fastapi import APIRouter, FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
-from pydantic import BaseModel, Field  # noqa: E402
+from pydantic import AwareDatetime, BaseModel, Field  # noqa: E402
 
 from monitor import live_events  # noqa: E402
 
@@ -587,21 +588,92 @@ def _search_business(path: Path, query: str, limit: int = 30) -> Dict[str, Any]:
                           "variants": len(p.get("variants") or {})} for p in products]}
 
 
+class ReplayMetadata(BaseModel):
+    provider: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+    model: str = Field(min_length=1, max_length=128)
+    recorded_at: AwareDatetime
+    git_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    mode: Literal["single", "multi"]
+    status: Literal["success", "failure"]
+    model_calls: int = Field(gt=0)
+    cost_cny: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
+    model_calls = set()
+    provider_calls = set()
+    response_models = set()
+    requested_models = set()
+    session = {}
+    turns = set()
+    outcomes = {}
+    cost = None
+    metadata = None
+    manifest = path.with_suffix(".meta.json")
+    if manifest.is_file():
+        try:
+            metadata = ReplayMetadata.model_validate_json(manifest.read_bytes())
+        except (OSError, ValueError):
+            pass
+
+    digest = hashlib.sha256() if metadata else None
+    try:
+        with path.open("rb") as handle:
+            for line in handle:
+                if digest is not None:
+                    digest.update(line)
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    return None
+                event_type = event.get("type")
+                if event_type == "session":
+                    session = event
+                elif event_type == "turn_start":
+                    turns.add(event.get("turn"))
+                elif event_type in {"turn_end", "turn_error"}:
+                    outcomes[event.get("turn")] = event_type == "turn_end" and event.get("success") is True
+                    if "session_cost_cny" in event:
+                        cost = event["session_cost_cny"]
+                elif event.get("kind") == "model":
+                    data = event.get("data") or {}
+                    if event_type == "start":
+                        model_calls.add(event["id"])
+                        if data.get("model"):
+                            requested_models.add(data["model"])
+                    if event_type == "end" and event.get("status") == "ok" and data.get("response_model"):
+                        provider_calls.add(event["id"])
+                        response_models.add(data["response_model"])
+        modified = path.stat().st_mtime
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+    if not session or not turns:
+        return None
+    item = {
+        "source": source, "name": path.stem if source == "builtin" else path.parent.name,
+        "turns": len(turns), "modified": modified, "mode": session.get("mode"),
+    }
+    if requested_models == {"scripted-zh-demo"}:
+        item["origin"] = "scripted"
+    elif (metadata and digest.hexdigest() == metadata.sha256
+          and metadata.mode == item["mode"] and provider_calls and provider_calls <= model_calls
+          and response_models == {metadata.model} and metadata.model_calls == len(model_calls)
+          and metadata.cost_cny == cost and turns == outcomes.keys()
+          and (metadata.status != "success" or all(outcomes.values()))):
+        item.update(origin="real", metadata=metadata.model_dump(mode="json", exclude_none=True))
+    return item
+
+
 def _replay_files(sessions_root: Path) -> List[Dict[str, Any]]:
     items = []
     for source, folder, pattern in (("builtin", BUILTIN_REPLAYS, "*.jsonl"),
                                     ("recorded", sessions_root, "*/events.jsonl")):
-        if not folder.is_dir():
-            continue
-        for path in sorted(folder.glob(pattern)):
-            if path.parent.name.startswith("_"):
-                continue
-            name = path.stem if source == "builtin" else path.parent.name
-            turns = sum(1 for line in path.open(encoding="utf-8") if '"type": "turn_start"' in line)
-            if turns:
-                items.append({"source": source, "name": name, "turns": turns,
-                              "modified": path.stat().st_mtime})
-    # 内置回放按文件名编号排序，录制的会话最新在前。
+        for path in folder.glob(pattern):
+            if not path.parent.name.startswith("_") and (item := _replay_item(path, source)):
+                items.append(item)
     return sorted(items, key=lambda item: (item["source"] != "builtin",
                                            item["name"] if item["source"] == "builtin" else -item["modified"]))
 

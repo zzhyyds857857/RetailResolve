@@ -23,7 +23,7 @@ function highlight(text: string): ReactNode[] {
 export function pretty(value: unknown): string {
   if (typeof value === "string") return value;
   try {
-    return JSON.stringify(value, null, 2);
+    return JSON.stringify(value, null, 2) ?? String(value);
   } catch {
     return String(value);
   }
@@ -32,9 +32,10 @@ export function pretty(value: unknown): string {
 /** 代码块；fold 时默认只露出两行，可展开。 */
 export function Code({ value, title, fold = false }: { value: unknown; title?: string; fold?: boolean }) {
   const t = useT();
+  const [open, setOpen] = useState(!fold);
+  if (value === undefined) return null;
   const text = pretty(value);
   const long = text.split("\n").length > 3 || text.length > 240;
-  const [open, setOpen] = useState(!fold);
   const folded = fold && long && !open;
   // 折叠时用紧凑单行预览，避免只露出一个“{”。
   const shown = folded && typeof value !== "string" ? JSON.stringify(value) ?? "" : text;

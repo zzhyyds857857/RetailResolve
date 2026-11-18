@@ -61,14 +61,14 @@ export function GraphView({ graph, turn }: { graph: GraphSpec; turn?: Turn }) {
         <span><i style={{ background: "var(--guard)" }} />{t("legendGuard")}</span>
         <span><i style={{ background: "var(--wait)" }} />{t("legendConfirm")}</span>
       </div>
-      <div className="graph-scroll" tabIndex={0} aria-label={t("graph")}>
+      <div className="graph-scroll" tabIndex={0} aria-label={t("graph")} aria-describedby="graph-scroll-hint">
         <svg viewBox="0 0 720 200" role="img" aria-label={t("graph")}>
           <defs>
             <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 0L8 4L0 8z" fill="#9fb2c4" />
+              <path d="M0 0L8 4L0 8z" fill="var(--graph-edge)" />
             </marker>
             <marker id="arg" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-              <path d="M0 0L8 4L0 8z" fill="#0D9488" />
+              <path d="M0 0L8 4L0 8z" fill="var(--brand)" />
             </marker>
           </defs>
           {graph.mode !== "single" && <text className="lane" x="14" y="112">{t("roleLane")}</text>}
@@ -99,6 +99,7 @@ export function GraphView({ graph, turn }: { graph: GraphSpec; turn?: Turn }) {
           )}
         </svg>
       </div>
+      <p className="graph-scroll-hint" id="graph-scroll-hint">{t("graphScrollHint")}</p>
     </div>
   );
 }

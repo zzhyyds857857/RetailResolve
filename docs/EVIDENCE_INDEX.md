@@ -13,6 +13,15 @@
 
 当前冻结和上述安全、路由验收采用脚本模型、真实本地 stdio MCP 与隔离 SQLite。真实语义分类、付费模型效果和生产系统仍待验证。历史真实试验只对应当时的代码、资产和题目。
 
+## Web 工作台与真实模型演示
+
+| 证据 | 入口 |
+| --- | --- |
+| 工作台前后对照 | [改动前](../assets/web-console-before.png) · [改动后](../assets/web-console-after.png)。同一脚本模型中文回放、同一轮 SQLite 和 MCP 详情 |
+| 固定脚本模型回放 | [脚本模型事件](../web/replays/00-cancel-order-zh.jsonl) · [固定输入和零费用复现](DEMO_ZH.md) |
+| 真实 DeepSeek 多 Agent 录制 | [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [元数据与 SHA-256](../web/replays/06-real-cancel-order-zh.meta.json) · [验证与费用](DEMO_ZH.md#真实模型录制) · [Web 回放 GIF](../assets/real-model-demo-zh.gif) |
+| Web 分支后端回归 | 录制代码 `3ab1dab85a80453ef293c95d802c76e451f2cb3b` 的 WSL 离线全量结果为 **331 通过、1 跳过、0 失败**。跳过项依赖 Windows 内存接口。 |
+
 ## 路径与完整性
 
 本地原始证据、SQLite、模型轨迹和失败复现按原路径原位归档。表中的 `data/evaluation/` 路径以维护者本地项目根目录为基准，由 Git 忽略。公开复现使用仓库中的测试、固定夹具、命令和录制。 [复现入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) · [固定中文录制](../web/replays/00-cancel-order-zh.jsonl) · [Task 11 夹具](../tests/data/retail_task11_replay.json)

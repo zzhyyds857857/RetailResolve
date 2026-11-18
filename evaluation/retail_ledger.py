@@ -641,11 +641,12 @@ class _BudgetedMessages:
             try:
                 response = await self._inner.create(**kwargs)
             except Exception as ex:
-                self._ledger.settle_failure(
+                charged = self._ledger.settle_failure(
                     reservation,
                     str(ex),
                     (time.monotonic() - started) * 1000,
                 )
+                live.set(cost_cny=charged, ledger_request_id=reservation.request_id)
                 raise
             charged = self._ledger.settle_success(
                 reservation,
@@ -657,9 +658,14 @@ class _BudgetedMessages:
                     getattr(response, "usage", None))
                 live.set(output=_live_blocks(getattr(response, "content", None)),
                          stop_reason=getattr(response, "stop_reason", None),
-                         usage={"input": input_main, "output": output,
-                                "cache_read": cache_read, "cache_write": cache_write},
-                         cost_cny=charged)
+                         cost_cny=charged, ledger_request_id=reservation.request_id)
+                if input_main is not None and output is not None:
+                    live.set(usage={"input": input_main, "output": output,
+                                    "cache_read": cache_read, "cache_write": cache_write})
+                if response_model := getattr(response, "model", None):
+                    live.set(response_model=response_model)
+                if response_id := getattr(response, "id", None):
+                    live.set(response_id=response_id)
         return response
 
 

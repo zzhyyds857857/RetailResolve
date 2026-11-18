@@ -201,7 +201,7 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
     <section className="col evidence-panel" id="business-evidence" aria-labelledby="business-title">
       <div className="col-h">
         <span className="panel-icon evidence-icon" aria-hidden="true">▤</span>
-        <div><h2 id="business-title">{t("database")}</h2><small>{t("snapshot")}</small></div>
+        <div><h2 id="business-title">{t("database")}</h2><small>SQLite</small></div>
         <div className="tabs">
           <button className={tab === "business" ? "on" : ""} aria-pressed={tab === "business"} onClick={() => setTab("business")}>{t("business")}</button>
           <button className={tab === "state" ? "on" : ""} aria-pressed={tab === "state"} onClick={() => setTab("state")}>
@@ -213,7 +213,7 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
         <span>{t("snapshot")}</span>
         {turns.map((n) => (
           <button key={n} className={"t" + (n === viewTurn ? " on" : "")} aria-pressed={n === viewTurn} onClick={() => onViewTurn(n)} title={n === 0 ? t("firstSnapshot") : undefined}>
-            T{n}{n === liveTurn ? ` · ${t("liveTag")}` : ""}
+            T{n}{n === liveTurn ? ` · ${t("latestSnapshot")}` : ""}
           </button>
         ))}
         {sessionId && (
@@ -284,21 +284,21 @@ function ChangeLog({ changes, turn }: { changes: Change[]; turn: number }) {
   const t = useT();
   if (turn === 0) return null;
   return (
-    <div className="change-log">
+    <div className={"change-log" + (changes.some((change) => change.group === "business") ? " applied" : "")}>
       <h4>{t("changesThisTurn")} · T{turn}</h4>
       {!changes.length && <div className="cl-row"><span className="what">{t("noChanges")}</span></div>}
       {changes.map((c) => (
         <div className="cl-row" key={`${c.group}:${c.table}:${c.key}`}>
           <span className={"chip " + (c.group === "business" ? "write" : "wait")}>{tableLabel(c.table, t)} · {c.key}</span>
-          <span className="what">
+          <div className="what change-fields">
             {c.op !== "changed" ? t(c.op) : [...(c.fields || [])].sort(byImportance).slice(0, 3).map((f) => (
-              <span key={f.path} style={{ marginRight: 10 }}>
-                <b>{f.path}</b> <span className="was" title={t("before")}>{short(f.before, 24)}</span>
-                <span className="diff-arrow" aria-hidden="true">→</span><span className="now" title={t("after")}>{short(f.after, 30)}</span>
-              </span>
+              <div key={f.path} className="change-field">
+                <b>{f.path}</b><span><span className="was" title={t("before")}>{short(f.before, 24)}</span>
+                <span className="diff-arrow" aria-hidden="true">→</span><span className="now" title={t("after")}>{short(f.after, 30)}</span></span>
+              </div>
             ))}
             {(c.fields || []).length > 3 && <span>+{(c.fields || []).length - 3}</span>}
-          </span>
+          </div>
         </div>
       ))}
     </div>
