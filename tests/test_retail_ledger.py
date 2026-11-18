@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from monitor import live_events
+
 from evaluation.retail_budget import BudgetExceeded
 from evaluation.retail_ledger import (
     BudgetedClient,
@@ -147,3 +149,22 @@ def test_budgeted_client_does_not_retry_and_charges_failed_request(tmp_path):
     assert summary["requests"] == 2
     assert summary["failures"] == 2
     assert summary["spent_cny"] > 0
+
+
+def test_live_event_captures_response_identity_without_inventing_usage(tmp_path):
+    ledger = make_ledger(tmp_path)
+
+    async def create(**kwargs):
+        return SimpleNamespace(id="msg_provider", model="provider-version", content=[], usage=None)
+
+    client = BudgetedClient(SimpleNamespace(messages=SimpleNamespace(create=create)), ledger, "agent")
+    events = []
+    with live_events.capture(events.append):
+        asyncio.run(client.messages.create(**request_kwargs()))
+
+    end = events[-1]["data"]
+    assert end["response_id"] == "msg_provider" and end["response_model"] == "provider-version"
+    assert "usage" not in end
+    assert end["cost_cny"] == ledger.summary()["spent_cny"] > 0
+    assert end["ledger_request_id"] == ledger.entries()[0]["request_id"]
+    assert ledger.summary()["usage_missing"] == 1

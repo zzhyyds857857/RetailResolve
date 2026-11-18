@@ -38,8 +38,14 @@ function useReplay(dispatch: (e: LiveEvent) => void, reset: () => void) {
     setIndex(0);
     setPlaying(true);
   }, [reset]);
+  const clear = useCallback(() => {
+    setPlaying(false);
+    setEvents([]);
+    setIndex(0);
+    reset();
+  }, [reset]);
   const restart = () => { reset(); setIndex(0); setPlaying(true); };
-  return { events, index, playing, setPlaying, speed, setSpeed, load, restart };
+  return { events, index, playing, setPlaying, speed, setSpeed, load, clear, restart };
 }
 
 export default function App() {
@@ -66,6 +72,8 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const [replays, setReplays] = useState<ReplayItem[]>([]);
   const [replayKey, setReplayKey] = useState("");
+  const [replayStatus, setReplayStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [replayError, setReplayError] = useState("");
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [toast, setToast] = useState("");
@@ -75,7 +83,10 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [pendingMessage, setPendingMessage] = useState("");
   const [idleGraph, setIdleGraph] = useState<GraphSpec | null>(null);
   const sessionRef = useRef<string | null>(null);
+  const inFlight = useRef(false);
   const replay = useReplay(dispatch, reset);
+  const { load: loadReplay, clear: clearReplay } = replay;
+  const recording = replays.find((item) => `${item.source}/${item.name}` === replayKey);
   const conversationLanguage = state.session?.language === "en" ? "en" : state.session?.language === "zh" ? "zh" : lang;
 
   useEffect(() => {
@@ -87,12 +98,30 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     return () => { current = false; };
   }, [conversationLanguage]);
   useEffect(() => {
-    api.replays().then((r) => setReplays(r.items)).catch(() => undefined);
-  }, []);
+    if (source !== "replay") return;
+    const controller = new AbortController();
+    setReplayError("");
+    api.replays(controller.signal).then((r) => {
+      if (controller.signal.aborted) return;
+      setReplays(r.items);
+      if (!r.items.length) setReplayStatus("ready");
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setReplayStatus("error");
+        setReplayError(String(error));
+      }
+    });
+    return () => controller.abort();
+  }, [source]);
 
   useEffect(() => { setFlashSeq((n) => n + 1); }, [state.snapshot]);
   // 会话创建前也显示所选模式的骨架图。
-  useEffect(() => { api.graph(agentMode).then(setIdleGraph).catch(() => undefined); }, [agentMode]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setIdleGraph(null);
+    api.graph(agentMode, controller.signal).then(setIdleGraph).catch(() => undefined);
+    return () => controller.abort();
+  }, [agentMode]);
   useEffect(() => { if (toast) { const id = setTimeout(() => setToast(""), 6000); return () => clearTimeout(id); } }, [toast]);
 
   // 切到回放时自动载入第一份录制。
@@ -105,11 +134,26 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   useEffect(() => {
     if (source !== "replay" || !replayKey) return;
     const [src, name] = replayKey.split("/");
-    api.replay(src, name).then(replay.load).catch((e) => setToast(String(e)));
-    setPinnedTurn(null); setPinnedSnap(null);
-  }, [source, replayKey]); // eslint-disable-line
+    const controller = new AbortController();
+    setReplayStatus("loading");
+    setReplayError("");
+    clearReplay();
+    setPinnedTurn(null);
+    setPinnedSnap(null);
+    api.replay(src, name, controller.signal).then((events) => {
+      if (controller.signal.aborted) return;
+      loadReplay(events);
+      setReplayStatus("ready");
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setReplayStatus("error");
+        setReplayError(String(error));
+      }
+    });
+    return () => controller.abort();
+  }, [source, replayKey, loadReplay, clearReplay]);
 
-  async function closeLive() {
+  function closeLive() {
     const id = sessionRef.current;
     sessionRef.current = null;
     if (id) api.closeSession(id).catch(() => undefined);
@@ -129,7 +173,10 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function send(text: string) {
+    if (source !== "live" || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
+    setToast("");
     setPinnedTurn(null); setPinnedSnap(null);
     // 会话启动需要几秒，先把用户消息显示出来。
     setPendingMessage(text);
@@ -140,22 +187,32 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
         dispatch(event);
       });
     } catch (e) {
-      setToast(String(e));
+      const error = String(e);
+      rawDispatch({ type: "interrupted", error });
+      setToast(error);
     } finally {
+      inFlight.current = false;
       setPendingMessage("");
       setBusy(false);
     }
   }
 
   function switchSource(next: Source) {
-    if (next === source) return;
-    replay.setPlaying(false);
-    reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
-    if (next === "replay") { closeLive(); setReplayKey(""); api.replays().then((r) => setReplays(r.items)).catch(() => undefined); }
-    setSource(next); writePref("ow.source", next);
+    if (next === source || inFlight.current) return;
+    clearReplay();
+    setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
+    if (next === "replay") {
+      closeLive();
+      setReplayKey("");
+      setReplays([]);
+      setReplayStatus("loading");
+    }
+    setSource(next);
+    writePref("ow.source", next);
   }
 
   function newSession(mode: string = agentMode) {
+    if (inFlight.current) return;
     closeLive(); reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
     setAgentMode(mode); writePref("ow.mode", mode);
   }
@@ -171,15 +228,33 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const modelCalls = useMemo(() => turns.reduce((s, x) => s + (countKinds(x).model || 0), 0), [turns]);
   const graph = state.session?.graph || idleGraph || { mode: agentMode, nodes: [], edges: [] };
   const running = !!last?.running;
-  const mode = state.session?.mode || agentMode;
+  const mode = state.session?.mode || (source === "replay" ? recording?.mode : undefined) || agentMode;
+  const hasReplay = replayStatus === "ready" && replay.events.length > 0;
+  const atEnd = hasReplay && replay.index === replay.events.length;
+  const status = source === "live"
+    ? starting ? t("starting") : busy && last?.running ? `${turnLabel(lang, last.n)} · ${t("running")}`
+      : busy ? t("running") : t("ready")
+    : replayStatus === "loading" ? t("loadingRecording") : replayStatus === "error" ? t("recordingFailed")
+      : replay.playing ? t("replaying") : atEnd ? t("replayFinished") : hasReplay ? t("replayPaused") : t("noRecordings");
+  const active = source === "live" ? busy : replay.playing && hasReplay;
+  const metadata = recording?.metadata;
+
+  function restartReplay() {
+    setPinnedTurn(null);
+    setPinnedSnap(null);
+    replay.restart();
+  }
 
   const replayBar = (
     <div className="replay-bar">
-      <button className="btn" onClick={() => replay.setPlaying(!replay.playing)}>{replay.playing ? `❚❚ ${t("pause")}` : `▶ ${t("play")}`}</button>
-      <button className="btn" onClick={replay.restart}>↺</button>
-      <div className="progress"><i style={{ width: `${replay.events.length ? (replay.index / replay.events.length) * 100 : 0}%` }} /></div>
+      <button className="btn primary" disabled={!hasReplay}
+        onClick={() => atEnd ? restartReplay() : replay.setPlaying(!replay.playing)}>
+        <span aria-hidden="true">{replay.playing && hasReplay ? "Ⅱ" : "▶"}</span> {t(replay.playing && hasReplay ? "pause" : "play")}
+      </button>
+      <button className="btn replay-restart" aria-label={t("restart")} title={t("restart")} disabled={!hasReplay} onClick={restartReplay}>↺</button>
+      <progress className="progress" aria-label={t("replayProgress")} max={Math.max(replay.events.length, 1)} value={replay.index} />
       <div className="seg" role="group" aria-label={t("speed")}>
-        {[1, 2, 4].map((s) => <button key={s} className={replay.speed === s ? "on" : ""} aria-pressed={replay.speed === s} onClick={() => replay.setSpeed(s)}>{s}×</button>)}
+        {[1, 2, 4].map((s) => <button key={s} className={replay.speed === s ? "on" : ""} aria-pressed={replay.speed === s} disabled={!hasReplay} onClick={() => replay.setSpeed(s)}>{s}×</button>)}
       </div>
     </div>
   );
@@ -207,26 +282,32 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           <div className="control">
             <span>{t("source")}</span>
             <div className="seg" role="group" aria-label={t("source")}>
-              <button className={source === "live" ? "on" : ""} aria-pressed={source === "live"} onClick={() => switchSource("live")}>{t("live")}</button>
-              <button className={source === "replay" ? "on" : ""} aria-pressed={source === "replay"} onClick={() => switchSource("replay")}>{t("replay")}</button>
+              <button className={source === "live" ? "on" : ""} aria-pressed={source === "live"} disabled={busy} onClick={() => switchSource("live")}>{t("live")}</button>
+              <button className={source === "replay" ? "on" : ""} aria-pressed={source === "replay"} disabled={busy} onClick={() => switchSource("replay")}>{t("replay")}</button>
             </div>
           </div>
-          {source === "live" ? (
-            <div className="control">
-              <span>{t("agentMode")}</span>
-              <div className="seg" role="group" aria-label={t("agentMode")}>
-                <button className={mode === "single" ? "on" : ""} aria-pressed={mode === "single"} disabled={busy} onClick={() => newSession("single")}>{t("single")}</button>
-                <button className={mode === "multi" ? "on" : ""} aria-pressed={mode === "multi"} disabled={busy} onClick={() => newSession("multi")}>{t("multi")}</button>
+          <div className="control">
+            <span>{t("agentMode")}</span>
+            {source === "live" ? (
+              <div className="seg" role="group" aria-label={t("agentMode")} aria-describedby="architecture-hint">
+                {(["single", "multi"] as const).map((item) => (
+                  <button key={item} className={mode === item ? "on" : ""} aria-pressed={mode === item}
+                    disabled={busy} onClick={() => { if (item !== mode) newSession(item); }}>{t(item)}</button>
+                ))}
               </div>
-            </div>
-          ) : (
+            ) : <span className="architecture-value">{recording?.mode || state.session?.mode ? t(mode === "single" ? "single" : "multi") : "—"}</span>}
+          </div>
+          {source === "replay" && (
             <label className="control recording-control">
               <span>{t("replayPick")}</span>
-              <select className="select" value={replayKey} onChange={(e) => setReplayKey(e.target.value)} title={t("replayHint")}>
+              <select className="select" value={replayKey} onChange={(e) => {
+                setReplayKey(e.target.value);
+                setReplayStatus("loading");
+              }} disabled={!replays.length} title={t("replayHint")}>
                 {!replays.length && <option value="">{t("replayPick")}</option>}
                 {replays.map((r) => (
                   <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.source)} · {r.name === "00-cancel-order-zh" && r.source === "builtin" ? t("chineseRecording") : r.name} · {r.turns} {t("turns")}
+                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.name === "00-cancel-order-zh" && r.source === "builtin" ? t("chineseRecording") : r.name}
                   </option>
                 ))}
               </select>
@@ -234,26 +315,39 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           )}
         </div>
         <div className="toolbar-status">
-          <div className={"status-dot" + (running ? "" : " idle")}><i />
-            {running && last ? turnLabel(lang, last.n) + " · " + t("running") : source === "replay" && replay.playing ? t("replaying") : t("ready")}
-          </div>
+          <div className={"status-dot" + (active ? "" : " idle")} role="status"><i aria-hidden="true" />{status}</div>
           <dl className="meter">
             <div><dt>{t("turns")}</dt><dd>{turns.length}</dd></div>
             <div><dt>{t("modelCalls")}</dt><dd>{modelCalls}</dd></div>
-            <div><dt>{t("cost")}</dt><dd className="mono">¥{state.cost.toFixed(3)}</dd></div>
+            <div><dt>{t("cost")}</dt><dd className="mono" title={t("ledgerCharge")}>{state.cost == null ? "—" : `¥${state.cost.toFixed(6)}`}</dd></div>
           </dl>
           {source === "live" && <button className="btn primary" disabled={busy} onClick={() => newSession()}>+ {t("newSession")}</button>}
         </div>
+        <p className="control-hint" id="architecture-hint">{t(source === "live" ? "liveArchitectureHint" : "replayArchitectureHint")}</p>
+        {source === "replay" && replayError && <p className="recording-error" role="alert">{t("recordingFailed")} · {replayError}</p>}
+        {source === "replay" && metadata && (
+          <details className="recording-details">
+            <summary>{t("recordingDetails")} · {metadata.provider} / {metadata.model}</summary>
+            <dl>
+              <div><dt>{t("recordedAt")}</dt><dd>{metadata.recorded_at}</dd></div>
+              <div><dt>{t("recordingResult")}</dt><dd>{t(metadata.status === "success" ? "completed" : "toolFailed")}</dd></div>
+              <div><dt>{t("modelCalls")}</dt><dd>{metadata.model_calls}</dd></div>
+              <div><dt>{t("cost")}</dt><dd>{metadata.cost_cny == null ? "—" : `¥${metadata.cost_cny.toFixed(6)}`}</dd></div>
+              <div><dt>Git SHA</dt><dd><code>{metadata.git_sha}</code></dd></div>
+              <div><dt>SHA-256</dt><dd><code>{metadata.sha256}</code></dd></div>
+            </dl>
+          </details>
+        )}
       </div>
 
       <main className="columns">
         <ChatPanel greeting={state.session?.greeting || t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
           turns={turns} live={source === "live"} busy={busy || running}
           starting={starting} scenarios={scenarios} scenario={scenario} onScenario={setScenario} onSend={send}
-          selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n); setPinnedSnap(n); }}
+          selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n === liveTurn ? null : n); setPinnedSnap(n === liveTurn ? null : n); }}
           pending={pendingActions(state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />
 
-        <DbPanel snapshot={viewSnapshot} changes={viewChanges} turns={snapTurns} viewTurn={viewSnap}
+        <DbPanel key={state.session?.id || source} snapshot={viewSnapshot} changes={viewChanges} turns={snapTurns} viewTurn={viewSnap}
           onViewTurn={(n) => setPinnedSnap(n === liveTurn ? null : n)} liveTurn={liveTurn}
           sessionId={source === "live" ? state.session?.id : undefined} flashSeq={flashSeq} />
 
@@ -274,7 +368,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           )}
           <div className="col-b">
             {traceTurn ? <TraceTree key={traceTurn.n} turn={traceTurn} onJump={() => setPinnedSnap(traceTurn.n === liveTurn ? null : traceTurn.n)} />
-              : <div className="empty">{t("noTurn")}</div>}
+              : <div className="empty">{t(source === "live" ? "noTurn" : "noReplayTurn")}</div>}
           </div>
         </section>
       </main>

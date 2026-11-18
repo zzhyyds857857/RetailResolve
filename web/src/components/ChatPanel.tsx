@@ -4,22 +4,6 @@ import { countKinds } from "../model";
 import type { Scenario } from "../api";
 import { LangContext, operationLabel, turnLabel, useT, type Lang } from "../i18n";
 
-/** 打字机效果：新到达的回复逐字显示；回放或历史消息直接完整显示。 */
-function Reveal({ text, animate }: { text: string; animate: boolean }) {
-  const [shown, setShown] = useState(animate ? 0 : text.length);
-  useEffect(() => {
-    if (!animate) { setShown(text.length); return; }
-    setShown(0);
-    const step = Math.max(2, Math.round(text.length / 120));
-    const timer = setInterval(() => setShown((n) => {
-      if (n + step >= text.length) { clearInterval(timer); return text.length; }
-      return n + step;
-    }), 16);
-    return () => clearInterval(timer);
-  }, [text, animate]);
-  return <span className={shown < text.length ? "caret-blink" : ""}>{text.slice(0, shown)}</span>;
-}
-
 export function ChatPanel(props: {
   greeting: string; sessionLanguage: Lang | null; turns: Turn[]; live: boolean; busy: boolean; starting: boolean;
   scenarios: Scenario[]; scenario: Scenario | null; onScenario: (s: Scenario) => void;
@@ -31,23 +15,18 @@ export function ChatPanel(props: {
   const [draft, setDraft] = useState("");
   const body = useRef<HTMLDivElement>(null);
   const lastTurn = props.turns[props.turns.length - 1];
-  const [animated, setAnimated] = useState<Set<number>>(new Set());
+  const follow = useRef(true);
 
   useEffect(() => {
-    body.current?.scrollTo({ top: body.current.scrollHeight, behavior: "smooth" });
-  }, [props.turns.length, lastTurn?.response, lastTurn?.running]);
-
-  // 只对刚完成的那一轮做打字效果。
-  useEffect(() => {
-    if (lastTurn && !lastTurn.running && lastTurn.response && !animated.has(lastTurn.n)) {
-      setAnimated((s) => new Set(s).add(lastTurn.n));
-    }
-  }, [lastTurn?.running]); // eslint-disable-line
+    if (!props.turns.length) follow.current = true;
+    if (body.current && follow.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [props.turns.length, lastTurn?.response, lastTurn?.error, lastTurn?.running, props.pendingMessage]);
 
   const sent = new Set(props.turns.map((x) => x.message));
   const suggestions = props.live && props.scenario ? props.scenario.messages.filter((m) => !sent.has(m)) : [];
   const send = (text: string) => {
     if (!text.trim() || props.busy || props.starting) return;
+    follow.current = true;
     props.onSend(text.trim());
     setDraft("");
   };
@@ -62,7 +41,10 @@ export function ChatPanel(props: {
         </small></div>
         <span className="chip plain panel-meta">{t(props.live ? "live" : "replay")}</span>
       </div>
-      <div className="col-b chat-log" ref={body}>
+      <div className="col-b chat-log" ref={body} onScroll={(event) => {
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+        follow.current = scrollHeight - scrollTop - clientHeight < 48;
+      }}>
         {props.scenario && (
           <div className="persona">
             <div className="avatar">{props.scenario.persona.name.split(" ").map((w) => w[0]).join("")}</div>
@@ -76,7 +58,7 @@ export function ChatPanel(props: {
             <p className="start-hint">{t("startHint")}</p>
             <div className="scenarios">
               {props.scenarios.map((s) => (
-                <button key={s.id} className="scenario" onClick={() => props.onScenario(s)}>
+                <button key={s.id} className="scenario" disabled={props.busy} onClick={() => props.onScenario(s)}>
                   <b>{s.title[lang]}</b><span>{s.persona.name}</span>
                 </button>
               ))}
@@ -85,7 +67,7 @@ export function ChatPanel(props: {
         )}
         {props.turns.map((turn) => {
           const kinds = countKinds(turn);
-          const isLast = turn.n === lastTurn?.n;
+          const failed = Boolean(turn.error) || turn.success === false;
           const mode = turn.replyEvidence?.mode;
           return (
             <div key={turn.n} className="chat-turn">
@@ -95,8 +77,8 @@ export function ChatPanel(props: {
               {turn.running ? (
                 <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
               ) : (
-                <div className={"msg bot" + (turn.error ? " error" : "") + (props.selected === turn.n ? " selected" : "")}>
-                  {turn.error ? t("error") + ": " + turn.error : <Reveal text={turn.response || ""} animate={isLast && animated.has(turn.n) && props.live && !props.pending.length} />}
+                <div className={"msg bot" + (failed ? " error" : "") + (props.selected === turn.n ? " selected" : "")}>
+                  {turn.error || turn.response}
                   <div className="meta">
                     <button type="button" className="chip turn-link" aria-pressed={props.selected === turn.n} title={t("trace")} onClick={() => props.onSelect(turn.n)}>{turnLabel(lang, turn.n)} ↗</button>
                     {kinds.model > 0 && <span className="chip model">{kinds.model} {t("legendModel")}</span>}
@@ -107,7 +89,11 @@ export function ChatPanel(props: {
                         {t(mode === "checked" ? "evidenceChecked" : "evidenceAdjusted")}
                       </span>
                     )}
-                    {turn.cost != null && <span className="chip plain mono">¥{turn.cost.toFixed(4)}</span>}
+                    {turn.operationOutcomes.includes("displayed") && <span className="chip wait">{t("awaitingConfirmation")}</span>}
+                    {turn.operationOutcomes.includes("executed") && <span className="chip write">{t("eventExecuted")}</span>}
+                    {turn.operationOutcomes.includes("withdrawn") && <span className="chip step">{t("withdrawn")}</span>}
+                    {failed && <span className="chip error">{t("executionFailed")}</span>}
+                    {turn.cost != null && <span className="chip plain mono">¥{turn.cost.toFixed(6)}</span>}
                   </div>
                 </div>
               )}
@@ -145,11 +131,17 @@ export function ChatPanel(props: {
               {suggestions.map((m) => <button key={m} onClick={() => send(m)} disabled={props.busy}>{m}</button>)}
             </div>
           )}
-          <div className="composer">
-            <textarea aria-label={t("placeholder")} placeholder={t("placeholder")} value={draft} onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }} />
-            <button className="send" disabled={!draft.trim() || props.busy || props.starting} onClick={() => send(draft)}>{t("send")} <span aria-hidden="true">↑</span></button>
-          </div>
+          <form className="composer" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
+            <textarea aria-label={t("placeholder")} placeholder={t("placeholder")} value={draft} maxLength={4000}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send(draft);
+                }
+              }} />
+            <button type="submit" className="send" disabled={!draft.trim() || props.busy || props.starting}>{t("send")} <span aria-hidden="true">➤</span></button>
+          </form>
         </>
       ) : props.replayBar}
     </section>

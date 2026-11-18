@@ -72,22 +72,21 @@ function Details({ node }: { node: TraceNode }) {
   const s = node.start || {};
   const e = node.end || {};
   if (node.kind === "model") {
-    const u = e.usage || {};
-    const totalIn = (u.input || 0) + (u.cache_read || 0) + (u.cache_write || 0);
+    const u = e.usage;
+    const totalIn = u?.input == null ? null : u.input + (u.cache_read ?? 0) + (u.cache_write ?? 0);
     return (
       <>
+        {(e.response_model || s.model) && <p className="sec model-id mono">{e.response_model || s.model}</p>}
         <Code title={t("systemPrompt")} value={s.system} fold />
-        <Code title={`${t("recentMessages")} (${s.messages_total ?? 0})`} value={s.messages_tail} fold />
+        <Code title={s.messages_total == null ? t("recentMessages") : `${t("recentMessages")} (${s.messages_total})`} value={s.messages_tail} fold />
         {e.output && <Code title={t("output")} value={e.output} />}
-        {e.usage && (
-          <div className="sec usage">
-            <span>{t("in")} <b>{totalIn.toLocaleString()}</b></span>
-            <span>{t("cacheHit")} <b>{totalIn ? Math.round(((u.cache_read || 0) / totalIn) * 100) : 0}%</b></span>
-            <span>{t("out")} <b>{(u.output || 0).toLocaleString()}</b></span>
-            <span>¥ <b>{(e.cost_cny ?? 0).toFixed(4)}</b></span>
-            {s.tools?.length ? <span>{t("tools")} <b>{s.tools.length}</b></span> : null}
-          </div>
-        )}
+        <div className="sec usage">
+          {totalIn != null && <span>{t("in")} <b>{totalIn.toLocaleString()}</b></span>}
+          {totalIn != null && totalIn > 0 && u.cache_read != null && <span>{t("cacheHit")} <b>{Math.round(u.cache_read / totalIn * 100)}%</b></span>}
+          {u?.output != null && <span>{t("out")} <b>{u.output.toLocaleString()}</b></span>}
+          {e.cost_cny != null && <span>{t("ledgerCharge")} <b>¥{e.cost_cny.toFixed(6)}</b></span>}
+          {s.tools?.length ? <span>{t("tools")} <b>{s.tools.length}</b></span> : null}
+        </div>
         {e.error && <Code title={t("error")} value={e.error} />}
       </>
     );
@@ -165,10 +164,10 @@ function Card({ id, turn, open, toggle, onJump }: { id: string; turn: Turn; open
   if (!node) return null;
   const [cls, glyph] = DOT[node.kind] || ["d-step", "•"];
   const isOpen = open[id] ?? (node.status === "running" && node.kind !== "model");
-  const name = node.name === "response_guard" ? t("replyEvidence") : node.kind === "model" ? STAGE[node.name] || node.name : node.kind === "check" ? node.name.replace(/_/g, " ") : node.name;
+  const name = node.name === "response_guard" ? t("replyGuard") : node.name === "load_skill" ? t("skillLoad") : node.kind === "model" ? STAGE[node.name] || node.name : node.kind === "check" ? node.name.replace(/_/g, " ") : node.name;
   const kids = node.children;
   return (
-    <div className={"card" + (isOpen ? " open" : "") + (node.status === "running" ? " running" : "") + (node.status === "error" ? " err" : "")}>
+    <div className={"card" + (node.status === "waiting" ? " waiting" : "") + (isOpen ? " open" : "") + (node.status === "running" ? " running" : "") + (node.status === "error" ? " err" : "")}>
       <div className="card-h">
         <button type="button" className="trace-toggle" aria-expanded={isOpen} onClick={() => toggle(id)}>
           <span className={"dot " + cls}>{glyph}</span>
@@ -223,7 +222,7 @@ function ToolResults({ turn }: { turn: Turn }) {
         return (
           <div className="tool-result" key={node.id}>
             <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : node.id)}>
-              <code>{node.name}</code>{businessOperation && <span className="chip tool">MCP</span>}<span className={"chip " + tone}>{t(label)}</span>
+              <code>{node.name === "load_skill" ? t("skillLoad") : node.name}</code>{businessOperation && <span className="chip tool">MCP</span>}<span className={"chip " + tone}>{t(label)}</span>
               <span aria-hidden="true">{open ? "−" : "+"}</span>
             </button>
             {open && <div className="tool-detail"><Details node={node} /></div>}
@@ -247,6 +246,7 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
     return { ...o, [id]: !current };
   });
   const kinds = countKinds(turn);
+  const role = Object.values(turn.nodes).reverse().find((node) => node.kind === "agent");
   return (
     <div>
       <div className="turn-h">
@@ -254,9 +254,10 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
         <span className="stat mono">
           {kinds.model || 0} {t("legendModel")} · {kinds.tool || 0} {t("legendTool")}
           {turn.latency != null && ` · ${fmtMs(turn.latency)}`}
-          {turn.cost != null && ` · ¥${turn.cost.toFixed(4)}`}
+          {turn.cost != null && ` · ¥${turn.cost.toFixed(6)}`}
         </span>
       </div>
+      {role && <div className="trace-role"><span>{t("activeRole")}</span><code>{role.name}</code></div>}
       <ToolResults turn={turn} />
       {turn.roots.map((id) => (
         <div className="mod" key={id}>
