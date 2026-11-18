@@ -49,11 +49,18 @@ export const api = {
     .then((r) => json<{ greeting: string; items: Scenario[] }>(r)),
   graph: (mode: string, signal?: AbortSignal) => fetch(`/api/web/graph?mode=${mode}`, { signal }).then((r) => json<GraphSpec>(r)),
   replays: (signal?: AbortSignal) => fetch("/api/web/replays", { signal }).then((r) => json<{ items: ReplayItem[] }>(r)),
-  async replay(source: string, name: string, signal: AbortSignal): Promise<LiveEvent[]> {
+  async replay(recording: ReplayItem, signal: AbortSignal): Promise<LiveEvent[]> {
+    const { source, name, metadata, turns } = recording;
     const res = await fetch(`/api/web/replays/${source}/${encodeURIComponent(name)}`, { signal });
     if (!res.ok) throw new Error(`${res.status} replay not found`);
-    const lines = (await res.text()).split("\n");
-    return lines.flatMap((line, index) => {
+    const bytes = await res.arrayBuffer();
+    if (metadata) {
+      if (!globalThis.crypto?.subtle) throw new Error("SHA-256 verification requires HTTPS or localhost");
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const sha256 = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      if (sha256 !== metadata.sha256) throw new Error("Recording SHA-256 mismatch");
+    }
+    const events = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split("\n").flatMap((line, index) => {
       if (!line.trim()) return [];
       try {
         const event = JSON.parse(line) as LiveEvent;
@@ -63,6 +70,27 @@ export const api = {
         throw new Error(`Invalid JSONL at line ${index + 1}`);
       }
     });
+    if (events[0]?.type !== "session" || !Array.isArray(events[0].graph?.nodes)
+      || !Array.isArray(events[0].graph?.edges)) throw new Error("Missing recording session or graph");
+    let activeTurn: number | undefined;
+    let finishedTurns = 0;
+    for (const event of events.slice(1)) {
+      if (event.type === "turn_start") {
+        if (activeTurn !== undefined || event.turn !== finishedTurns + 1) {
+          throw new Error("Invalid recording turn start");
+        }
+        activeTurn = event.turn;
+      } else if (activeTurn === undefined || event.turn !== activeTurn || event.type === "session") {
+        throw new Error("Invalid recording turn sequence");
+      } else if (event.type === "turn_end" || event.type === "turn_error") {
+        activeTurn = undefined;
+        finishedTurns += 1;
+      } else if (event.type === "db" && (!Array.isArray(event.changes) || !event.snapshot?.state)) {
+        throw new Error("Invalid recorded SQLite snapshot");
+      }
+    }
+    if (finishedTurns !== turns || activeTurn !== undefined) throw new Error("Incomplete recording");
+    return events;
   },
   createSession: (mode: string, language: Lang) =>
     fetch("/api/web/sessions", {

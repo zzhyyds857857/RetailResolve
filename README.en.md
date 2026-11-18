@@ -2,13 +2,13 @@
 
 # RetailResolve
 
-[简体中文](README.md) · [Fixed Chinese demo](docs/DEMO_ZH.md) · [Architecture](#architecture) · [Run locally](#run-locally) · [Validation](#validation) · [Documentation](docs/README.md)
+[简体中文](README.md) · [Chinese demos](docs/DEMO_ZH.md) · [Architecture](#architecture) · [Run locally](#run-locally) · [Validation](#validation) · [Documentation](docs/README.md)
 
 RetailResolve is a customer-service agent workbench for a fictional retail sandbox. It can verify a customer, look up their orders, prepare a change, and execute it through local MCP after explicit confirmation in a later turn. The console shows the reply, tool trace, and SQLite business records so readers can check what happened at each step.
 
-![Chinese replay showing an order preview, explicit confirmation, cancellation, and status lookup](assets/demo-zh.gif)
+![Actual DeepSeek replay showing the Chinese conversation, MCP trace, and SQLite changes](assets/real-model-demo-zh.gif)
 
-Scripted model responses, real local MCP, and isolated SQLite produced the fixed Chinese recording. The console plays the recorded session, and the demo guide explains how to rerun the scenario. [Original recording](web/replays/00-cancel-order-zh.jsonl) · [Demo guide](docs/DEMO_ZH.md)
+This three-turn Chinese multi-agent sandbox demo used DeepSeek's `deepseek-flash`, with **16 model responses** and **5 local MCP calls**. The first turn verifies the customer and previews the cancellation. The second cancels the order **once after explicit confirmation**. The third checks the order again and distinguishes a sandbox refund record from receipt of funds. Verification covers this one fixed scenario. [Public replay JSONL](web/replays/06-real-cancel-order-zh.jsonl) · [Recording metadata and SHA-256](web/replays/06-real-cancel-order-zh.meta.json) · [Demo guide](docs/DEMO_ZH.md#真实模型录制)
 
 ## Architecture
 
@@ -73,17 +73,13 @@ The session source selects Live or Replay. In Live mode, switching between singl
 
 The default Simplified Chinese selection is the three-turn **scripted model demo**. The model steps use scripted responses and the project runs LangGraph, MCP, Response Guard, and the isolated SQLite database. Replay reads the saved events. [Chinese demo guide](docs/DEMO_ZH.md)
 
-### Real-model demo
+### Deterministic offline demo
 
-In Replay, select **Verified model recording · Three-turn order cancellation**. The Chinese multi-agent session used DeepSeek's official compatible endpoint and returned the model ID `deepseek-flash`. Sixteen model responses and five stdio MCP calls drove the sandbox workflow. The first turn previews the cancellation and leaves the order `pending`, the second cancels exactly once after explicit confirmation, and the third reads back the cancellation and explains that refund receipt is unverified.
-
-The local ledger recorded CNY 0.01856924 against a CNY 0.45 session cap. Replay needs no provider credentials. The verification covers this three-turn sandbox scenario. [Recording and reconciliation notes](docs/DEMO_ZH.md#真实模型录制) · [Published events](web/replays/06-real-cancel-order-zh.jsonl) · [Provenance and SHA-256](web/replays/06-real-cancel-order-zh.meta.json)
-
-![Actual DeepSeek replay with conversation, MCP results, and SQLite changes](assets/real-model-demo-zh.gif)
+In Replay, choose **Scripted demo · Cancel a pending order (Chinese, offline)**. The three fixed turns use real local MCP and isolated SQLite and can be rerun to verify two-phase confirmation. The Simplified Chinese interface defaults to the verified real-model recording when it passes SHA-256 verification and falls back to the fixed scripted demo when it is unavailable. Playback reads saved events. [Scripted JSONL](web/replays/00-cancel-order-zh.jsonl) · [Scripted demo GIF](assets/demo-zh.gif) · [Zero-cost reproduction](docs/DEMO_ZH.md#零费用复现)
 
 ## Validation
 
-The frozen business commit [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) recorded **329 passed, 1 skipped, and 0 failed** in the full WSL pytest suite. The skipped test requires a Windows memory API. Coverage includes Technical tool and context isolation, retail routing, seven transaction writes, Task 11, and the fixed Chinese demo. The 162 paired routing records are deterministic scripted tests. Live semantic classification, paid model results, and production services remain unverified. [Final acceptance](docs/FINAL_ACCEPTANCE.md)
+The frozen business commit [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) recorded **329 passed, 1 skipped, and 0 failed** in the full WSL pytest suite. The skipped test requires a Windows memory API. Coverage includes Technical tool and context isolation, retail routing, seven transaction writes, Task 11, and the fixed Chinese demo. The 162 paired routing records are deterministic scripted tests. These results belong to that frozen commit. The real-model demo above and the historical evaluations below have separate scopes. [Final acceptance](docs/FINAL_ACCEPTANCE.md)
 
 The `main` commit that merged the final acceptance documentation is `28804420ebc6b17d206d98d637ad201133654368`. The business freeze and documentation commit are recorded separately. [Historical evidence index](docs/EVIDENCE_INDEX.md)
 

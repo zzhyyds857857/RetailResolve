@@ -1,6 +1,6 @@
 # RetailResolve 中文演示
 
-打开 Web 工作台的「录制回放」，选择「取消待处理订单（中文离线演示）」。首次使用简体中文界面时会自动选择这份录制。录制来自通过断言的三轮脚本模型会话，实际经过 LangGraph、多角色路由、stdio MCP、SQLite 和 Response Guard。 [中文主页](../README.md) · [英文说明](../README.en.md) · [原始事件回放](../web/replays/00-cancel-order-zh.jsonl)
+Web 工作台在简体中文界面优先播放[通过校验的真实模型录制](#真实模型录制)。真实录制缺失或校验失败时会提示并切换到固定脚本录制。也可在「录制回放」手动选择「脚本模型演示 · 取消待处理订单（中文离线演示）」。录制来自通过断言的三轮脚本模型会话，实际经过 LangGraph、多角色路由、stdio MCP、SQLite 和 Response Guard。 [中文主页](../README.md) · [英文说明](../README.en.md) · [原始事件回放](../web/replays/00-cancel-order-zh.jsonl)
 
 ## 固定输入与观察点
 
@@ -42,7 +42,7 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
 
 ## 真实模型录制
 
-启动 Web 工作台，从「录制回放」选择「真实模型录制 · 三轮取消订单」。可从任意回合查看 LangGraph 路径、模型输出、MCP 工具结果、Response Guard 和 SQLite 快照。选择第 2 轮，查看订单字段 `status` 从 `pending` 变为 `cancelled`。 [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据](../web/replays/06-real-cancel-order-zh.meta.json)
+启动 Web 工作台，从「录制回放」选择「真实模型录制 · 三轮取消订单」。在 HTTPS 或本地 localhost／127.0.0.1 页面，浏览器读取公开 JSONL 后会与录制元数据中的 SHA-256 比对。可从任意回合查看 LangGraph 路径、模型输出、MCP 工具结果、Response Guard 和 SQLite 快照。选择第 2 轮，查看订单字段 `status` 从 `pending` 变为 `cancelled`。 [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据](../web/replays/06-real-cancel-order-zh.meta.json)
 
 | 项目 | 实际记录 |
 | --- | --- |

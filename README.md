@@ -2,13 +2,13 @@
 
 # RetailResolve
 
-[English](README.en.md) · [中文固定演示](docs/DEMO_ZH.md) · [系统架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测) · [文档导航](docs/README.md)
+[English](README.en.md) · [中文演示](docs/DEMO_ZH.md) · [系统架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测) · [文档导航](docs/README.md)
 
 RetailResolve 是一个用于虚构零售沙箱的客服 Agent 工作台。客服可以核验客户身份、查本人订单、准备交易变更，并在客户后续明确确认后，通过本地 MCP 执行。工作台展示回复、工具轨迹和 SQLite 中的业务记录，便于核对每一步发生了什么。
 
-![中文回放展示订单预览、明确确认、取消与状态查询](assets/demo-zh.gif)
+![真实 DeepSeek 回放中的中文对话、MCP 轨迹和 SQLite 订单变化](assets/real-model-demo-zh.gif)
 
-中文固定录制由脚本模型、真实本地 MCP 和隔离 SQLite 生成。Web 控制台可直接播放原始录制，也可按演示指南运行同一脚本用例。 [原始录制](web/replays/00-cancel-order-zh.jsonl) · [演示指南](docs/DEMO_ZH.md)
+这段中文多 Agent 沙箱演示使用 DeepSeek `deepseek-flash`，三轮共获得 **16 次模型响应**，执行 **5 次本地 MCP 调用**。第一轮核验并展示取消预览，第二轮在用户明确确认后**取消订单一次**，第三轮重新查询订单并区分沙箱退款记录与实际到账。验收覆盖这一次固定场景。 [公开回放 JSONL](web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据与 SHA-256](web/replays/06-real-cancel-order-zh.meta.json) · [演示指南](docs/DEMO_ZH.md#真实模型录制)
 
 ## 系统架构
 
@@ -73,19 +73,15 @@ API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。�
 
 简体中文默认播放三轮**脚本模型演示**。模型步骤使用固定脚本，LangGraph、MCP、Response Guard 和隔离 SQLite 由项目实际执行。回放只读取事件。 [中文演示指南](docs/DEMO_ZH.md)
 
-### 真实模型演示
+### 确定性离线演示
 
-在「录制回放」选择「真实模型录制 · 三轮取消订单」。这份中文多 Agent 会话使用 DeepSeek 官方兼容接口，实际返回的模型 ID 为 `deepseek-flash`。16 次有效模型响应驱动本地工作流，实际调用 5 次 stdio MCP。第一轮展示取消预览并保留 `pending`，第二轮明确确认后执行一次取消，第三轮从沙箱重新查询并区分退款记录与实际到账。
-
-本地预算账本计入 ¥0.01856924，单次上限 ¥0.45。回放无需供应商凭证。验证范围是该固定沙箱的三轮流程。 [录制与对账说明](docs/DEMO_ZH.md#真实模型录制) · [公开事件](web/replays/06-real-cancel-order-zh.jsonl) · [来源与 SHA-256](web/replays/06-real-cancel-order-zh.meta.json)
-
-![真实 DeepSeek 回放中的中文对话、MCP 和 SQLite 变化](assets/real-model-demo-zh.gif)
+在「录制回放」可手动选择「脚本模型演示 · 取消待处理订单（中文离线演示）」。三轮固定脚本通过真实本地 MCP 和隔离 SQLite，可用于复现两阶段确认和检查回归。简体中文默认优先播放已通过 SHA-256 校验的真实录制，真实录制不可用时回退到这一脚本录制。回放只读取事件。 [脚本 JSONL](web/replays/00-cancel-order-zh.jsonl) · [脚本演示 GIF](assets/demo-zh.gif) · [零费用复现](docs/DEMO_ZH.md#零费用复现)
 
 ## 验收与评测
 
 ### 最终离线验收
 
-业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。真实语义分类、付费模型效果与生产服务仍待验证。 [最终验收](docs/FINAL_ACCEPTANCE.md)
+业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。这份成绩归属于该冻结提交。真实模型演示与历史评测的口径见下节。 [最终验收](docs/FINAL_ACCEPTANCE.md)
 
 最终验收文档合并后的 `main` 为 `28804420ebc6b17d206d98d637ad201133654368`。业务冻结 SHA 和文档提交各自记录。
 
