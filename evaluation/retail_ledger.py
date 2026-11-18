@@ -641,11 +641,12 @@ class _BudgetedMessages:
             try:
                 response = await self._inner.create(**kwargs)
             except Exception as ex:
-                self._ledger.settle_failure(
+                charged = self._ledger.settle_failure(
                     reservation,
                     str(ex),
                     (time.monotonic() - started) * 1000,
                 )
+                live.set(cost_cny=charged, ledger_request_id=reservation.request_id)
                 raise
             charged = self._ledger.settle_success(
                 reservation,

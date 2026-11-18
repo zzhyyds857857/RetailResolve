@@ -143,12 +143,18 @@ def test_budgeted_client_does_not_retry_and_charges_failed_request(tmp_path):
         with pytest.raises(RuntimeError):
             await client.messages.create(**request_kwargs())
 
-    asyncio.run(scenario())
+    events = []
+    with live_events.capture(events.append):
+        asyncio.run(scenario())
     assert inner.messages.calls == 2
     summary = ledger.summary()
     assert summary["requests"] == 2
     assert summary["failures"] == 2
     assert summary["spent_cny"] > 0
+    failures = [event["data"] for event in events if event.get("status") == "error"]
+    assert len(failures) == 2 and all("usage" not in data for data in failures)
+    assert sum(data["cost_cny"] for data in failures) == summary["spent_cny"]
+    assert {data["ledger_request_id"] for data in failures} == {row["request_id"] for row in ledger.entries()}
 
 
 def test_live_event_captures_response_identity_without_inventing_usage(tmp_path):
