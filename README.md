@@ -67,6 +67,20 @@ uv run --locked python -m api.web_console
 
 API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。添加 `--cli` 进入终端。实时模型会话使用显式提供方、模型和预算配置。 [环境变量示例](.env.example)
 
+### 工作台操作
+
+用「会话来源」选择实时或录制回放。实时模式可选择单 Agent 或多 Agent，切换架构会从新会话开始。录制回放沿用该录制的语言、Agent 架构和原始事件，可暂停、重播和调速。对话回合关联执行轨迹与 SQLite 快照，业务证据栏显示准备、待确认和已执行的事件以及字段差异。
+
+简体中文默认播放三轮**脚本模型演示**。模型步骤使用固定脚本，LangGraph、MCP、Response Guard 和隔离 SQLite 由项目实际执行。回放只读取事件。 [中文演示指南](docs/DEMO_ZH.md)
+
+### 真实模型演示
+
+在「录制回放」选择「真实模型录制 · 三轮取消订单」。这份中文多 Agent 会话使用 DeepSeek 官方兼容接口，实际返回的模型 ID 为 `deepseek-flash`。16 次有效模型响应驱动本地工作流，实际调用 5 次 stdio MCP。第一轮展示取消预览并保留 `pending`，第二轮明确确认后执行一次取消，第三轮从沙箱重新查询并区分退款记录与实际到账。
+
+本地预算账本计入 ¥0.01856924，单次上限 ¥0.45。回放无需供应商凭证。验证范围是该固定沙箱的三轮流程。 [录制与对账说明](docs/DEMO_ZH.md#真实模型录制) · [公开事件](web/replays/06-real-cancel-order-zh.jsonl) · [来源与 SHA-256](web/replays/06-real-cancel-order-zh.meta.json)
+
+![真实 DeepSeek 回放中的中文对话、MCP 和 SQLite 变化](assets/real-model-demo-zh.gif)
+
 ## 验收与评测
 
 ### 最终离线验收

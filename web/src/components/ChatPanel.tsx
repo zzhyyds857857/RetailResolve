@@ -67,7 +67,7 @@ export function ChatPanel(props: {
         )}
         {props.turns.map((turn) => {
           const kinds = countKinds(turn);
-          const failed = Boolean(turn.error) || turn.success === false;
+          const failed = !turn.interrupted && (Boolean(turn.error) || turn.success === false);
           const mode = turn.replyEvidence?.mode;
           return (
             <div key={turn.n} className="chat-turn">
@@ -77,7 +77,7 @@ export function ChatPanel(props: {
               {turn.running ? (
                 <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
               ) : (
-                <div className={"msg bot" + (failed ? " error" : "") + (props.selected === turn.n ? " selected" : "")}>
+                <div className={"msg bot" + (failed ? " error" : turn.interrupted ? " interrupted" : "") + (props.selected === turn.n ? " selected" : "")}>
                   {turn.error || turn.response}
                   <div className="meta">
                     <button type="button" className="chip turn-link" aria-pressed={props.selected === turn.n} title={t("trace")} onClick={() => props.onSelect(turn.n)}>{turnLabel(lang, turn.n)} ↗</button>
@@ -93,6 +93,7 @@ export function ChatPanel(props: {
                     {turn.operationOutcomes.includes("executed") && <span className="chip write">{t("eventExecuted")}</span>}
                     {turn.operationOutcomes.includes("withdrawn") && <span className="chip step">{t("withdrawn")}</span>}
                     {failed && <span className="chip error">{t("executionFailed")}</span>}
+                    {turn.interrupted && <span className="chip wait">{t("connectionInterrupted")}</span>}
                     {turn.cost != null && <span className="chip plain mono">¥{turn.cost.toFixed(6)}</span>}
                   </div>
                 </div>

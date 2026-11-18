@@ -307,7 +307,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
                 {!replays.length && <option value="">{t("replayPick")}</option>}
                 {replays.map((r) => (
                   <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.name === "00-cancel-order-zh" && r.source === "builtin" ? t("chineseRecording") : r.name}
+                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === "00-cancel-order-zh" ? t("chineseRecording") : r.origin === "real" && r.name === "06-real-cancel-order-zh" ? t("realCancelRecording") : r.name}
                   </option>
                 ))}
               </select>

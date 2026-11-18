@@ -266,7 +266,7 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
       ))}
       {!turn.running && (turn.response || turn.error) && (
         <div className="final-reply">
-          <h5>{turn.error ? t("error") : t("final")}</h5>
+          <h5>{turn.interrupted ? t("connectionInterrupted") : turn.error ? t("error") : t("final")}</h5>
           {turn.error || turn.response}
           {turn.replyEvidence?.mode && (
             <Code title={t("replyEvidence")} value={turn.replyEvidence} fold />

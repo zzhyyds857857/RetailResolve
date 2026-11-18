@@ -3,3 +3,4 @@ evaluation/data/** -text
 evaluation/data/semantic_routing/** -text
 core/retail_semantic_model.json -text
 web/replays/00-cancel-order-zh.jsonl -text
+web/replays/06-real-cancel-order-zh.jsonl -text

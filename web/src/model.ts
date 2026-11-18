@@ -70,6 +70,7 @@ export interface Turn {
   running: boolean;
   response?: string;
   success?: boolean;
+  interrupted?: boolean;
   operationOutcomes: OperationOutcome[];
   replyEvidence?: ReplyEvidence;
   error?: string;
@@ -138,7 +139,7 @@ export function reducer(state: State, action: Action): State {
   if (action.type === "reset") return emptyState;
   if (action.type === "interrupted") {
     const last = state.turns[state.turns.length - 1];
-    return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, running: false, error: action.error })) : state;
+    return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, running: false, interrupted: true, error: action.error })) : state;
   }
   if (action.type === "session") {
     return { ...emptyState, session: action.session, snapshot: action.snapshot, snapshots: { 0: action.snapshot } };
@@ -232,7 +233,7 @@ export function walkedEdges(turn: Turn | undefined): Set<string> {
   if (first !== "wait_user") edges.add(`__start__>${first}`);
   for (let i = 1; i < turn.path.length; i++) edges.add(`${turn.path[i - 1]}>${turn.path[i]}`);
   const last = turn.path[turn.path.length - 1];
-  if (!turn.running && last !== "wait_user") edges.add(`${last}>__end__`);
+  if (!turn.running && !turn.interrupted && last !== "wait_user") edges.add(`${last}>__end__`);
   return edges;
 }
 
@@ -244,7 +245,7 @@ export function nodeStatus(turn: Turn | undefined): Record<string, TraceNode["st
     out[node.name] = node.status;
   }
   if (turn.path.length) out["__start__"] = "ok";
-  if (!turn.running && turn.path[turn.path.length - 1] !== "wait_user") {
+  if (!turn.running && !turn.interrupted && turn.path[turn.path.length - 1] !== "wait_user") {
     out["__end__"] = turn.error || turn.success === false ? "error" : "ok";
   }
   return out;
