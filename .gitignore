@@ -4,6 +4,7 @@
 !/.gitattributes
 !/.gitignore
 !/README.md
+!/README.en.md
 !/README.zh-CN.md
 !/assets/
 /assets/*
@@ -79,6 +80,11 @@
 !/tests/test_qwen_reranker.py
 !/tests/test_public_release.py
 !/tests/test_web_console.py
+!/tests/test_demo_zh.py
+!/tests/test_retail_task11_replay.py
+!/tests/data/
+/tests/data/*
+!/tests/data/retail_task11_replay.json
 !/web/
 /web/*
 !/web/package.json
@@ -99,6 +105,12 @@
 !/docs/TEST_MATRIX.md
 !/docs/TEST_RUNBOOK.md
 !/docs/FINAL_ACCEPTANCE.md
+!/docs/DEMO_ZH.md
+!/docs/ORDER_STATUS_POLICY_FIX.md
+!/docs/REQUEST_PLAN_RECONCILIATION.md
+!/docs/RETAIL_SKILL_AUDIT.md
+!/docs/README.md
+!/docs/EVIDENCE_INDEX.md
 /data/
 /evaluation/data/
 /evaluation/results/
