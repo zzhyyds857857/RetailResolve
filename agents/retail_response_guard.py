@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from agents.retail_refund_arrival import RefundArrival, refund_arrival_clauses
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 
 
@@ -28,7 +29,6 @@ _LABELS = {
 }
 _QUESTIONS = re.compile(r"[？?]|(?:是否|有没有|能否|吗)(?:[，。！；\s]|$)|^(?:can|could|has|have|is|are|did)\b", re.I)
 _UNOBSERVED = re.compile(
-    r"退款.{0,8}(?:已到账|未到账|没有到账|尚未到账|已经退回)|"
     r"仓库.{0,8}(?:已收货|已收到|未收货|没有收到|尚未收到)|"
     r"邮件.{0,5}(?:已发送|未发送)|"
     r"(?:已|已经).{0,4}创建.{0,4}真实工单|"
@@ -506,6 +506,11 @@ def constrain_response(
     for clause in _semantic_units(text):
         issue = ""
         replacement = ""
+        for start, end, status in reversed(list(refund_arrival_clauses(clause))):
+            if status >= RefundArrival.REVIEW:
+                findings.append("unverified_external_status")
+                safe = "Refund arrival has not been verified" if english else "退款到账尚未核实"
+                clause = clause[:start] + safe + clause[end:]
         if any(not re.search(r"尚未核实|无法确认|未知|not verified|unknown|cannot confirm", clause[m.end():].split("，")[0], re.I)
                  for m in _fact_matches(_UNOBSERVED, clause)):
             issue = "unverified_external_status"

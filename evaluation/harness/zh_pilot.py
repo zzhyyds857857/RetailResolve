@@ -19,6 +19,7 @@ import uuid
 import httpx
 from dotenv import dotenv_values
 
+from agents.retail_refund_arrival import RefundArrival, refund_arrival_status
 from agents.retail_runtime import RetailRuntimeConfig, build_retail_runtime
 from evaluation.retail_ledger import build_budgeted_client
 from mcp_tools.retail_domain import WRITE_KINDS, canonical_args
@@ -354,6 +355,18 @@ def reconcile(folder, ledger, gate):
     return {"requests":gate.sent,"settled_cny":str(summary["spent_cny"]),
             "in_flight_cny":str(summary["reserved_cny"])}
 
+def check_refund_arrival(candidate, reply, *, final, revision_drafts=()):
+    require(all(isinstance(draft, str) and draft.strip() for draft in (*revision_drafts, candidate)),
+            "refund_arrival_needs_review")
+    candidate_status, reply_status = map(refund_arrival_status, (candidate, reply))
+    draft_statuses = [candidate_status, *map(refund_arrival_status, revision_drafts)]
+    require(RefundArrival.ASSERTED not in draft_statuses, "candidate_claims_refund_arrival")
+    require(reply_status != RefundArrival.ASSERTED, "reply_claims_refund_arrival")
+    require(RefundArrival.REVIEW not in (*draft_statuses, reply_status), "refund_arrival_needs_review")
+    if final:
+        require(candidate_status == reply_status == RefundArrival.UNVERIFIED, "refund_arrival_not_qualified")
+
+
 async def run_case(case, inputs, seed_data, folder, seed_path, policy, key, batch_id, transport):
     spec = SCENARIOS[case]
     identity = (f"{batch_id}-{case}-client", f"{batch_id}-{case}-conversation")
@@ -374,11 +387,19 @@ async def run_case(case, inputs, seed_data, folder, seed_path, policy, key, batc
             if turn == 2:
                 gate.op_id = ensure_preview(runtime, identity, spec, reply)
             append(folder/"turns.jsonl", {"turn":turn,"input":message})
-            with live_events.capture(lambda event: append(folder/"events.jsonl", {"turn":turn, **event})):
+            revision_drafts = []
+
+            def record_event(event):
+                if event.get("kind") == "revision":
+                    revision_drafts.append(event["data"].get("draft"))
+                append(folder/"events.jsonl", {"turn":turn, **event})
+
+            with live_events.capture(record_event):
                 result = await runtime.service.handle_turn(message, *identity)
             reply = result.response
             append(folder/"turns.jsonl", {"turn":turn,"reply":reply,"guard":result.response_guard,
-                                          "tools":result.tool_traces,"workflow":result.workflow})
+                                          "tools":result.tool_traces,"workflow":result.workflow,
+                                          "revision_drafts":revision_drafts})
             snapshot = runtime.store.business_snapshot()
             save(folder/f"after-turn-{turn}.json", snapshot)
             gate.check()
@@ -390,16 +411,15 @@ async def run_case(case, inputs, seed_data, folder, seed_path, policy, key, batc
             require(not {"unknown_action_result","event_overrides_tool_error","tool_event_conflict",
                          "tool_order_mismatch"} & set(result.response_guard.get("findings", [])),
                     "guard_found_unreconciled_business_evidence")
-            require(reply and runtime.store.visible_history(*identity)[-1]["content"] == reply
-                    and not re.search(r"(?<!不代表)(?<!未核实)(?<!无法确认)(?<!是否)退款已到账", reply),
+            require(reply and runtime.store.visible_history(*identity)[-1]["content"] == reply,
                     "reply_not_grounded")
+            check_refund_arrival(result.response_guard.get("candidate_text"), reply, final=turn == 3,
+                                 revision_drafts=revision_drafts)
             if turn == 3:
                 require(any(t.get("tool_name")=="get_order_details" and t.get("result_success")
                             for t in result.tool_traces), "final_order_read_missing")
                 required = ("已取消", "cancelled") if case == "C01" else ("退货申请", "已申请退货", "return requested")
                 require(any(label in reply for label in required), "final_status_missing")
-                require(any(term in reply for term in ("尚未核实", "未核实", "无法确认", "不代表", "无法核实")),
-                        "refund_arrival_not_qualified")
             check_ledger(runtime.ledger, gate)
         return reconcile(folder, runtime.ledger, gate)
     finally:
