@@ -718,11 +718,15 @@ def build_budgeted_client(
     stage: str,
     count_turn: bool = False,
     thinking: Optional[Dict[str, Any]] = None,
+    *,
+    http_client: Any = None,
 ) -> BudgetedClient:
     """创建禁用 SDK 隐式重试的真实客户端；thinking 为供应商扩展参数，统一下发到所有阶段。"""
     from anthropic import AsyncAnthropic
 
     kwargs: Dict[str, Any] = {"api_key": api_key, "max_retries": 0}
+    if http_client is not None:
+        kwargs.update(http_client=http_client, auth_token="")
     if base_url:
         kwargs["base_url"] = base_url
     return BudgetedClient(
