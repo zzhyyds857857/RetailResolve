@@ -71,8 +71,6 @@ Start the API with `uv run --locked python -m api.main`, which defaults to port 
 
 The session source selects Live or Replay. In Live mode, switching between single agent and multi-agent starts a fresh session. Replay retains the recorded language, architecture, and events. Use playback, pause, restart, and speed controls, then select a turn to inspect its trace and SQLite snapshot. The business pane shows preparation, confirmation, execution, and field-level changes.
 
-The default Simplified Chinese selection is the three-turn **scripted model demo**. The model steps use scripted responses and the project runs LangGraph, MCP, Response Guard, and the isolated SQLite database. Replay reads the saved events. [Chinese demo guide](docs/DEMO_ZH.md)
-
 ### Deterministic offline demo
 
 In Replay, choose **Scripted demo · Cancel a pending order (Chinese, offline)**. The three fixed turns use real local MCP and isolated SQLite and can be rerun to verify two-phase confirmation. The Simplified Chinese interface defaults to the verified real-model recording when it passes SHA-256 verification and falls back to the fixed scripted demo when it is unavailable. Playback reads saved events. [Scripted JSONL](web/replays/00-cancel-order-zh.jsonl) · [Scripted demo GIF](assets/demo-zh.gif) · [Zero-cost reproduction](docs/DEMO_ZH.md#零费用复现)
