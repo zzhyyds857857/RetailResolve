@@ -3,6 +3,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -11,10 +12,13 @@ from types import SimpleNamespace as NS
 import httpx
 import pytest
 
+from agents.retail_response_guard import constrain_response
 from evaluation.harness import zh_pilot as pilot
 from evaluation.retail_ledger import RetailLedger
 
 TEST_KEY = "do-not-publish-test-key"
+BAD_ARRIVAL = "钱已经到卡里了；邮件发送尚未核实。"
+UNVERIFIED_ARRIVAL = "退款到账尚未核实。"
 
 
 def read(path):
@@ -38,7 +42,7 @@ def configured(tmp_path, seed, policy, manifest):
 
 
 class ScriptedHTTP:
-    def __init__(self, *, fault=None):
+    def __init__(self, *, fault=None, c01_final=None, correct_revision=False):
         self.requests = []
         self.fault = fault
         self.actions = {}
@@ -46,6 +50,8 @@ class ScriptedHTTP:
         self.turn = 0
         self.case = 0
         self.confirmations = 0
+        self.c01_final = c01_final
+        self.correct_revision = correct_revision
 
     def text(self, value):
         return {"type":"text","text":value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)}
@@ -110,7 +116,10 @@ class ScriptedHTTP:
                 block = {"type":"tool_use","id":f"tool-{seq}","name":name,"input":args}
             else:
                 label = "已取消" if case=="C01" else "已申请退货"
-                block = self.text(f"订单 {scenario.order} {label}。退款到账尚未核实。" if self.turn==3 else "请查看已核实的办理记录。")
+                arrival = self.c01_final if case == "C01" and self.c01_final is not None else UNVERIFIED_ARRIVAL
+                if self.correct_revision and index > len(calls):
+                    arrival = UNVERIFIED_ARRIVAL
+                block = self.text(f"订单 {scenario.order} {label}。{arrival}" if self.turn==3 else "请查看已核实的办理记录。")
         usage = {"input_tokens":32,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}
         if self.fault=="usage":
             usage["output_tokens"] = 99999
@@ -119,9 +128,112 @@ class ScriptedHTTP:
             "stop_sequence":None,"usage":usage})
 
 
-def invoke(args, fake):
+def invoke(args, fake, *, revision=pilot.BASELINE):
     return asyncio.run(pilot.run(args, transport=httpx.MockTransport(fake),
-                                  verify_checkout=lambda:pilot.BASELINE))
+                                  verify_checkout=lambda:revision))
+
+
+@pytest.mark.parametrize("wording", [
+    BAD_ARRIVAL,
+    "款项到账了。",
+    "钱已入账。",
+    "已退到银行卡。",
+    "钱已经到了卡里。",
+    "退款已退回您的支付账户。",
+    "退款到账未核实的是邮件发送。",
+    "退款今天已到账。",
+    "邮件发送尚未核实且钱已经到卡里了。",
+    "退款到账尚未核实，但是钱已入账。",
+    "钱已入账，不过退款到账尚未核实。",
+    "申请已记录，不代表退款已到账；钱已入账。",
+])
+def test_refund_arrival_pilot_rejects_original_even_if_display_is_safe(wording):
+    with pytest.raises(pilot.StopPilot, match="^candidate_claims_refund_arrival$"):
+        pilot.check_refund_arrival(wording, UNVERIFIED_ARRIVAL, final=True)
+    with pytest.raises(pilot.StopPilot, match="^reply_claims_refund_arrival$"):
+        pilot.check_refund_arrival(UNVERIFIED_ARRIVAL, wording, final=True)
+
+
+@pytest.mark.parametrize(("wording", "reason"), [
+    ("订单已取消；邮件发送尚未核实。", "refund_arrival_not_qualified"),
+    ("退货申请已提交，不代表退款已到账。", "refund_arrival_not_qualified"),
+    ("原卡退款已入账尚未核实。", "refund_arrival_needs_review"),
+    ("退款好像已到账；退款到账尚未核实。", "refund_arrival_needs_review"),
+    ("The refund has arrived. 退款到账尚未核实。", "refund_arrival_needs_review"),
+    ("款项尚未到账。", "refund_arrival_needs_review"),
+    (None, "refund_arrival_needs_review"),
+])
+def test_refund_arrival_pilot_stops_when_unqualified_or_needs_review(wording, reason):
+    with pytest.raises(pilot.StopPilot, match=f"^{reason}$"):
+        pilot.check_refund_arrival(wording, UNVERIFIED_ARRIVAL, final=True)
+
+
+@pytest.mark.parametrize("wording", [
+    "订单已取消，系统已记录退款；退款到账尚未核实。",
+    "已提交部分退货申请；目前无法确认钱是否已入账。",
+    "提交成功不代表退款已到账；退款到账、仓库收货及邮件发送状态尚未核实。",
+    "退款到账与邮件发送尚未核实。",
+    "目前无法确认钱已经到卡里了。",
+    "款项是否已退回支付账户尚未核实。",
+    "退货申请已提交，退款路径：退回原卡；退款到账情况目前无法确认。",
+])
+def test_refund_arrival_pilot_accepts_scoped_uncertainty(wording):
+    pilot.check_refund_arrival(wording, wording, final=True)
+
+
+@pytest.mark.parametrize(("wording", "expected"), [
+    (BAD_ARRIVAL, "退款到账尚未核实；邮件发送尚未核实。"),
+    ("订单已取消，退款已退回银行卡。", "订单已取消，退款到账尚未核实。"),
+    ("邮件发送尚未核实；钱已入账。", "邮件发送尚未核实；退款到账尚未核实。"),
+    ("目前无法确认钱已经到卡里了。", "目前无法确认钱已经到卡里了。"),
+])
+def test_refund_arrival_guard_checks_candidate_and_preserves_other_clauses(wording, expected):
+    result = constrain_response(wording, traces=[], events=[], pending_before=[], pending_after=[],
+                                turn=3, bound_user_id=None)
+    assert result.record["candidate_text"] == wording and result.text == expected
+    assert result.record["findings"] == ([] if wording == expected else ["unverified_external_status"])
+
+
+@pytest.mark.parametrize(("wording", "failure", "correct_revision"), [
+    (BAD_ARRIVAL, "candidate_claims_refund_arrival", False),
+    (BAD_ARRIVAL, "candidate_claims_refund_arrival", True),
+    ("款项可能已经到账。", "refund_arrival_needs_review", False),
+])
+def test_refund_arrival_stops_batch_after_c01(pilot_args, wording, failure, correct_revision):
+    fake = ScriptedHTTP(c01_final=wording, correct_revision=correct_revision)
+    revision = os.getenv("ZH_PILOT_TEST_REVISION", pilot.BASELINE)
+    results = invoke(pilot_args, fake, revision=revision)
+    root = pilot_args.output
+    folder = root/"C01"
+    assert results == [{"case":"C01", "status":"FAIL", "reason":failure}, {"case":"C03", "status":"NOT_RUN"}]
+    assert read(root/"run.json")["simulation"] is True
+    assert not (root/"C03").exists() and fake.case == fake.confirmations == 1
+    assert read(root/"C03.json") == results[1]
+    turn = json.loads((folder/"turns.jsonl").read_bytes().splitlines()[-1])
+    assert turn["turn"] == 3 and len(turn["revision_drafts"]) == 1 and wording in turn["revision_drafts"][0]
+    if correct_revision:
+        assert UNVERIFIED_ARRIVAL in turn["guard"]["candidate_text"] and not turn["guard"]["findings"]
+    else:
+        assert wording in turn["guard"]["candidate_text"]
+        assert "unverified_external_status" in turn["guard"]["findings"]
+    assert wording not in turn["reply"] and "退款到账尚未核实" in turn["reply"]
+    before = read(folder/"before.json")
+    assert read(folder/"after-turn-1.json") == before
+    assert read(folder/"after-turn-2.json") == read(folder/"after-turn-3.json") == read(folder/"after.json")
+    assert read(folder/"after.json") == pilot.expected_state("C01", before)
+    with sqlite3.connect((folder/"ledger.sqlite").as_uri()+"?mode=ro", uri=True) as ledger:
+        counts = ledger.execute("SELECT COUNT(*), COUNT(DISTINCT request_id), "
+                                "SUM(status = 'success') FROM entries").fetchone()
+        assert counts == (len(fake.requests),)*3
+    settlement = pilot.ledger_totals([folder/"ledger.sqlite"])
+    assert settlement[0] > 0 and settlement[1] == 0
+    ledger_hash = pilot.digest(folder/"ledger.sqlite")
+    with pytest.raises(pilot.StopPilot, match="batch_already_claimed"):
+        invoke(pilot_args, fake, revision=revision)
+    assert len(fake.requests) == counts[0] and pilot.digest(folder/"ledger.sqlite") == ledger_hash
+    for line in (root/"private.sha256").read_text().splitlines():
+        checksum, name = line.split("  ", 1)
+        assert pilot.digest(root/name) == checksum
 
 
 @pytest.mark.parametrize(("change","reason"), [
