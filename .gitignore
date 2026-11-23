@@ -139,3 +139,10 @@ logs/
 !/assets/web-console-before.png
 !/assets/web-console-after.png
 !/assets/real-model-demo-zh.gif
+
+# Offline GitHub Actions checks
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/offline.yml
