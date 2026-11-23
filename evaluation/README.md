@@ -74,3 +74,19 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 仓库提供方法、组件和汇总公式，但不分发自建回归数据、知识资料、分类参考工件、官方任务副本或原始运行证据。因此不能仅克隆仓库就复现0.9917或92.31%。维护者的历史完整离线检查与当前公开测试子集也不是同一个分母。新数据上的泛化和最新修复后的真实效果需要重新测量。
 
 真实模型与Judge调用可能产生费用；本文件及默认测试不会自动启动付费评测。外部订单准备见[中文README](../README.md#本地运行)，它只下载明确指定的运行资产，不下载评测题目。
+
+## 中文 C01/C03 有限试跑
+
+默认拒绝付费执行。操作员明确批准 DeepSeek `deepseek-flash`、C01 与 C03 各一次、每例 ¥0.50、合计 ¥1.00 后，才可传入下列授权参数。使用 WSL 或 Linux 原生 Git 检出和私有 Linux 输出目录。配置文件只读取 `LLM_MODEL`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`，需指向 `https://api.deepseek.com/anthropic`。种子、政策和已冻结的本地 `C01-C12-v1.md` 通过 SHA-256 校验。
+
+```bash
+uv run --locked --offline python -B -m evaluation.harness.zh_pilot \
+  --config /private/deepseek.env --manifest /private/C01-C12-v1.md \
+  --seed /private/retail-assets/db.json --policy /private/retail-assets/policy.md \
+  --output /private/batches/rr-c01-c03-approved \
+  --approve-paid 'deepseek-flash:C01,C03:CNY1.00'
+```
+
+C01 的状态、交易证据和账本均通过才启动 C03。原始响应、业务库和证据摘要存于批次私有目录。可审查后分享 `summary.json` 及 `summary.sha256`。同一路径已占用时拒绝再次运行，进程中断后用 `--inspect-output /private/batches/rr-c01-c03-approved` 读取槽位。应为同一次授权保留同一个批次路径。供应商最终账单仍需对账。
+
+零费用验收复用真实 SDK 的模拟 HTTP 传输。将 `ZH_PILOT_TEST_MANIFEST`、`HARNESS_SEED_PATH` 和 `HARNESS_POLICY_PATH` 指向原始冻结文件，执行 `uv run --locked --offline python -B -m pytest -q tests/test_zh_pilot.py`。

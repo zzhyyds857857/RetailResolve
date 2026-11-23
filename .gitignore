@@ -75,6 +75,7 @@
 !/tests/test_retail_plan.py
 !/tests/test_evolve.py
 !/tests/test_retail_ledger.py
+!/tests/test_zh_pilot.py
 !/tests/test_retail_metrics.py
 !/tests/test_json_stage_budgets.py
 !/tests/test_qwen_reranker.py

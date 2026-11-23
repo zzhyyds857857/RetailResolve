@@ -708,6 +708,8 @@ class RetailRuntime:
 
 def build_retail_runtime(
     config: Optional[RetailRuntimeConfig] = None,
+    *,
+    client_factory=None,
 ) -> RetailRuntime:
     """按环境配置构造零售运行时；不会自动重置已有业务库。"""
     config = config or RetailRuntimeConfig.from_env()
@@ -728,14 +730,14 @@ def build_retail_runtime(
         raise ValueError("实验覆盖策略需要本地Qwen重排")
     encoder = QwenEmbeddingFunction() if config.enable_knowledge and config.embedding_model == "qwen" else None
     try:
-        return _build_retail_runtime(config, encoder)
+        return _build_retail_runtime(config, encoder, client_factory=client_factory)
     except Exception:
         if encoder is not None:
             encoder.close()
         raise
 
 
-def _build_retail_runtime(config: RetailRuntimeConfig, encoder) -> RetailRuntime:
+def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factory=None) -> RetailRuntime:
 
     if config.support_enabled:
         if str(config.language).lower() != "zh":
@@ -804,9 +806,9 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder) -> RetailRuntime
         settlement_policy=config.ledger_settlement_policy,
     )
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
+    if client_factory is None and not api_key:
         raise RuntimeError("未设置 ANTHROPIC_API_KEY")
-    client = build_budgeted_client(
+    client = (client_factory or build_budgeted_client)(
         api_key=api_key,
         base_url=config.base_url or None,
         ledger=ledger,
