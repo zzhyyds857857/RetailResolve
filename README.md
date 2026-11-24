@@ -63,7 +63,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-访问 `http://127.0.0.1:8010`。内置录制可在没有模型密钥、外部种子、Redis、ChromaDB 或本地检索模型的环境播放。独立复跑使用固定 τ² 资产，可用 `uv run --locked python -m evaluation.prepare_assets` 核对。首次获取用同一命令的 `--download` 选项。 [完整复现入口](docs/FINAL_ACCEPTANCE.md#当前冻结版复现入口)
+访问 `http://127.0.0.1:8010`。内置录制可在没有模型密钥、外部种子、Redis、ChromaDB 或本地检索模型的环境播放。独立复跑使用固定 τ² 资产，可用 `uv run --locked python -m evaluation.prepare_assets` 核对。首次获取用同一命令的 `--download` 选项。 [中文离线复现](docs/DEMO_ZH.md#零费用复现)
 
 API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。添加 `--cli` 进入终端。实时模型会话使用显式提供方、模型和预算配置。 [环境变量示例](.env.example)
 
@@ -85,7 +85,7 @@ API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。�
 
 历史业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。这份成绩只归属于该历史提交，不是最终阶段冻结版本的新测试结果。 [离线验收](docs/FINAL_ACCEPTANCE.md)
 
-最终验收文档合并后的 `main` 为 `28804420ebc6b17d206d98d637ad201133654368`。业务冻结 SHA 和文档提交各自记录。
+上述历史验收的文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`，不是当前 `main` 的版本说明。
 
 ### 历史验证与评测
 

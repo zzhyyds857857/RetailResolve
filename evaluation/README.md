@@ -2,11 +2,11 @@
 
 本目录仅发布复用组件、离线汇总入口和[结果摘要](RESULTS.md)。不发布数据集、运行资料、历史冻结计划、逐条预测、用户对话、原始请求、账本或个人开发报告。
 
-## 可以直接做什么
+## 无模型检查与离线汇总
 
 ```powershell
-# 公开、无数据、零模型的单元与契约检查
-uv run --locked python -m pytest tests -q
+# 与 CI 一致的无外部数据、零模型子集（需准备锁定依赖）
+uv run --locked --offline python -B -m pytest -q tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py
 
 # 对自行准备的私有记录汇总，不发送模型请求
 uv run python -m evaluation.score_results --kind intent --input data/my-run/intents.jsonl --planned 120
@@ -65,7 +65,7 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 
 ## τ-retail与官方组件
 
-历史任务来源为[τ²-bench固定提交](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)，只核定能力范围内的13道零售题，不是全量τ成绩。若开展新实验，请自行获取官方任务和许可证，依据上游说明准备独立环境，不能用仓库历史数字代替新执行。
+历史任务来源为[τ²-bench固定提交](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)。已记录的历史能力子集是 13 道零售题，不是全量 τ² 成绩，也不是上面 `tau-core` 命令示例的 14 题分母。不能用仓库历史数字代替新执行。
 
 保留的`tau_bridge.py`／`tau_user_worker.py`提供独立模拟用户进程接口；`tau_eval_bridge.py`／`tau_eval_worker.py`提供官方DB／NL组件适配。它们需要调用方明确提供本地数据目录、任务、快照、轨迹与模型参数；不是附带历史计划的一键运行器。组件参数可用各worker的`--help`查看。官方DB、NL、联合reward和项目工程安全检查必须分列，模拟人工交接不等于真人接入。
 
@@ -76,6 +76,8 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 真实模型与Judge调用可能产生费用；本文件及默认测试不会自动启动付费评测。外部订单准备见[中文README](../README.md#本地运行)，它只下载明确指定的运行资产，不下载评测题目。
 
 ## 中文 C01/C03 有限试跑
+
+本阶段正式试跑已结束：[原始评分、人工复核和边界](RESULTS.md#中文真实模型试跑)。保留下列命令是为了说明如何审计已冻结的执行约束，不构成再次试跑或启用可选功能的授权。
 
 默认拒绝付费执行。操作员明确批准 DeepSeek `deepseek-flash`、C01 与 C03 各一次、每例 ¥0.50、合计 ¥1.00 后，才可传入下列授权参数。使用 WSL 或 Linux 原生 Git 检出和私有 Linux 输出目录。配置文件只读取 `LLM_MODEL`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`，需指向 `https://api.deepseek.com/anthropic`。种子、政策和已冻结的本地 `C01-C12-v1.md` 通过 SHA-256 校验。
 

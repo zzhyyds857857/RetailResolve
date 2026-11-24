@@ -1,6 +1,6 @@
 # RetailResolve 测试操作与后续执行方案
 
-> 本页保留历史冻结验收，历史业务代码为 `70280e45594c68bf84bb15d6cae3ad63d7e475e2`。正文是历史阶段的操作与计划记录。旧的 `PARTIAL`、`NOT_RUN` 及待付费计划对应当时的阶段和版本。当前冻结提交和测试命令见 [当前冻结版复现入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口)。 [最终验收报告](FINAL_ACCEPTANCE.md)
+> 本页保留历史阶段的操作与计划，不是当前执行计划或付费授权。旧的 `PARTIAL`、`NOT_RUN` 对应当时的版本和配置。见[历史离线验收](FINAL_ACCEPTANCE.md)、[当前评测入口](../evaluation/README.md)及[最终阶段证据](EVIDENCE_INDEX.md#最终阶段中文试跑证据)。
 
 本文记录各阶段操作入口，已执行的正式离线批次见末节。五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`。文档 PR 合入后，以与 `origin/main` 一致且工作区干净的本地 `main` 作为阶段三正式验收版本。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
 
