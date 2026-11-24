@@ -34,7 +34,7 @@ BATCH = Decimal("1.00")
 MANIFEST = "c2f962807ea500faecbf314bbc732ef8f13a85d0e79f05376a9dd1509d86938f"
 SEED = "413a65160adbdb5fde0ffc0015c49b6d70250b10c18128de169b597af7766765"
 POLICY = "2c9652afbce57d6e087768d37cda64d31c53d50b3e3225cfdb791bac66466467"
-BASELINE = "ad0a0f7e45fee2dfd1ae596530abfd281cee85f5"
+BASELINE = "6f2af5227892f435e231de613b12b81e8a7b1a5f"
 CASES = ("C01", "C03")
 COMMON_MCP = {"find_user_id_by_email", "get_order_details", "get_user_details"}
 REQUEST_PROFILES = {"roles": (0.1, 2048), "intent": (0.1, 2048), "confirm": (0.0, 400),
@@ -112,15 +112,34 @@ def provider_key(path):
     require(bool(key), "missing_provider_key")
     return key
 
-def trusted_checkout():
+def trusted_checkout(reviewed_sha=None, reviewed_tree=None):
+    require(reviewed_sha and reviewed_tree
+            and all(re.fullmatch(r"[0-9a-f]{40}", value) for value in (reviewed_sha, reviewed_tree)),
+            "reviewed_sha_and_tree_required")
     root = Path(__file__).resolve().parents[2]
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
     def git(*args):
-        return subprocess.check_output(["git", "-C", str(root), *args], text=True, stderr=subprocess.DEVNULL).strip()
-    require(not git("status", "--porcelain", "--untracked-files=no"), "tracked_checkout_dirty")
-    require(not git("diff", "--name-only", BASELINE, "HEAD", "--", "agents", "core", "api", "mcp_tools",
-                    "memory", "monitor", "skills", "uv.lock", "pyproject.toml",
-                    ":(exclude)agents/retail_runtime.py"), "runtime_differs_from_baseline")
-    return git("rev-parse", "HEAD")
+        try:
+            return subprocess.check_output(
+                ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+                 "-C", str(root), *args], env=env, text=True, stderr=subprocess.DEVNULL,
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            raise StopPilot("git_checkout_verification_failed") from None
+
+    require(Path(git("rev-parse", "--show-toplevel")).resolve() == root, "unexpected_checkout_root")
+    revision = git("rev-parse", "HEAD")
+    require(revision == reviewed_sha, "reviewed_sha_mismatch")
+    require(git("rev-parse", f"{revision}^{{tree}}") == reviewed_tree, "reviewed_tree_mismatch")
+    require(all(entry.startswith("H ") for entry in git("ls-files", "-v").splitlines())
+            and not git("status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching",
+                        "--ignore-submodules=none"),
+            "checkout_dirty")
+    require(not git("diff", "--name-only", BASELINE, revision, "--", ".",
+                    ":(exclude)evaluation/harness/zh_pilot.py", ":(exclude)evaluation/README.md", ":(exclude)tests"),
+            "runtime_differs_from_baseline")
+    return revision
 
 def ledger_totals(paths):
     used = Decimal(0)
@@ -460,14 +479,19 @@ def publish(root):
         os.fsync(stream.fileno())
     return rows
 
-async def run(args, *, transport=None, verify_checkout=trusted_checkout):
+async def run(args, *, transport=None, verify_checkout=None):
     require(args.approve_paid == APPROVAL, "explicit_paid_approval_required")
     require(args.model == MODEL and tuple(args.cases) == CASES, "model_or_scenarios_not_allowed")
     require(os.name == "posix", "private_posix_directory_required")
+    if transport is not None and verify_checkout is not None:
+        revision = verify_checkout()
+        tree = None
+    else:
+        revision = trusted_checkout(args.reviewed_sha, args.reviewed_tree)
+        tree = args.reviewed_tree
+    require(bool(re.fullmatch(r"[0-9a-f]{40}", revision)), "invalid_revision")
     key = provider_key(args.config)
     inputs, seed = frozen_inputs(args.manifest, args.seed, args.policy)
-    revision = verify_checkout()
-    require(bool(re.fullmatch(r"[0-9a-f]{40}", revision)), "invalid_revision")
     # The directory itself is the atomic batch claim. Never resume into it.
     root = args.output.absolute()
     require(not root.is_symlink(), "batch_already_claimed")
@@ -478,7 +502,8 @@ async def run(args, *, transport=None, verify_checkout=trusted_checkout):
     require(root.stat().st_mode & 0o777 == 0o700, "private_directory_permissions_required")
     sync_directory(root.parent)
     batch_id = uuid.uuid4().hex
-    save(root/"run.json", {"git_sha":revision, "base":BASELINE, "batch_id":batch_id, "model":MODEL,
+    save(root/"run.json", {"git_sha":revision, "base":BASELINE, "git_tree":tree,
+                           "batch_id":batch_id, "model":MODEL,
                            "entry_sha256":digest(Path(__file__)), "manifest_sha256":MANIFEST,
                            "seed_sha256":SEED, "policy_sha256":POLICY, "attempts_per_case":1,
                            "simulation":transport is not None})
@@ -513,6 +538,9 @@ async def run(args, *, transport=None, verify_checkout=trusted_checkout):
 def parser():
     cmd = argparse.ArgumentParser(description=__doc__)
     cmd.add_argument("--inspect-output", type=Path, help="Read a previously claimed batch, without executing it")
+    cmd.add_argument("--check-checkout", action="store_true", help="Verify only the explicitly reviewed checkout; never send")
+    cmd.add_argument("--reviewed-sha", help="Externally reviewed full execution commit SHA")
+    cmd.add_argument("--reviewed-tree", help="Externally reviewed full execution tree SHA")
     cmd.add_argument("--approve-paid", help="Only supply the exact scope after the operator authorizes spending")
     cmd.add_argument("--model", default=MODEL)
     cmd.add_argument("--cases", nargs="+", default=CASES)
@@ -523,12 +551,24 @@ def parser():
 def main():
     cmd = parser()
     args = cmd.parse_args()
+    execution_options = ("config", "manifest", "seed", "policy", "output")
+    if (args.inspect_output or args.check_checkout) and (
+            args.approve_paid is not None or any(getattr(args, item) is not None for item in execution_options)):
+        cmd.error("read-only commands cannot be combined with execution options")
     if args.inspect_output:
-        if args.approve_paid or any(getattr(args, item) is not None for item in ("config","manifest","seed","policy","output")):
-            cmd.error("--inspect-output is read-only and cannot be combined with execution options")
+        if args.check_checkout or args.reviewed_sha is not None or args.reviewed_tree is not None:
+            cmd.error("--inspect-output cannot be combined with checkout verification")
         print(encoded(read_status(args.inspect_output)))
         return 0
-    if not all(getattr(args, item) is not None for item in ("config","manifest","seed","policy","output")):
+    if args.check_checkout:
+        try:
+            revision = trusted_checkout(args.reviewed_sha, args.reviewed_tree)
+        except StopPilot as error:
+            print(str(error))
+            return 2
+        print(encoded({"git_sha":revision, "git_tree":args.reviewed_tree, "base":BASELINE}))
+        return 0
+    if not all(getattr(args, item) is not None for item in execution_options):
         cmd.error("--config, --manifest, --seed, --policy and --output are required")
     # Prevent existing middleware log handlers from printing raw model or credential data.
     import logging
