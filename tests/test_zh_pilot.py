@@ -128,6 +128,53 @@ class ScriptedHTTP:
             "stop_sequence":None,"usage":usage})
 
 
+@pytest.fixture
+def displayed_cancel_preview():
+    spec = pilot.SCENARIOS["C01"]
+    op = {"kind":"cancel", "order_id":spec.order, "args":pilot.canonical_args("cancel", spec.args),
+          "status":"displayed", "displayed_turn":1, "display_appended":False,
+          "op_id":"OP-123456789abc"}
+    op["display_text"] = f"Cancellation preview\n{op['op_id']}\nOrder {spec.order}"
+    return spec, op
+
+
+@pytest.mark.parametrize("appended", [False, True])
+def test_visible_preview_accepted_regardless_of_who_added_it(displayed_cancel_preview, appended):
+    spec, op = displayed_cancel_preview
+    op["display_appended"] = appended
+    runtime = NS(store=NS(active_pending=lambda *_: [op]))
+    assert pilot.ensure_preview(runtime, ("user", "conversation"), spec, op["display_text"]) == op["op_id"]
+
+
+@pytest.mark.parametrize(("change", "reply_change"), [
+    ({}, "missing"),
+    ({}, "partial"),
+    ({"op_id":"OP-abcdef123456"}, None),
+    ({"args":{"order_id":"#W8770097", "reason":"no longer needed"}}, None),
+    ({"kind":"return"}, None),
+    ({"order_id":"#W9999999"}, None),
+    ({"displayed_turn":2}, None),
+    ({"status":"prepared"}, None),
+    ({"status":"withdrawn"}, None),
+    ({"status":"expired"}, None),
+])
+def test_visible_preview_rejects_invalid_evidence(displayed_cancel_preview, change, reply_change):
+    spec, op = displayed_cancel_preview
+    reply = {None:op["display_text"], "missing":"Please confirm.", "partial":op["op_id"]}[reply_change]
+    runtime = NS(store=NS(active_pending=lambda *_: [{**op, "display_appended":True, **change}]))
+    with pytest.raises(pilot.StopPilot, match="^invalid_confirmation_preview$"):
+        pilot.ensure_preview(runtime, ("user", "conversation"), spec, reply)
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_visible_preview_requires_exactly_one_active_operation(displayed_cancel_preview, count):
+    spec, op = displayed_cancel_preview
+    operations = [{**op, "op_id":f"OP-{index:012x}"} for index in range(count)]
+    runtime = NS(store=NS(active_pending=lambda *_: operations))
+    with pytest.raises(pilot.StopPilot, match="^missing_or_ambiguous_confirmation_preview$"):
+        pilot.ensure_preview(runtime, ("user", "conversation"), spec, op["display_text"])
+
+
 def invoke(args, fake, *, revision=pilot.BASELINE):
     return asyncio.run(pilot.run(args, transport=httpx.MockTransport(fake),
                                   verify_checkout=lambda:revision))

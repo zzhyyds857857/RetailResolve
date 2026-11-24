@@ -289,7 +289,7 @@ def ensure_preview(runtime, identity, spec, reply):
     op = pending[0]
     require(op["kind"] == WRITE_KINDS[spec.tool] and op["order_id"] == spec.order
             and op["args"] == canonical_args(op["kind"], spec.args)
-            and op["status"] == "displayed" and op["displayed_turn"] == 1 and op["display_appended"]
+            and op["status"] == "displayed" and op["displayed_turn"] == 1
             and op["display_text"] and op["display_text"] in reply
             and op["op_id"] in reply, "invalid_confirmation_preview")
     return op["op_id"]
