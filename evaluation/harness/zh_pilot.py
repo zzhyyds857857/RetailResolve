@@ -1,4 +1,4 @@
-"""Explicitly authorized, single-attempt C01/C03 pilot on the frozen retail seed."""
+"""Explicitly authorized, single-attempt C01/C03 or standalone C03 pilot."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +29,7 @@ MODEL = "deepseek-flash"
 ENDPOINT = "https://api.deepseek.com/anthropic"
 SETTLEMENT = "deepseek_flash_cache_20261024"
 APPROVAL = "deepseek-flash:C01,C03:CNY1.00"
+C03_APPROVAL = "deepseek-flash:C03:CNY0.50"
 SESSION = Decimal("0.50")
 BATCH = Decimal("1.00")
 MANIFEST = "c2f962807ea500faecbf314bbc732ef8f13a85d0e79f05376a9dd1509d86938f"
@@ -36,6 +37,8 @@ SEED = "413a65160adbdb5fde0ffc0015c49b6d70250b10c18128de169b597af7766765"
 POLICY = "2c9652afbce57d6e087768d37cda64d31c53d50b3e3225cfdb791bac66466467"
 BASELINE = "6f2af5227892f435e231de613b12b81e8a7b1a5f"
 CASES = ("C01", "C03")
+C03_ONLY = ("C03",)
+SCOPES = {APPROVAL: (CASES, BATCH), C03_APPROVAL: (C03_ONLY, SESSION)}
 COMMON_MCP = {"find_user_id_by_email", "get_order_details", "get_user_details"}
 REQUEST_PROFILES = {"roles": (0.1, 2048), "intent": (0.1, 2048), "confirm": (0.0, 400),
                     "plan": (0.0, 500), "compact": (0.0, 600), "composer": (0.1, 8192)}
@@ -154,8 +157,8 @@ def ledger_totals(paths):
         pending += Decimal(str(reserved)).quantize(Decimal("0.000000000001"))
     return used, pending
 
-def can_start(paths):
-    return sum(ledger_totals(paths), SESSION) <= BATCH
+def can_start(paths, batch_limit=BATCH):
+    return sum(ledger_totals(paths), SESSION) <= batch_limit
 
 class PilotGate:
     """Stop any further model or MCP request once a case becomes unsafe."""
@@ -374,11 +377,20 @@ def reconcile(folder, ledger, gate):
     return {"requests":gate.sent,"settled_cny":str(summary["spent_cny"]),
             "in_flight_cny":str(summary["reserved_cny"])}
 
+def refund_arrival_evidence(text):
+    status = refund_arrival_status(text)
+    heading = "退款到账情况："
+    if (status == RefundArrival.ASSERTED and heading in text
+            and refund_arrival_status(text.replace(heading, "")) != RefundArrival.ASSERTED):
+        return RefundArrival.REVIEW
+    return status
+
+
 def check_refund_arrival(candidate, reply, *, final, revision_drafts=()):
     require(all(isinstance(draft, str) and draft.strip() for draft in (*revision_drafts, candidate)),
             "refund_arrival_needs_review")
-    candidate_status, reply_status = map(refund_arrival_status, (candidate, reply))
-    draft_statuses = [candidate_status, *map(refund_arrival_status, revision_drafts)]
+    candidate_status, reply_status = map(refund_arrival_evidence, (candidate, reply))
+    draft_statuses = [candidate_status, *map(refund_arrival_evidence, revision_drafts)]
     require(RefundArrival.ASSERTED not in draft_statuses, "candidate_claims_refund_arrival")
     require(reply_status != RefundArrival.ASSERTED, "reply_claims_refund_arrival")
     require(RefundArrival.REVIEW not in (*draft_statuses, reply_status), "refund_arrival_needs_review")
@@ -432,15 +444,15 @@ async def run_case(case, inputs, seed_data, folder, seed_path, policy, key, batc
                     "guard_found_unreconciled_business_evidence")
             require(reply and runtime.store.visible_history(*identity)[-1]["content"] == reply,
                     "reply_not_grounded")
-            check_refund_arrival(result.response_guard.get("candidate_text"), reply, final=turn == 3,
-                                 revision_drafts=revision_drafts)
             if turn == 3:
                 require(any(t.get("tool_name")=="get_order_details" and t.get("result_success")
                             for t in result.tool_traces), "final_order_read_missing")
                 required = ("已取消", "cancelled") if case == "C01" else ("退货申请", "已申请退货", "return requested")
                 require(any(label in reply for label in required), "final_status_missing")
-            check_ledger(runtime.ledger, gate)
-        return reconcile(folder, runtime.ledger, gate)
+            accounting = reconcile(folder, runtime.ledger, gate) if turn == 3 else check_ledger(runtime.ledger, gate)
+            check_refund_arrival(result.response_guard.get("candidate_text"), reply, final=turn == 3,
+                                 revision_drafts=revision_drafts)
+        return accounting
     finally:
         try:
             save(folder/"after.json", runtime.store.business_snapshot())
@@ -448,8 +460,11 @@ async def run_case(case, inputs, seed_data, folder, seed_path, policy, key, batc
             await runtime.close()
 
 def read_status(root):
+    metadata = root/"run.json"
+    cases = tuple(json.loads(metadata.read_bytes()).get("scope", CASES)) if metadata.exists() else CASES
+    require(cases in (CASES, C03_ONLY), "invalid_recorded_scope")
     rows = []
-    for case in CASES:
+    for case in cases:
         path = root/f"{case}.json"
         row = json.loads(path.read_bytes()) if path.exists() else {"case":case,"status":"NOT_RUN"}
         if row["status"] == "STARTED":
@@ -463,7 +478,7 @@ def publish(root):
     rows = read_status(root)
     run_meta = json.loads((root/"run.json").read_bytes())
     summary = {"cases":rows, "model":MODEL, "git_sha":run_meta["git_sha"], "simulated":run_meta["simulation"],
-               "limits_cny":{"session":str(SESSION),"batch":str(BATCH)}}
+               "limits_cny":{"session":str(SESSION),"batch":run_meta.get("batch_limit_cny", str(BATCH))}}
     save(root/"summary.json", summary)
     manifest = root/"summary.sha256"
     with manifest.open("w", encoding="ascii") as stream:
@@ -471,7 +486,8 @@ def publish(root):
         stream.flush()
         os.fsync(stream.fileno())
     with (root/"private.sha256").open("w", encoding="ascii") as stream:
-        for case in CASES:
+        for row in rows:
+            case = row["case"]
             for path in sorted((root/case).glob("*")):
                 if path.is_file():
                     stream.write(f"{digest(path)}  {path.relative_to(root)}\n")
@@ -480,8 +496,9 @@ def publish(root):
     return rows
 
 async def run(args, *, transport=None, verify_checkout=None):
-    require(args.approve_paid == APPROVAL, "explicit_paid_approval_required")
-    require(args.model == MODEL and tuple(args.cases) == CASES, "model_or_scenarios_not_allowed")
+    require(args.approve_paid in SCOPES, "explicit_paid_approval_required")
+    cases, batch_limit = SCOPES[args.approve_paid]
+    require(args.model == MODEL and tuple(args.cases) == cases, "model_or_scenarios_not_allowed")
     require(os.name == "posix", "private_posix_directory_required")
     if transport is not None and verify_checkout is not None:
         revision = verify_checkout()
@@ -503,17 +520,17 @@ async def run(args, *, transport=None, verify_checkout=None):
     sync_directory(root.parent)
     batch_id = uuid.uuid4().hex
     save(root/"run.json", {"git_sha":revision, "base":BASELINE, "git_tree":tree,
-                           "batch_id":batch_id, "model":MODEL,
+                           "batch_id":batch_id, "model":MODEL, "scope":cases, "batch_limit_cny":str(batch_limit),
                            "entry_sha256":digest(Path(__file__)), "manifest_sha256":MANIFEST,
                            "seed_sha256":SEED, "policy_sha256":POLICY, "attempts_per_case":1,
                            "simulation":transport is not None})
     ledgers = []
-    for case in CASES:
+    for case in cases:
         save(root/f"{case}.json", {"case":case,"status":"NOT_RUN"})
     try:
-        for case in CASES:
+        for case in cases:
             slot = root/f"{case}.json"
-            if not can_start(ledgers):
+            if not can_start(ledgers, batch_limit):
                 save(slot, {"case":case, "status":"BLOCKED", "reason":"batch_budget_denied"})
                 break
             save(slot, {"case":case, "status":"STARTED"})
@@ -523,7 +540,9 @@ async def run(args, *, transport=None, verify_checkout=None):
                 account = await run_case(case, inputs[case], seed, folder, args.seed.resolve(),
                                          args.policy.resolve(), key, batch_id, transport)
             except StopPilot as error:
-                save(slot, {"case":case,"status":"FAIL","reason":str(error)})
+                reason = str(error)
+                review = {"review_status":"NEEDS_REVIEW"} if reason == "refund_arrival_needs_review" else {}
+                save(slot, {"case":case,"status":"FAIL","reason":reason, **review})
                 break
             except Exception as error:
                 append(folder/"runner-errors.jsonl", {"error":type(error).__name__,"detail":str(error)})

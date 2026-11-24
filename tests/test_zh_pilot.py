@@ -42,7 +42,7 @@ def configured(tmp_path, seed, policy, manifest):
 
 
 class ScriptedHTTP:
-    def __init__(self, *, fault=None, c01_final=None, correct_revision=False):
+    def __init__(self, *, fault=None, c01_final=None, correct_revision=False, cases=pilot.CASES):
         self.requests = []
         self.fault = fault
         self.actions = {}
@@ -52,6 +52,7 @@ class ScriptedHTTP:
         self.confirmations = 0
         self.c01_final = c01_final
         self.correct_revision = correct_revision
+        self.cases = cases
 
     def text(self, value):
         return {"type":"text","text":value if isinstance(value,str) else json.dumps(value,ensure_ascii=False)}
@@ -91,7 +92,7 @@ class ScriptedHTTP:
             block = self.text({"intent":"order_status" if self.turn==3 else "refund","confidence":1})
         else:
             assert (body["temperature"],tokens)==(0.1,2048)
-            case = pilot.CASES[self.case-1]
+            case = self.cases[self.case-1]
             scenario = pilot.SCENARIOS[case]
             key = (case,self.turn)
             index = self.role_counts.get(key,0)
@@ -328,6 +329,8 @@ def test_refund_arrival_guard_checks_candidate_and_preserves_other_clauses(wordi
     (BAD_ARRIVAL, "candidate_claims_refund_arrival", False),
     (BAD_ARRIVAL, "candidate_claims_refund_arrival", True),
     ("款项可能已经到账。", "refund_arrival_needs_review", False),
+    ("退款到账情况：按固定政策，非礼品卡退款需 5 至 7 个工作日；实际是否已到账我这里尚未核实，无法确认。",
+     "refund_arrival_needs_review", False),
 ])
 def test_refund_arrival_stops_batch_after_c01(pilot_args, wording, failure, correct_revision):
     fake = ScriptedHTTP(c01_final=wording, correct_revision=correct_revision)
@@ -335,7 +338,10 @@ def test_refund_arrival_stops_batch_after_c01(pilot_args, wording, failure, corr
     results = invoke(pilot_args, fake, revision=revision)
     root = pilot_args.output
     folder = root/"C01"
-    assert results == [{"case":"C01", "status":"FAIL", "reason":failure}, {"case":"C03", "status":"NOT_RUN"}]
+    expected = {"case":"C01", "status":"FAIL", "reason":failure}
+    if failure == "refund_arrival_needs_review":
+        expected["review_status"] = "NEEDS_REVIEW"
+    assert results == [expected, {"case":"C03", "status":"NOT_RUN"}]
     assert read(root/"run.json")["simulation"] is True
     assert not (root/"C03").exists() and fake.case == fake.confirmations == 1
     assert read(root/"C03.json") == results[1]
@@ -371,6 +377,13 @@ def test_refund_arrival_stops_batch_after_c01(pilot_args, wording, failure, corr
     ({"model":"deepseek-v4-pro"},"model_or_scenarios_not_allowed"),
     ({"cases":("C03",)},"model_or_scenarios_not_allowed"),
     ({"cases":("C01","C01")},"model_or_scenarios_not_allowed"),
+    ({"approve_paid":None,"cases":pilot.C03_ONLY},"explicit_paid_approval_required"),
+    ({"approve_paid":"deepseek-flash:C03:CNY1.00","cases":pilot.C03_ONLY},"explicit_paid_approval_required"),
+    ({"approve_paid":pilot.C03_APPROVAL,"cases":pilot.CASES},"model_or_scenarios_not_allowed"),
+    ({"approve_paid":pilot.C03_APPROVAL,"cases":("C03","C03")},"model_or_scenarios_not_allowed"),
+    ({"approve_paid":pilot.C03_APPROVAL,"cases":("C01",)},"model_or_scenarios_not_allowed"),
+    ({"approve_paid":pilot.C03_APPROVAL,"cases":pilot.C03_ONLY,"model":"deepseek-v4-pro"},
+     "model_or_scenarios_not_allowed"),
 ])
 def test_reject_before_constructing_or_sending(tmp_path, change, reason):
     fake = ScriptedHTTP()
@@ -412,6 +425,48 @@ def test_real_entry_over_mock_http(pilot_args, fault):
     assert len(fake.requests)==sent
 
 
+def test_refund_arrival_heading_does_not_hide_factual_assertion():
+    wording = "退款到账情况：按固定政策，退款到账尚未核实。" + BAD_ARRIVAL
+    with pytest.raises(pilot.StopPilot, match="^candidate_claims_refund_arrival$"):
+        pilot.check_refund_arrival(wording, UNVERIFIED_ARRIVAL, final=True)
+
+
+@pytest.mark.parametrize("fault", [None, "missing_preview", "foreign", "duplicate", "usage"])
+def test_standalone_c03_real_entry_over_mock_http(pilot_args, fault):
+    args = pilot_args
+    args.approve_paid, args.cases = pilot.C03_APPROVAL, pilot.C03_ONLY
+    fake = ScriptedHTTP(cases=args.cases, fault=fault)
+    rows = invoke(args, fake)
+    root = args.output
+    folder = root/"C03"
+    assert [row["case"] for row in rows] == ["C03"]
+    assert rows == pilot.read_status(root)
+    assert not (root/"C01").exists() and not (root/"C01.json").exists()
+    assert read(root/"run.json")["scope"] == ["C03"]
+    assert read(root/"summary.json")["limits_cny"] == {"session":"0.50","batch":"0.50"}
+    assert [row["status"] for row in rows] == (["PASS"] if fault is None else ["FAIL"])
+    before = read(folder/"before.json")
+    after = read(folder/"after.json")
+    if fault is None:
+        assert fake.confirmations == 1
+        assert read(folder/"after-turn-1.json") == before
+        assert after == read(folder/"after-turn-2.json") == read(folder/"after-turn-3.json")
+        assert after == pilot.expected_state("C03", before)
+    elif fault in {"missing_preview", "foreign", "usage"}:
+        assert fake.confirmations == 0 and after == before
+    else:
+        assert rows[0]["reason"] == "unexpected_or_duplicate_write"
+        assert fake.confirmations == 1 and after == pilot.expected_state("C03", before)
+    with sqlite3.connect((folder/"retail.sqlite").as_uri()+"?mode=ro", uri=True) as store:
+        assert store.execute("SELECT kind, order_id FROM action_operations").fetchall() == (
+            [("return", pilot.SCENARIOS["C03"].order)] if fault in {None, "duplicate"} else [])
+    sent = len(fake.requests)
+    assert sent == 1 if fault == "usage" else sent > 1
+    with pytest.raises(pilot.StopPilot, match="batch_already_claimed"):
+        invoke(args, fake)
+    assert len(fake.requests) == sent
+
+
 def test_interrupted_batch_not_resumed(tmp_path, monkeypatch):
     path = tmp_path/"claimed"
     path.mkdir()
@@ -450,6 +505,7 @@ def test_real_budget_blocks_before_http_and_counts_in_flight(tmp_path):
     asyncio.run(send())
     assert not fake.requests and len(ledger.entries()) == 1
     assert pilot.can_start([ledger.path])
+    assert not pilot.can_start([ledger.path], batch_limit=pilot.SESSION)
     ledger.reserve("held",{"model":pilot.MODEL,"max_tokens":200})
     used, reserved = pilot.ledger_totals([ledger.path])
     assert used > 0 and reserved > 0
