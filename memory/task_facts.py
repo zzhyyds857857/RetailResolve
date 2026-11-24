@@ -18,6 +18,12 @@ logger = logging.getLogger(__name__)
 KINDS = ("goal", "order", "item", "variant", "payment", "address", "reason", "preference", "background")
 MAX_OPS = 12
 MAX_ACTIVE = 40
+_OPERATION_FIELDS = {
+    "add": {"kind", "subject", "value", "quote"},
+    "unresolved": {"kind", "subject", "value", "quote"},
+    "supersede": {"id", "value", "quote"},
+    "retract": {"id", "quote"},
+}
 
 _SYSTEM = """You maintain a ledger of facts the customer has stated in a retail support conversation.
 Given the current ledger, the agent's previous message and the customer's latest message, propose changes caused by the latest message only.
@@ -55,32 +61,42 @@ def apply_ops(facts: List[Dict[str, Any]], ops: Dict[str, Any], message: str, tu
     facts = [dict(f) for f in facts]
     by_id = {f["id"]: f for f in facts}
     accepted, rejected = [], []
-    items = [("add", op) for op in ops.get("add") or []] + [("unresolved", op) for op in ops.get("unresolved") or []] \
-        + [("supersede", op) for op in ops.get("supersede") or []] + [("retract", op) for op in ops.get("retract") or []]
-    for index, (action, op) in enumerate(items[:MAX_OPS]):
+    items = []
+    for action in _OPERATION_FIELDS:
+        batch = ops.get(action, [])
+        if not isinstance(batch, list):
+            rejected.append({"action": action, "op": batch, "reason": "malformed_operations"})
+            continue
+        items.extend((action, op) for op in batch[:MAX_OPS - len(items)])
+
+    for index, (action, op) in enumerate(items):
+        fields = _OPERATION_FIELDS[action]
+        required = fields - {"subject"}
         reason = ""
-        if not isinstance(op, dict):
+        if (not isinstance(op, dict)
+                or not required <= op.keys() <= fields
+                or any(not isinstance(value, str) for value in op.values())):
             reason = "malformed"
-        elif not quoted(op.get("quote", ""), message):
+        elif not quoted(op["quote"], message):
             reason = "quote_not_in_message"
-        elif action in {"supersede", "retract"} and by_id.get(op.get("id"), {}).get("status") not in {"active", "unresolved"}:
+        elif action in {"supersede", "retract"} and by_id.get(op["id"], {}).get("status") not in {"active", "unresolved"}:
             reason = "unknown_or_inactive_fact"
-        elif action in {"add", "unresolved"} and op.get("kind") not in KINDS:
+        elif action in {"add", "unresolved"} and op["kind"] not in KINDS:
             reason = "bad_kind"
-        elif action != "retract" and not (0 < len(str(op.get("value") or "")) <= 240):
+        elif action != "retract" and not (0 < len(op["value"]) <= 240):
             reason = "bad_value"
         if reason:
             rejected.append({"action": action, "op": op, "reason": reason})
             continue
-        quote = str(op["quote"])[:240]
+        quote = op["quote"][:240]
         if action == "retract":
             by_id[op["id"]].update(status="retracted", ended_turn=turn, end_quote=quote)
         else:
-            old = by_id.get(op.get("id")) if action == "supersede" else None
-            fact = {"id": _fact_id(turn, index, str(op["value"])), "turn": turn,
+            old = by_id[op["id"]] if action == "supersede" else None
+            fact = {"id": _fact_id(turn, index, op["value"]), "turn": turn,
                     "kind": old["kind"] if old else op["kind"],
                     "subject": str((old or op).get("subject") or "")[:80],
-                    "value": str(op["value"])[:240], "quote": quote,
+                    "value": op["value"][:240], "quote": quote,
                     "status": "unresolved" if action == "unresolved" else "active", "supersedes": old["id"] if old else None}
             if old:
                 old.update(status="superseded", ended_turn=turn, superseded_by=fact["id"])
@@ -133,8 +149,13 @@ async def extract(client: Any, model: str, facts: List[Dict[str, Any]], previous
         if getattr(response, "stop_reason", "end_turn") != "end_turn":
             return None
         text = extract_text_content(response.content)
-        match = re.search(r"\{.*\}", text, re.S)
-        ops = json.loads(match.group(0) if match else text)
+        try:
+            ops = json.loads(text)
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*\}", text, re.S)
+            if match is None:
+                raise
+            ops = json.loads(match.group(0))
         return ops if isinstance(ops, dict) else None
     except Exception as ex:
         from agents.agent_orchestrator import _stop_exception
