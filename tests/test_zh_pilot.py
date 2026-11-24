@@ -133,6 +133,89 @@ def invoke(args, fake, *, revision=pilot.BASELINE):
                                   verify_checkout=lambda:revision))
 
 
+@pytest.fixture
+def checkout_gate(tmp_path, monkeypatch):
+    source = tmp_path/"source"
+    source.mkdir()
+    checkout = tmp_path/"execution"
+
+    def git(path, *args):
+        return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+
+    git(source, "init")
+    git(source, "config", "user.name", "Pilot Test")
+    git(source, "config", "user.email", "pilot@example.com")
+    git(source, "config", "commit.gpgsign", "false")
+    files = ("agents/retail_runtime.py", "agents/retail_refund_arrival.py", "evaluation/retail_ledger.py",
+             "evaluation/harness/zh_pilot.py", "uv.lock")
+    for name in files:
+        path = source/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("baseline\n")
+    (source/".gitignore").write_text("__pycache__/\n")
+    git(source, "add", ".")
+    git(source, "commit", "-m", "runtime baseline")
+    monkeypatch.setattr(pilot, "BASELINE", git(source, "rev-parse", "HEAD"))
+    git(source, "worktree", "add", "--detach", str(checkout))
+    monkeypatch.setattr(pilot, "__file__", str(checkout/"evaluation/harness/zh_pilot.py"))
+    return checkout, lambda *args: git(checkout, *args)
+
+
+def test_trusted_checkout_pins_distinct_reviewed_execution_commit(checkout_gate):
+    checkout, git = checkout_gate
+    (checkout/"evaluation/harness/zh_pilot.py").write_text("reviewed admission update\n")
+    git("add", ".")
+    git("commit", "-m", "admission update")
+    head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    assert head != pilot.BASELINE and pilot.trusted_checkout(head, tree) == head
+    with pytest.raises(pilot.StopPilot, match="reviewed_sha_and_tree_required"):
+        pilot.trusted_checkout()
+    with pytest.raises(pilot.StopPilot, match="reviewed_sha_and_tree_required"):
+        pilot.trusted_checkout(head[:7], tree)
+    with pytest.raises(pilot.StopPilot, match="reviewed_sha_mismatch"):
+        pilot.trusted_checkout(pilot.BASELINE, tree)
+    with pytest.raises(pilot.StopPilot, match="reviewed_tree_mismatch"):
+        pilot.trusted_checkout(head, "a"*40)
+
+
+@pytest.mark.parametrize("name", [
+    "agents/retail_runtime.py", "agents/retail_refund_arrival.py", "evaluation/retail_ledger.py", "uv.lock",
+])
+def test_trusted_checkout_rejects_committed_runtime_change(checkout_gate, name):
+    checkout, git = checkout_gate
+    (checkout/name).write_text("unapproved runtime change\n")
+    git("add", ".")
+    git("commit", "-m", "runtime change")
+    with pytest.raises(pilot.StopPilot, match="runtime_differs_from_baseline"):
+        pilot.trusted_checkout(git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}"))
+
+
+@pytest.mark.parametrize("state", ["tracked", "staged", "untracked", "ignored", "assume-unchanged", "skip-worktree"])
+def test_trusted_checkout_rejects_dirty_or_hidden_worktree(checkout_gate, state):
+    checkout, git = checkout_gate
+    head, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+    tracked = "agents/retail_runtime.py"
+    name = {"untracked":"sitecustomize.py", "ignored":"agents/__pycache__/retail_runtime.pyc"}.get(state, tracked)
+    path = checkout/name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if state in {"assume-unchanged", "skip-worktree"}:
+        git("update-index", "--"+state, tracked)
+    path.write_text("local change\n")
+    if state == "staged":
+        git("add", name)
+    with pytest.raises(pilot.StopPilot, match="checkout_dirty"):
+        pilot.trusted_checkout(head, tree)
+
+
+def test_mock_checkout_bypass_is_not_available_without_mock_transport(tmp_path, monkeypatch):
+    args = NS(approve_paid=pilot.APPROVAL, model=pilot.MODEL, cases=pilot.CASES,
+              reviewed_sha=None, reviewed_tree=None, output=tmp_path/"new")
+    monkeypatch.setattr(pilot, "provider_key", lambda _: pytest.fail("must reject before reading a key"))
+    with pytest.raises(pilot.StopPilot, match="reviewed_sha_and_tree_required"):
+        asyncio.run(pilot.run(args, verify_checkout=lambda: pytest.fail("must not bypass real checkout gate")))
+    assert not args.output.exists()
+
+
 @pytest.mark.parametrize("wording", [
     BAD_ARRIVAL,
     "款项到账了。",

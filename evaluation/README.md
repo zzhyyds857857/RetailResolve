@@ -79,9 +79,42 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 
 默认拒绝付费执行。操作员明确批准 DeepSeek `deepseek-flash`、C01 与 C03 各一次、每例 ¥0.50、合计 ¥1.00 后，才可传入下列授权参数。使用 WSL 或 Linux 原生 Git 检出和私有 Linux 输出目录。配置文件只读取 `LLM_MODEL`、`ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY`，需指向 `https://api.deepseek.com/anthropic`。种子、政策和已冻结的本地 `C01-C12-v1.md` 通过 SHA-256 校验。
 
+运行时基线为 `6f2af5227892f435e231de613b12b81e8a7b1a5f`（树 `930d4e7fb590969b1865ad4b870eaa7593845ee9`，与已验收的 PR #31 候选 `093accb018c0e0acc8fad533cce7b8cb7e1fb92f` 一致）。`ad0a0f7e45fee2dfd1ae596530abfd281cee85f5` 仅是历史基线，旧批次证据不变。运行时比较保护整个仓库，仅准入入口、此说明和测试可与基线不同；其中入口仍受完整执行 SHA 和树约束。账本、退款判断、`retail_runtime.py` 和依赖锁均不得偏离基线。
+
+人工审查合并结果后，从**外部审查记录**填写实际执行提交和树的两个完整 SHA；不要从当前 `HEAD` 或最新 `main` 自动生成允许值。如果 squash 产生新提交，重新核对其树与已审候选一致，再固定新提交。在 WSL 原生 Linux 文件系统使用干净的独立 Git 工作树（包括无忽略文件和字节码缓存）；依赖、资产、配置和输出都在树外。用可信 uv 和 Python 3.12、已准备的 uv 离线缓存与私有目录，先执行只读检查（不需要凭证或批准）：
+
 ```bash
-uv run --locked --offline python -B -m evaluation.harness.zh_pilot \
-  --config /private/deepseek.env --manifest /private/C01-C12-v1.md \
+set -eu
+reviewed_sha='<人工审定的完整执行提交 SHA>'
+reviewed_tree='<人工审定的完整执行树 SHA>'
+cd /private/reviewed-checkout
+umask 077
+reviewed_git() {
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/private/pilot-home \
+    git --no-replace-objects -c core.fsmonitor=false -c core.untrackedCache=false "$@"
+}
+test "$(reviewed_git rev-parse HEAD)" = "$reviewed_sha"
+test "$(reviewed_git rev-parse 'HEAD^{tree}')" = "$reviewed_tree"
+checkout_status=$(reviewed_git status --porcelain=v1 --untracked-files=all --ignored=matching --ignore-submodules=none)
+index_entries=$(reviewed_git ls-files -v)
+test -z "$checkout_status"
+printf '%s\n' "$index_entries" | awk '!/^H / { exit 1 }'
+pilot() {
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/private/pilot-home \
+    UV_PROJECT_ENVIRONMENT=/private/pilot-venv UV_CACHE_DIR=/private/uv-cache \
+    UV_PYTHON=/trusted/bin/python3.12 UV_PYTHON_DOWNLOADS=never \
+    PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+    /trusted/bin/uv run --locked --offline python -I -B -c \
+    'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("evaluation.harness.zh_pilot", run_name="__main__")' \
+    "$PWD" --reviewed-sha "$reviewed_sha" --reviewed-tree "$reviewed_tree" "$@"
+}
+pilot --check-checkout
+```
+
+`--offline` 只限制 uv 依赖获取，不会阻止 Python 发出模型请求。只有收到独立付费授权后，才在同一已审工作树中运行：
+
+```bash
+pilot --config /private/deepseek.env --manifest /private/C01-C12-v1.md \
   --seed /private/retail-assets/db.json --policy /private/retail-assets/policy.md \
   --output /private/batches/rr-c01-c03-approved \
   --approve-paid 'deepseek-flash:C01,C03:CNY1.00'
