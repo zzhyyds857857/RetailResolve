@@ -2,7 +2,7 @@
 
 [中文 README](../README.md) · [English README](../README.en.md)
 
-## 项目与复现
+## 当前轻量配置与结论
 
 | 文档 | 内容 |
 | --- | --- |
@@ -10,15 +10,17 @@
 | [本地运行](../README.md#本地运行) | Web、API、CLI 与环境配置 |
 | [真实模型演示](DEMO_ZH.md#真实模型录制) | DeepSeek 多 Agent 三轮案例、回放来源和 SHA-256 |
 | [确定性离线演示](DEMO_ZH.md#零费用复现) | 固定脚本录制、复现步骤和沙箱状态 |
-| [最终离线验收](FINAL_ACCEPTANCE.md) | 当前冻结提交、测试成绩、资产摘要及复现命令 |
-| [当前测试入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) | 完整与专项离线用例 |
-| [测试运行手册](TEST_RUNBOOK.md) | 各历史阶段的环境、步骤与判据 |
+| [评测方法](../evaluation/README.md) | 资产无关检查、离线汇总及带授权的历史试跑入口 |
+| [结果与局限](../evaluation/RESULTS.md) | 历史 τ²、离线回归和本阶段中文真实试跑分列 |
+| [最终阶段证据索引](EVIDENCE_INDEX.md#最终阶段中文试跑证据) | 工程冻结版本、三次原始判定、人工复核及校验摘要 |
+
+本阶段已冻结，播放录制不需要模型凭据或可选服务。本次文档整理不启用可选功能，也不重新执行历史评测。
 
 ## 历史与工程证据
 
-- [验收证据索引](EVIDENCE_INDEX.md) 记录版本、结果、环境、限制与维护者本地证据路径。
-- [历史测试报告](TEST_REPORT.md)、[覆盖矩阵](TEST_MATRIX.md)、[基线报告](baseline-test-report.md) 和 [τ² 历史成绩](../evaluation/RESULTS.md) 分别保留原验收口径。
-- [订单状态政策修复](ORDER_STATUS_POLICY_FIX.md)、[Request Plan 订单关联](REQUEST_PLAN_RECONCILIATION.md)、[Skill 审计](RETAIL_SKILL_AUDIT.md) 和 [Response Guard 工程报告](evidence-grounded-response-report.md) 记录专项约束。 [评测使用说明](../evaluation/README.md)
+- [历史离线验收](FINAL_ACCEPTANCE.md) 保留两个早期冻结版本的成绩、资源摘要与复现命令；[测试运行手册](TEST_RUNBOOK.md) 保留当时的步骤、判据和未执行计划。
+- [历史测试报告](TEST_REPORT.md)、[覆盖矩阵](TEST_MATRIX.md)、[接管基线](baseline-test-report.md) 保留各自的验收口径。
+- [订单状态政策修复](ORDER_STATUS_POLICY_FIX.md)、[Request Plan 订单关联](REQUEST_PLAN_RECONCILIATION.md)、[Skill 审计](RETAIL_SKILL_AUDIT.md) 和 [Response Guard 工程报告](evidence-grounded-response-report.md) 记录专项约束。
 
 ## 已知非阻塞技术债
 

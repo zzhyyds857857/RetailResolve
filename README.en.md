@@ -63,7 +63,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Visit `http://127.0.0.1:8010`. The built-in recording plays without model credentials, external seed data, Redis, ChromaDB, or a local retrieval model. Reruns use pinned τ² assets. Run `uv run --locked python -m evaluation.prepare_assets` to verify them and add `--download` for initial retrieval. [Reproduction commands](docs/FINAL_ACCEPTANCE.md#当前冻结版复现入口)
+Visit `http://127.0.0.1:8010`. The built-in recording plays without model credentials, external seed data, Redis, ChromaDB, or a local retrieval model. Reruns use pinned τ² assets. Run `uv run --locked python -m evaluation.prepare_assets` to verify them and add `--download` for initial retrieval. [Offline demo reproduction](docs/DEMO_ZH.md#零费用复现)
 
 Start the API with `uv run --locked python -m api.main`, which defaults to port `8000`. Add `--cli` for the terminal client. Live model sessions use explicit provider, model, and budget configuration. [Environment example](.env.example)
 
@@ -81,7 +81,7 @@ Development and paid evaluation for this stage are frozen at [`a7e950b82c518598c
 
 The earlier business freeze at [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) recorded **329 passed, 1 skipped, and 0 failed** in the full WSL pytest suite. The skipped test requires a Windows memory API. Coverage includes Technical tool and context isolation, retail routing, seven transaction writes, Task 11, and the fixed Chinese demo. The 162 paired routing records are deterministic scripted tests. These are historical results for that commit, not new test results for the final-stage freeze. [Offline acceptance](docs/FINAL_ACCEPTANCE.md)
 
-The `main` commit that merged the final acceptance documentation is `28804420ebc6b17d206d98d637ad201133654368`. The business freeze and documentation commit are recorded separately. [Historical evidence index](docs/EVIDENCE_INDEX.md)
+The documentation for that earlier acceptance was merged at `28804420ebc6b17d206d98d637ad201133654368`; it is not the current `main` revision. [Historical evidence index](docs/EVIDENCE_INDEX.md)
 
 ## Documentation
 

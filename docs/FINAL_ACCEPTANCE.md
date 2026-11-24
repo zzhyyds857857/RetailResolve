@@ -1,6 +1,8 @@
 # RetailResolve 最终离线验收
 
-## 当前业务冻结版本
+本页保留早期离线验收，不代表当前轻量配置的重新验收。最终阶段版本与真实试跑另见[证据索引](EVIDENCE_INDEX.md#最终阶段中文试跑证据)和[评测结果](../evaluation/RESULTS.md#中文真实模型试跑)。
+
+## 历史业务冻结版本 41467fb
 
 本轮离线验收在 Asia/Shanghai 时间 2026-11-17 23:58 至 2026-11-18 00:16 执行。被测业务代码为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，即 [PR #23](https://github.com/zzhyyds857857/RetailResolve/pull/23) 人工合入后的 `main`。其 Git tree 为 `22453549f928394b4d917f73c2e8237b8f640cb5`，与已审查的候选提交 `f4bcef59e7a3c0db66cd7099f66a4049cbd0276e` 一致。文档 PR 的提交 SHA 单独记录。
 
@@ -34,7 +36,7 @@
 
 维护者本地证据目录为 `data/evaluation/final-main-41467fb-pr23/`。其中 `SHA256SUMS` 汇总测试日志、JUnit、探针脚本、路由矩阵、资产摘要及运行元数据，清单自身摘要为 `74723e566229a6734e6274e2708d66190b48965f6795dcae51e736dca909cb99`。可在该目录运行 `sha256sum -c SHA256SUMS`。PR #23 的原始前后矩阵与合并前检查分别保存在 `data/evaluation/retail-role-routing-9af66a4/` 和 `data/evaluation/final-review-pr23-f4bcef5/`。
 
-## 当前冻结版复现入口
+## 历史冻结版 41467fb 复现入口
 
 在干净的冻结提交上使用锁定依赖。预先准备完整的上游 `data/`，其中用户模拟器指南也是 τ² worker 启动所需的数据。把以下路径替换为本地路径，再执行离线测试。
 

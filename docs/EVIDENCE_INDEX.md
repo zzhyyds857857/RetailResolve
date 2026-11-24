@@ -40,7 +40,7 @@ C01 独立人工复核附录 SHA-256 为 `e117759a1496f3a37fb8054e9f1c24472c6c36
 
 ## 路径与完整性
 
-本地原始证据、SQLite、模型轨迹和失败复现按原路径原位归档。表中的 `data/evaluation/` 路径以维护者本地项目根目录为基准，由 Git 忽略。公开复现使用仓库中的测试、固定夹具、命令和录制。 [复现入口](FINAL_ACCEPTANCE.md#当前冻结版复现入口) · [固定中文录制](../web/replays/00-cancel-order-zh.jsonl) · [Task 11 夹具](../tests/data/retail_task11_replay.json)
+本地原始证据、SQLite、模型轨迹和失败复现按原路径原位归档。表中的 `data/evaluation/` 路径以维护者本地项目根目录为基准，由 Git 忽略。公开复现使用仓库中的测试、固定夹具、命令和录制。 [历史复现入口](FINAL_ACCEPTANCE.md#历史冻结版-41467fb-复现入口) · [固定中文录制](../web/replays/00-cancel-order-zh.jsonl) · [Task 11 夹具](../tests/data/retail_task11_replay.json)
 
 | 本地校验对象 | SHA-256 |
 | --- | --- |
