@@ -34,6 +34,7 @@ from agents.retail_support import (
 from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, retail_tool_scope, retail_tools
 from agents.retail_hooks import single_agent_hooks
 from agents.retail_response_guard import constrain_response
+from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
 from mcp_tools.retail_store import RetailStore, SupportStateError, withdrawal_targets
 from monitor import live_events
 from monitor.retail_metrics import observe_request
@@ -944,6 +945,8 @@ class RetailService:
                     )
                     if self.profile_enabled:
                         await self.memory.update_profile(client_user_id, conv_id)
+                except (BudgetExceeded, TurnRequestLimitExceeded):
+                    raise
                 except Exception as ex:
                     memory_error = f"写入记忆失败: {ex}"
                     logger.warning(memory_error)

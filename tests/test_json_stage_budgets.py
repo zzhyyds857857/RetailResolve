@@ -5,6 +5,7 @@
 把故障伪装成“无结果”或“评分失败”。这里固定各阶段的最低输出预算。
 """
 import asyncio
+from weakref import WeakValueDictionary
 import json
 from types import SimpleNamespace
 
@@ -198,6 +199,9 @@ def test_profile_json_has_output_budget():
         manager = object.__new__(MemoryManager)
         manager._client = client
         manager._model = "test-model"
+        manager._profile_enabled = True
+        manager._profile_locks = WeakValueDictionary()
+        manager._uncertain_profile_writes = {}
 
         async def fake_working_memory(user_id, conv_id):
             return [
@@ -208,17 +212,14 @@ def test_profile_json_has_output_budget():
             ]
 
         async def fake_profile(user_id):
-            return {}
+            return None
 
         class FakeProfile:
-            def delete(self, ids):
-                return None
-
-            def add(self, **kwargs):
+            def upsert(self, **kwargs):
                 return None
 
         manager._get_working_memory = fake_working_memory
-        manager._get_profile = fake_profile
+        manager._read_profile = fake_profile
         manager._profile = FakeProfile()
 
         await manager.update_profile("t8_user", "t8_conv")

@@ -14,16 +14,25 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import chromadb
 import redis.asyncio as redis
 from anthropic import AsyncAnthropic
-from chromadb.errors import InvalidCollectionException, NotFoundError, UniqueConstraintError
+from chromadb.errors import (
+    InvalidArgumentError,
+    InvalidCollectionException,
+    InvalidDimensionException,
+    NotFoundError,
+    UniqueConstraintError,
+)
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
 from redis.exceptions import RedisError
 
 from core.llm_utils import extract_text_content
+from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
+from memory.profile_validation import InvalidProfile, parse_profile
 from memory.redis_protocol import (
     APPEND,
     COMPRESS,
@@ -101,6 +110,16 @@ class MemoryContext:
         return "\n\n".join(parts)
 
 
+class _ProfileReadError(RuntimeError):
+    """Chroma did not return an authoritative profile result."""
+
+
+@dataclass(frozen=True)
+class _StoredProfile:
+    data: Dict[str, Any]
+    write_id: Optional[str]
+
+
 class MemoryManager:
     """Redis 工作记忆，加上 ChromaDB 情景记忆与用户画像。"""
 
@@ -137,6 +156,9 @@ class MemoryManager:
         self._collection_suffix = self._validate_identity(collection_suffix)
         self._cross_conv_history = bool(cross_conv_history)
         self._profile_enabled = bool(profile_enabled)
+        # Single writer runtime per namespace. Idle user locks are reclaimed.
+        self._profile_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._uncertain_profile_writes: dict[str, str] = {}
 
         self._redis = redis.from_url(redis_url, decode_responses=True)
 
@@ -211,22 +233,29 @@ class MemoryManager:
             await self._compress(user_id, conv_id, session_key)
 
     async def update_profile(self, user_id: str, conv_id: str) -> None:
-        """从最近消息中提取画像数据并存入 ChromaDB。"""
-        if not getattr(self, "_profile_enabled", True):
+        """Serialize read, extraction and persistence for this user."""
+        if not self._profile_enabled:
             return
-        messages = await self._get_working_memory(user_id, conv_id)
-        if not messages:
-            return
+        user_id = self._validate_identity(user_id)
+        lock = self._profile_locks.setdefault(user_id, asyncio.Lock())
+        async with lock:
+            try:
+                messages = await self._get_working_memory(user_id, conv_id)
+                if not messages:
+                    return
+                current = await self._read_profile(user_id)
+                pending = self._uncertain_profile_writes.get(user_id)
+                if pending:
+                    if current is None or current.write_id != pending:
+                        logger.warning("Profile update deferred while an earlier write is unconfirmed")
+                        return
+                    self._uncertain_profile_writes.pop(user_id)
 
-        current_profile = await self._get_profile(user_id)
-
-        text = self._safe_text(
-            "\n".join(f"{message.role.value}: {message.content}" for message in messages[-10:])
-        )
-        profile_ctx = (
-            json.dumps(current_profile, ensure_ascii=False) if current_profile else "{}"
-        )
-        prompt = f"""从以下对话和已有用户画像中提炼或更新用户偏好和关键实体，返回 JSON。
+                text = self._safe_text(
+                    "\n".join(f"{message.role.value}: {message.content}" for message in messages[-10:])
+                )
+                profile_ctx = json.dumps(current.data if current else {}, ensure_ascii=False)
+                prompt = f"""从以下对话和已有用户画像中提炼或更新用户偏好和关键实体，返回 JSON。
 对话:
 {text}
 
@@ -234,43 +263,69 @@ class MemoryManager:
 {profile_ctx}
 
 返回格式: {{"preferences": ["..."], "entities": {{"产品": [], "问题类型": []}}}}"""
-        prompt = self._safe_text(prompt)
+                prompt = self._safe_text(prompt)
+                response = await self._client.messages.create(
+                    model=self._model,
+                    max_tokens=2048,
+                    temperature=0.0,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                profile = parse_profile(extract_text_content(response.content))
+                await self._finish_profile_write(user_id, conv_id, profile)
+            except (BudgetExceeded, TurnRequestLimitExceeded):
+                raise
+            except _ProfileReadError as ex:
+                logger.warning("Profile update skipped after read failure: %s", ex)
+            except InvalidProfile as ex:
+                logger.warning("Profile update skipped because the document is invalid: %s", ex)
+            except Exception as ex:
+                logger.warning("Profile update failed: %s", ex)
 
+    async def _finish_profile_write(self, user_id: str, conv_id: str, profile: Dict[str, Any]) -> None:
+        # Cancelling an await on to_thread does not cancel the synchronous write.
+        # Keep the user lock until both the write and any readback have finished.
+        write = asyncio.create_task(self._write_profile(user_id, conv_id, profile))
+        cancelled = False
         try:
-            resp = await self._client.messages.create(
-                model=self._model,
-                # 画像提取偶尔会耗尽预算仍未输出 JSON，2048 留出更多空间。
-                max_tokens=2048,
-                temperature=0.0,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            raw = extract_text_content(resp.content)
-            start, end = raw.find("{"), raw.rfind("}") + 1
-            profile_data = json.loads(raw[start:end])
+            while True:
+                try:
+                    await asyncio.shield(write)
+                    return
+                except asyncio.CancelledError:
+                    if write.cancelled():
+                        raise
+                    cancelled = True
+        finally:
+            if cancelled:
+                raise asyncio.CancelledError
 
-            doc_id = self._profile_doc_id(user_id)
-            doc_text = self._safe_text(json.dumps(profile_data, ensure_ascii=False))
-
-            try:
-                await asyncio.to_thread(self._profile.delete, ids=[doc_id])
-            except Exception:
-                pass
-
+    async def _write_profile(self, user_id: str, conv_id: str, profile: Dict[str, Any]) -> None:
+        write_id = uuid4().hex
+        try:
             await asyncio.to_thread(
-                self._profile.add,
-                ids=[doc_id],
-                documents=[doc_text],
-                metadatas=[
-                    {
-                        "user_id": user_id,
-                        "conv_id": conv_id,
-                        "updated_at": datetime.now().isoformat(),
-                    }
-                ],
+                self._profile.upsert,
+                ids=[self._profile_doc_id(user_id)],
+                documents=[json.dumps(profile, ensure_ascii=False)],
+                metadatas=[{
+                    "user_id": user_id,
+                    "conv_id": conv_id,
+                    "updated_at": datetime.now().isoformat(),
+                    "profile_write_id": write_id,
+                }],
             )
-            logger.info(f"用户画像已更新: {user_id}")
+        except (InvalidArgumentError, InvalidCollectionException, InvalidDimensionException, NotFoundError) as ex:
+            logger.warning("Chroma rejected the profile write: %s", ex)
         except Exception as ex:
-            logger.warning(f"更新用户画像失败: {ex}")
+            self._uncertain_profile_writes[user_id] = write_id
+            try:
+                stored = await self._read_profile(user_id)
+            except (_ProfileReadError, InvalidProfile):
+                stored = None
+            if stored is not None and stored.write_id == write_id:
+                self._uncertain_profile_writes.pop(user_id)
+                logger.info("Profile write %s confirmed by readback after an error", write_id)
+            else:
+                logger.warning("Profile write %s is unconfirmed. Updates to this user are paused: %s", write_id, ex)
 
     async def get_context(
         self,
@@ -447,21 +502,39 @@ class MemoryManager:
                 break
 
     async def _get_profile(self, user_id: str) -> Dict[str, Any]:
-        """返回用户最近一次存储的画像。"""
+        """Read profile context without interrupting a conversation on storage errors."""
         try:
-            doc_id = self._profile_doc_id(user_id)
-            direct = await asyncio.to_thread(self._profile.get, ids=[doc_id])
-            if direct.get("documents"):
-                return json.loads(direct["documents"][0])
-
-            results = await asyncio.to_thread(
-                self._profile.get,
-                where={"user_id": user_id},
-            )
-            return self._latest_profile_from_results(results)
-        except Exception:
-            pass
+            profile = await self._read_profile(user_id)
+        except _ProfileReadError as ex:
+            logger.warning("Could not read profile context: %s", ex)
+        except InvalidProfile as ex:
+            logger.warning("Ignoring damaged stored profile: %s", ex)
+        else:
+            return profile.data if profile else {}
         return {}
+
+    async def _read_profile(self, user_id: str) -> Optional[_StoredProfile]:
+        doc_id = self._profile_doc_id(user_id)
+        try:
+            result = await asyncio.to_thread(
+                self._profile.get, ids=[doc_id], include=["documents", "metadatas"],
+            )
+        except Exception as ex:
+            raise _ProfileReadError(str(ex)) from ex
+        if not isinstance(result, dict):
+            raise InvalidProfile("invalid profile response")
+        ids, docs, metadata = (result.get(key) for key in ("ids", "documents", "metadatas"))
+        if ids == docs == metadata == []:
+            return None
+        if (ids != [doc_id] or not isinstance(docs, list) or len(docs) != 1
+                or not isinstance(metadata, list) or len(metadata) != 1):
+            raise InvalidProfile("incomplete profile record")
+        if metadata[0] is not None and not isinstance(metadata[0], dict):
+            raise InvalidProfile("invalid profile metadata")
+        write_id = (metadata[0] or {}).get("profile_write_id")
+        if write_id is not None and not isinstance(write_id, str):
+            raise InvalidProfile("invalid profile write ID")
+        return _StoredProfile(parse_profile(docs[0]), write_id)
 
     async def close(self) -> None:
         """关闭异步 Redis 连接。"""
@@ -586,32 +659,3 @@ class MemoryManager:
 
         merged = self._safe_text(f"{old_summary}\n{new_summary}").strip()
         return merged[-self.SUMMARY_MAX_CHARS :]
-
-    @staticmethod
-    def _latest_profile_from_results(results: Dict[str, Any]) -> Dict[str, Any]:
-        documents = results.get("documents") or []
-        metadatas = results.get("metadatas") or []
-        if not documents:
-            return {}
-
-        candidates: List[tuple[str, Dict[str, Any], str]] = []
-        for idx, doc in enumerate(documents):
-            if not doc:
-                continue
-            metadata = (
-                metadatas[idx]
-                if idx < len(metadatas) and isinstance(metadatas[idx], dict)
-                else {}
-            )
-            ts = str(metadata.get("updated_at") or metadata.get("ts") or "")
-            candidates.append((ts, metadata, doc))
-
-        if not candidates:
-            return {}
-
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        latest_doc = candidates[0][2]
-        try:
-            return json.loads(latest_doc)
-        except Exception:
-            return {}
