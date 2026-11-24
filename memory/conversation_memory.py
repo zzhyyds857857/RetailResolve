@@ -1,26 +1,36 @@
 """三层对话记忆。
 
-工作记忆使用 Redis，情景记忆和用户画像使用 ChromaDB。压缩按时间顺序保留
-最新消息；摘要生成或情景存储失败时绝不丢弃这些消息。
+工作记忆使用 Redis，情景记忆和用户画像使用 ChromaDB。压缩原子保留
+最新消息并登记待写的情景记忆，后续会话活动负责重试 Chroma 持久化。
 """
 import asyncio
 import hashlib
 import json
 import logging
 import os
-import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 import chromadb
 import redis.asyncio as redis
 from anthropic import AsyncAnthropic
+from chromadb.errors import InvalidCollectionException, NotFoundError, UniqueConstraintError
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
+from redis.exceptions import RedisError
+
 from core.llm_utils import extract_text_content
+from memory.redis_protocol import (
+    APPEND,
+    COMPRESS,
+    MAX_PENDING_EPISODES,
+    MEMORY_TTL_SECONDS,
+    RECENT_AFTER_COMPRESSION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +108,6 @@ class MemoryManager:
     COMPRESS_AT = 15
     HISTORY_TOP_K = 5
     SUMMARY_MAX_CHARS = 800
-    PROFILE_DOC_PREFIX = "user_profile:"
 
     def __init__(
         self,
@@ -124,13 +133,12 @@ class MemoryManager:
         # 零售模式注入受预算保护的客户端；旧调用保持原构造行为。
         self._client = client or AsyncAnthropic(**kwargs)
         self._model = model
-        self._key_prefix = str(key_prefix or "")
-        self._collection_suffix = str(collection_suffix or "")
+        self._key_prefix = self._validate_identity(key_prefix)
+        self._collection_suffix = self._validate_identity(collection_suffix)
         self._cross_conv_history = bool(cross_conv_history)
         self._profile_enabled = bool(profile_enabled)
 
         self._redis = redis.from_url(redis_url, decode_responses=True)
-        self._locks: Dict[Tuple[str, str], asyncio.Lock] = {}
 
         self._use_server = False
         try:
@@ -149,15 +157,30 @@ class MemoryManager:
                 settings=chromadb.Settings(anonymized_telemetry=False),
             )
 
+        target = ["http", chroma_host, chroma_port] if self._use_server else [
+            "persistent", str(Path(chroma_path).resolve())
+        ]
+        self._episode_target = json.dumps(target, separators=(",", ":"))
+        namespace = self._identity()
+        collection_id = hashlib.sha256(namespace.encode("ascii")).hexdigest()[:48]
         embedding_function = _MemoryEmbeddingFunction()
-        self._episodic = chroma.get_or_create_collection(
-            f"episodic{self._collection_suffix}",
-            embedding_function=embedding_function,
-        )
-        self._profile = chroma.get_or_create_collection(
-            f"user_profile{self._collection_suffix}",
-            embedding_function=embedding_function,
-        )
+        self._episodic = self._open_collection(chroma, f"memory-v2-e-{collection_id}", namespace, embedding_function)
+        self._profile = self._open_collection(chroma, f"memory-v2-p-{collection_id}", namespace, embedding_function)
+
+    @staticmethod
+    def _open_collection(chroma, name, namespace, embedding_function):
+        try:
+            collection = chroma.get_collection(name, embedding_function=embedding_function)
+        except (InvalidCollectionException, NotFoundError):
+            try:
+                collection = chroma.create_collection(
+                    name, metadata={"memory_namespace": namespace}, embedding_function=embedding_function,
+                )
+            except UniqueConstraintError:
+                collection = chroma.get_collection(name, embedding_function=embedding_function)
+        if (collection.metadata or {}).get("memory_namespace") != namespace:
+            raise RuntimeError("Chroma memory namespace mismatch")
+        return collection
 
     async def add_message(
         self,
@@ -167,43 +190,30 @@ class MemoryManager:
         content: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """在持有会话锁的情况下追加消息并按需压缩。"""
-        user_id = self._safe_text(user_id)
-        conv_id = self._safe_text(conv_id)
-        clean_metadata = {
-            self._safe_text(key): self._safe_metadata_value(value)
-            for key, value in (metadata or {}).items()
-        }
-        message = Message(
-            role=role,
-            content=self._safe_text(content),
-            metadata=clean_metadata,
+        """Append and advance the session version atomically."""
+        session_key = self._session_key(user_id, conv_id)
+        payload = json.dumps({
+            "role": role.value,
+            "content": self._safe_text(content),
+            "ts": datetime.now().isoformat(),
+            "metadata": {
+                self._safe_text(key): self._safe_metadata_value(value)
+                for key, value in (metadata or {}).items()
+            },
+        })
+        count = await self._redis.eval(
+            APPEND, 2, f"{session_key}:wm", f"{session_key}:version",
+            payload, uuid4().hex, MEMORY_TTL_SECONDS,
         )
-        key = self._wm_key(user_id, conv_id)
-
-        async with self._lock_for(user_id, conv_id):
-            await self._redis.lpush(
-                key,
-                json.dumps(
-                    {
-                        "role": message.role.value,
-                        "content": message.content,
-                        "ts": message.timestamp.isoformat(),
-                        "metadata": message.metadata,
-                    }
-                ),
-            )
-            await self._redis.expire(key, 86400)
-
-            if await self._redis.llen(key) >= self.COMPRESS_AT:
-                await self._compress_locked(user_id, conv_id)
+        # Retry existing entries before compression so a recovered Chroma frees capacity.
+        await self._flush_episodic(session_key)
+        if count >= self.COMPRESS_AT:
+            await self._compress(user_id, conv_id, session_key)
 
     async def update_profile(self, user_id: str, conv_id: str) -> None:
         """从最近消息中提取画像数据并存入 ChromaDB。"""
         if not getattr(self, "_profile_enabled", True):
             return
-        user_id = self._safe_text(user_id)
-        conv_id = self._safe_text(conv_id)
         messages = await self._get_working_memory(user_id, conv_id)
         if not messages:
             return
@@ -269,11 +279,11 @@ class MemoryManager:
         query: str = "",
     ) -> MemoryContext:
         """构造一次 Agent 请求使用的记忆上下文。"""
-        user_id = self._safe_text(user_id)
-        conv_id = self._safe_text(conv_id)
+        session_key = self._session_key(user_id, conv_id)
         query = self._safe_text(query)
-
-        recent = await self._get_working_memory(user_id, conv_id)
+        raws, summary, _ = await self._snapshot(session_key, self.WORKING_MAX - 1)
+        recent = self._decode_messages(raws)
+        await self._flush_episodic(session_key)
         history = await self._search_episodic(
             user_id,
             conv_id,
@@ -284,7 +294,6 @@ class MemoryManager:
             if getattr(self, "_profile_enabled", True)
             else {}
         )
-        summary = await self._redis.get(self._summary_key(user_id, conv_id)) or ""
 
         return MemoryContext(
             recent_messages=recent,
@@ -293,26 +302,24 @@ class MemoryManager:
             summary=summary,
         )
 
-    async def _compress(self, user_id: str, conv_id: str) -> None:
-        """在会话锁内压缩一个会话。"""
-        user_id = self._safe_text(user_id)
-        conv_id = self._safe_text(conv_id)
-        async with self._lock_for(user_id, conv_id):
-            await self._compress_locked(user_id, conv_id)
+    async def _snapshot(self, session_key: str, end: int = -1) -> tuple[list[str], str, Optional[str]]:
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.lrange(f"{session_key}:wm", 0, end)
+            pipe.get(f"{session_key}:summary")
+            pipe.get(f"{session_key}:version")
+            raws, summary, version = await pipe.execute()
+        return raws, summary or "", version
 
-    async def _compress_locked(self, user_id: str, conv_id: str) -> None:
-        """调用方已持有会话锁时，执行工作记忆压缩。"""
-        # 压缩会删除整个列表，因此必须检查所有待处理消息，
-        # 包括此前摘要失败留下的积压。
-        messages = await self._read_working_messages(
-            user_id, conv_id, limit=None
-        )
-        if len(messages) < self.COMPRESS_AT:
+    async def _compress(self, user_id: str, conv_id: str, session_key: str) -> None:
+        """Summarize outside Redis and commit only if the snapshot is still current."""
+        raws, old_summary, version = await self._snapshot(session_key)
+        if not version or len(raws) < self.COMPRESS_AT:
             return
-
-        to_compress = messages[:-5]
-        keep = messages[-5:]
-
+        outbox_key = f"{session_key}:outbox"
+        if await self._redis.hlen(outbox_key) >= MAX_PENDING_EPISODES:
+            logger.warning("Memory compression deferred because the outbox is full")
+            return
+        to_compress = self._decode_messages(raws[RECENT_AFTER_COMPRESSION:])
         text = self._safe_text(
             "\n".join(
                 f"{message.role.value}: {message.content}" for message in to_compress
@@ -336,51 +343,37 @@ class MemoryManager:
             logger.warning("生成摘要为空，保留工作记忆")
             return
 
-        summary_key = self._summary_key(user_id, conv_id)
-        old_summary = await self._redis.get(summary_key) or ""
         new_summary = await self._merge_summary(old_summary, summary)
-
-        stored = await self._store_episodic(user_id, conv_id, text, summary)
-        if stored is False:
-            logger.warning("存储情景记忆失败，保留工作记忆")
-            return
-
-        await self._redis.setex(summary_key, 86400, new_summary)
-
-        key = self._wm_key(user_id, conv_id)
-        await self._redis.delete(key)
-        for message in keep:
-            await self._redis.lpush(
-                key,
-                json.dumps(
-                    {
-                        "role": message.role.value,
-                        "content": message.content,
-                        "ts": message.timestamp.isoformat(),
-                        "metadata": message.metadata,
-                    }
-                ),
-            )
-        await self._redis.expire(key, 86400)
-        logger.info(
-            f"工作记忆压缩完成: {user_id}/{conv_id}，摘要 {len(summary)} 字"
+        batch_id = uuid4().hex
+        episode = json.dumps({
+            "target": self._episode_target,
+            "document": summary,
+            "metadata": {
+                "user_id": user_id,
+                "conv_id": conv_id,
+                "ts": datetime.now().isoformat(),
+                "full_text": text[:500],
+            },
+        })
+        committed = await self._redis.eval(
+            COMPRESS, 4, f"{session_key}:wm", f"{session_key}:summary",
+            f"{session_key}:version", outbox_key,
+            version, old_summary, len(raws), new_summary, batch_id, episode,
+            MEMORY_TTL_SECONDS, MAX_PENDING_EPISODES, RECENT_AFTER_COMPRESSION,
         )
+        if committed == 1:
+            await self._flush_episodic(session_key)
+        elif committed == 0:
+            logger.debug("Memory compression discarded a stale snapshot")
+        else:
+            logger.warning("Memory compression deferred because the outbox is full")
 
     async def _get_working_memory(self, user_id: str, conv_id: str) -> List[Message]:
-        """返回作为常规上下文窗口的最新消息。"""
-        return await self._read_working_messages(
-            user_id, conv_id, limit=self.WORKING_MAX
-        )
+        raws = await self._redis.lrange(self._wm_key(user_id, conv_id), 0, self.WORKING_MAX - 1)
+        return self._decode_messages(raws)
 
-    async def _read_working_messages(
-        self,
-        user_id: str,
-        conv_id: str,
-        limit: Optional[int],
-    ) -> List[Message]:
-        key = self._wm_key(user_id, conv_id)
-        end = -1 if limit is None else limit - 1
-        raws = await self._redis.lrange(key, 0, end)
+    @staticmethod
+    def _decode_messages(raws: list[str]) -> List[Message]:
         messages = []
         for raw in reversed(raws):
             data = json.loads(raw)
@@ -410,8 +403,8 @@ class MemoryManager:
                 n_results=self.HISTORY_TOP_K,
                 where={
                     "$and": [
-                        {"user_id": self._safe_text(user_id)},
-                        {"conv_id": self._safe_text(conv_id)},
+                        {"user_id": user_id},
+                        {"conv_id": conv_id},
                     ]
                 },
             )
@@ -420,7 +413,7 @@ class MemoryManager:
                 fallback = await self._query_episodic(
                     query_text,
                     n_results=self.HISTORY_TOP_K,
-                    where={"user_id": self._safe_text(user_id)},
+                    where={"user_id": user_id},
                 )
                 docs.extend(self._extract_docs(fallback))
             return self._dedupe_texts(docs)[: self.HISTORY_TOP_K]
@@ -428,39 +421,30 @@ class MemoryManager:
             logger.warning(f"情景记忆检索失败: {ex}")
             return []
 
-    async def _store_episodic(
-        self,
-        user_id: str,
-        conv_id: str,
-        text: str,
-        summary: str,
-    ) -> bool:
-        """存储压缩后的会话；失败返回 False，以便调用方保留消息。"""
+    async def _flush_episodic(self, session_key: str) -> None:
+        """Upsert committed episodes and acknowledge only the corresponding batch."""
+        outbox_key = f"{session_key}:outbox"
         try:
-            user_id = self._safe_text(user_id)
-            conv_id = self._safe_text(conv_id)
-            text = self._safe_text(text)
-            summary = self._safe_text(summary)
-            doc_id = hashlib.md5(
-                f"{user_id}{conv_id}{time.time()}".encode()
-            ).hexdigest()
-            await asyncio.to_thread(
-                self._episodic.add,
-                ids=[doc_id],
-                documents=[summary],
-                metadatas=[
-                    {
-                        "user_id": user_id,
-                        "conv_id": conv_id,
-                        "ts": datetime.now().isoformat(),
-                        "full_text": self._safe_text(text[:500]),
-                    }
-                ],
-            )
-            return True
-        except Exception as ex:
-            logger.warning(f"存储情景记忆失败: {ex}")
-            return False
+            pending = await self._redis.hgetall(outbox_key)
+        except RedisError as ex:
+            logger.warning("Could not read the memory outbox: %s", ex)
+            return
+
+        for batch_id, raw in pending.items():
+            try:
+                episode = json.loads(raw)
+                if episode["target"] != self._episode_target:
+                    continue
+                await asyncio.to_thread(
+                    self._episodic.upsert,
+                    ids=[batch_id],
+                    documents=[episode["document"]],
+                    metadatas=[episode["metadata"]],
+                )
+                await self._redis.hdel(outbox_key, batch_id)
+            except Exception as ex:
+                logger.warning("Memory episode remains pending: %s", ex)
+                break
 
     async def _get_profile(self, user_id: str) -> Dict[str, Any]:
         """返回用户最近一次存储的画像。"""
@@ -483,25 +467,32 @@ class MemoryManager:
         """关闭异步 Redis 连接。"""
         await self._redis.aclose()
 
-    def _lock_for(self, user_id: str, conv_id: str) -> asyncio.Lock:
-        key = (user_id, conv_id)
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[key] = lock
-        return lock
+    @staticmethod
+    def _validate_identity(value: str) -> str:
+        if not isinstance(value, str):
+            raise TypeError("Memory identities must be strings")
+        if "\x00" in value:
+            raise ValueError("Memory identities cannot contain NUL")
+        value.encode("utf-8")
+        return value
+
+    def _identity(self, *parts: str) -> str:
+        # Empty strings are literal identities. Preserve Unicode code points exactly.
+        return json.dumps(
+            [getattr(self, "_key_prefix", ""), getattr(self, "_collection_suffix", ""),
+             *(self._validate_identity(part) for part in parts)],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+
+    def _session_key(self, user_id: str, conv_id: str) -> str:
+        return f"memory:v2:session:{self._identity(user_id, conv_id)}"
 
     def _wm_key(self, user_id: str, conv_id: str) -> str:
-        return f"{getattr(self, '_key_prefix', '')}wm:{user_id}:{conv_id}"
-
-    def _summary_key(self, user_id: str, conv_id: str) -> str:
-        return f"{getattr(self, '_key_prefix', '')}summary:{user_id}:{conv_id}"
+        return f"{self._session_key(user_id, conv_id)}:wm"
 
     def _profile_doc_id(self, user_id: str) -> str:
-        return (
-            f"{self.PROFILE_DOC_PREFIX}"
-            f"{getattr(self, '_key_prefix', '')}{user_id}"
-        )
+        return f"memory:v2:profile:{self._identity(user_id)}"
 
     @staticmethod
     def _safe_text(value: Any) -> str:

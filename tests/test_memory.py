@@ -1,62 +1,86 @@
 import asyncio
+import json
+from collections import defaultdict
 from types import SimpleNamespace
 
+import pytest
+
 from memory.conversation_memory import MemoryManager, MsgRole
+from memory.redis_protocol import APPEND, COMPRESS
 
 
 class FakeRedis:
-    """最小异步 Redis 列表/键存储，LPUSH 的最新消息位于头部。"""
+    """In-memory substitute for service-level tests. Redis evaluates the scripts in integration tests."""
 
     def __init__(self):
-        self.lists = {}
+        self.lists = defaultdict(list)
         self.values = {}
-        self.expires = {}
-
-    async def lpush(self, key, value):
-        self.lists.setdefault(key, []).insert(0, value)
-        return len(self.lists[key])
+        self.hashes = defaultdict(dict)
 
     async def lrange(self, key, start, end):
-        items = self.lists.get(key, [])
-        if end == -1:
-            return items[start:]
-        return items[start : end + 1]
+        items = self.lists[key]
+        return items[start:] if end == -1 else items[start:end + 1]
 
-    async def llen(self, key):
-        return len(self.lists.get(key, []))
+    def pipeline(self, transaction):
+        assert transaction
+        redis = self
+        commands = []
 
-    async def expire(self, key, ttl):
-        self.expires[key] = ttl
-        return True
+        class Pipeline:
+            async def __aenter__(self):
+                return self
 
-    async def delete(self, *keys):
-        deleted = 0
-        for key in keys:
-            if key in self.lists:
-                del self.lists[key]
-                deleted += 1
-            if key in self.values:
-                del self.values[key]
-                deleted += 1
-        return deleted
+            async def __aexit__(self, *exc):
+                pass
 
-    async def get(self, key):
-        return self.values.get(key)
+            def get(self, key):
+                commands.append((redis.values.get, key))
 
-    async def setex(self, key, ttl, value):
-        self.values[key] = value
-        self.expires[key] = ttl
-        return True
+            def lrange(self, *args):
+                commands.append((None, args))
 
-    async def aclose(self):
-        return None
+            async def execute(self):
+                return [fn(key) if fn else await redis.lrange(*key) for fn, key in commands]
+
+        return Pipeline()
+
+    async def eval(self, operation, numkeys, *args):
+        keys = args[:numkeys]
+        if operation == APPEND:
+            working, version = keys
+            message, stamp, _ = args[numkeys:]
+            self.lists[working].insert(0, message)
+            self.values[version] = stamp
+            return len(self.lists[working])
+
+        assert operation == COMPRESS
+        working, summary, version, outbox = keys
+        stamp, prior, size, merged, batch, episode, _, capacity, keep = args[numkeys:]
+        if (self.values.get(version) != stamp or self.values.get(summary, "") != prior
+                or len(self.lists[working]) != size):
+            return 0
+        if len(self.hashes[outbox]) >= capacity:
+            return -1
+        self.hashes[outbox][batch] = episode
+        self.values.update({summary: merged, version: batch})
+        self.lists[working] = self.lists[working][:keep]
+        return 1
+
+    async def hlen(self, key):
+        return len(self.hashes[key])
+
+    async def hgetall(self, key):
+        return dict(self.hashes[key])
+
+    async def hdel(self, key, field):
+        self.hashes[key].pop(field, None)
 
 
 class FakeCollection:
     def __init__(self):
         self.added = []
 
-    def add(self, **kwargs):
+    def upsert(self, **kwargs):
         self.added.append(kwargs)
 
     def query(self, **kwargs):
@@ -73,7 +97,7 @@ class FilterCollection:
 
 
 class FailingCollection:
-    def add(self, **kwargs):
+    def upsert(self, **kwargs):
         raise RuntimeError("chroma unavailable")
 
 
@@ -115,7 +139,7 @@ def make_manager(redis_client=None, episodic=None, client=None):
     manager._profile = FakeCollection()
     manager._client = client or FakeAnthropic()
     manager._model = "test-model"
-    manager._locks = {}
+    manager._episode_target = "fake-test-backend"
     return manager
 
 
@@ -153,7 +177,7 @@ def test_compression_keeps_latest_five_in_ascending_order():
         "m13",
         "m14",
     ]
-    assert manager._redis.values["summary:user-1:conv-1"] == "摘要"
+    assert manager._redis.values[f"{manager._session_key('user-1', 'conv-1')}:summary"] == "摘要"
     assert len(manager._episodic.added) == 1
 
 
@@ -175,26 +199,19 @@ def test_concurrent_append_is_not_lost_during_compression():
         )
         await started.wait()
 
-        appended = asyncio.create_task(
-            manager.add_message("user-1", "conv-1", MsgRole.USER, "m15")
+        manager.COMPRESS_AT = 100
+        await asyncio.wait_for(
+            manager.add_message("user-1", "conv-1", MsgRole.USER, "m15"), timeout=1,
         )
-        await asyncio.sleep(0.01)
-
         release.set()
-        await asyncio.gather(compressing, appended)
+        await compressing
 
+        assert manager._episodic.added == []
         return await manager._get_working_memory("user-1", "conv-1")
 
     messages = asyncio.run(scenario())
 
-    assert [message.content for message in messages] == [
-        "m10",
-        "m11",
-        "m12",
-        "m13",
-        "m14",
-        "m15",
-    ]
+    assert [message.content for message in messages] == [f"m{index}" for index in range(16)]
 
 
 def test_summary_failure_preserves_working_memory():
@@ -212,7 +229,7 @@ def test_summary_failure_preserves_working_memory():
     assert [message.content for message in messages] == [
         f"m{index}" for index in range(15)
     ]
-    assert "summary:user-1:conv-1" not in manager._redis.values
+    assert f"{manager._session_key('user-1', 'conv-1')}:summary" not in manager._redis.values
     assert manager._episodic.added == []
 
 
@@ -229,12 +246,13 @@ def test_empty_summary_preserves_working_memory():
     messages = asyncio.run(scenario())
 
     assert len(messages) == 15
-    assert "summary:user-1:conv-1" not in manager._redis.values
+    assert f"{manager._session_key('user-1', 'conv-1')}:summary" not in manager._redis.values
     assert manager._episodic.added == []
 
 
-def test_episodic_storage_failure_preserves_working_memory():
+def test_episodic_storage_failure_preserves_pending_episode():
     manager = make_manager(episodic=FailingCollection())
+    session = manager._session_key("user-1", "conv-1")
 
     async def scenario():
         for index in range(15):
@@ -244,9 +262,10 @@ def test_episodic_storage_failure_preserves_working_memory():
         return await manager._get_working_memory("user-1", "conv-1")
 
     messages = asyncio.run(scenario())
-
-    assert len(messages) == 15
-    assert "summary:user-1:conv-1" not in manager._redis.values
+    assert [message.content for message in messages] == [f"m{index}" for index in range(10, 15)]
+    assert manager._redis.values[f"{session}:summary"] == "摘要"
+    pending, = manager._redis.hashes[f"{session}:outbox"].values()
+    assert json.loads(pending)["document"] == "摘要"
 
 
 def test_recovery_compresses_the_whole_backlog_after_summary_failure():
@@ -276,7 +295,7 @@ def test_recovery_compresses_the_whole_backlog_after_summary_failure():
             window,
             await manager._get_working_memory("user-1", "conv-1"),
             summary_prompts,
-            manager._redis.values.get("summary:user-1:conv-1"),
+            manager._redis.values.get(f"{manager._session_key('user-1', 'conv-1')}:summary"),
             list(manager._episodic.added),
         )
 
@@ -297,3 +316,22 @@ def test_recovery_compresses_the_whole_backlog_after_summary_failure():
     assert expected_input in recovery_prompt
     assert summary == "恢复摘要"
     assert len(episodic) == 1
+
+
+def test_versioned_identity_keeps_components_and_unicode_distinct():
+    manager = make_manager()
+    identities = [
+        ("a:b", "c"), ("a", "b:c"), ("", "c"), ("a", ""),
+        ("é", "c"), ("e\u0301", "c"),
+    ]
+    assert len({manager._wm_key(*pair) for pair in identities}) == len(identities)
+    assert manager._wm_key("a:b", "c").startswith("memory:v2:session:")
+    first = manager._profile_doc_id("a")
+    manager._key_prefix = "a:"
+    assert manager._profile_doc_id("") != first
+
+
+@pytest.mark.parametrize("invalid", [None, 3, "label\0suffix", "\ud800"])
+def test_invalid_identity_is_rejected_without_coercion(invalid):
+    with pytest.raises((TypeError, ValueError)):
+        make_manager()._wm_key(invalid, "conversation")
