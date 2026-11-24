@@ -77,9 +77,13 @@ API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。�
 
 ## 验收与评测
 
+### 最终阶段与冻结
+
+工程开发和付费评测阶段在提交 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888) 冻结。三次中文正式试跑共收到 **40 次模型响应**，本地账本结算 **¥0.07333192**，三次原始自动评分均为 `FAIL`。独立人工复核记录了第二次 C01 的一次沙箱取消及退款登记，以及独立 C03 的一次部分退货登记，不改判自动结果，不合并计算成功率。这些记录不证明实际退款到账，也不属于上方演示或历史 τ² 成绩。 [结果与局限](evaluation/RESULTS.md#中文真实模型试跑) · [脱敏证据索引](docs/EVIDENCE_INDEX.md#最终阶段中文试跑证据)
+
 ### 最终离线验收
 
-业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。这份成绩归属于该冻结提交。真实模型演示与历史评测的口径见下节。 [最终验收](docs/FINAL_ACCEPTANCE.md)
+历史业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。这份成绩只归属于该历史提交，不是最终阶段冻结版本的新测试结果。 [离线验收](docs/FINAL_ACCEPTANCE.md)
 
 最终验收文档合并后的 `main` 为 `28804420ebc6b17d206d98d637ad201133654368`。业务冻结 SHA 和文档提交各自记录。
 

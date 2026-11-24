@@ -1,8 +1,8 @@
 # RetailResolve 验收证据索引
 
-业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)。最终验收文档合并后的 `main` 为 `28804420ebc6b17d206d98d637ad201133654368`。 [最终验收报告](FINAL_ACCEPTANCE.md)
+最终阶段的工程开发与付费评测冻结在 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888)，Git Tree 为 `de3824f96373d1fb8283cc6af2a790da1e6caed0`。更早的业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，其验收文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`。 [历史离线验收](FINAL_ACCEPTANCE.md)
 
-## 当前与近期验收
+## 历史离线工程验收
 
 | 批次与 Git SHA | 验证范围与结果 | 维护者本地原件 |
 | --- | --- | --- |
@@ -11,7 +11,21 @@
 | PR #22 候选 `9c92a5813792aff110f17b64a59889b5ce98be33` | WSL 离线，全量 **325 通过、1 跳过**。复现并验证 Technical 主辅角色的工具和上下文隔离，覆盖 compiled/window 与耳机续轮。首跑及修正后日志各自保留。 | `data/evaluation/technical-context-isolation-9c92a58/` 的 `before.log`、`full-first.log`、`full.log` 与 `full.xml` |
 | 历史冻结 `70280e45594c68bf84bb15d6cae3ad63d7e475e2` | WSL 离线全量 **317 通过、1 跳过**。包含该版本的 Windows Web 构建、浏览器中文回放与交易专项。 | `data/evaluation/final-main-70280e4-JjeVLW/` 的 `pytest-full.*`、资产清单和演示证据 |
 
-当前冻结和上述安全、路由验收采用脚本模型、真实本地 stdio MCP 与隔离 SQLite。真实语义分类、付费模型效果和生产系统仍待验证。历史真实试验只对应当时的代码、资产和题目。
+上述安全、路由验收采用脚本模型、真实本地 stdio MCP 与隔离 SQLite；不等于中文真实模型盲测或生产验收。结果只对应所列代码、资产和题目。
+
+## 最终阶段中文试跑证据
+
+这里只公开脱敏摘要与校验摘要，不分发原始模型响应、冻结输入、日志、数据库、账本、凭据或私有目录。Token、费用与自动／人工结果分列于[中文真实模型试跑](../evaluation/RESULTS.md#中文真实模型试跑)。
+
+| 批次 | 执行提交 | Git Tree | 原始 `summary.json` SHA-256 | 私有证据清单 `private.sha256` 的 SHA-256 |
+| --- | --- | --- | --- | --- |
+| 首次 C01 | `0c1209a1e1bbca62eb7c7eb12360427bfaf383de` | `7123c5e965a9a5460c950c1f91b9278b48d00bdf` | `f8f05947adcea77072ecf5d38385a945de5c4dcee2c6e457c79cdd1872d24793` | `d4369584a05ff1384f99290aa031b926a0971daae1a251112d7fc7cb8ac8983d` |
+| 第二次 C01 | `5fa7f4c4cbf5908aeafe86cda2b1d65019a4535e` | `33ec23e221fcee3ab85fc8211eaea4f1f05066d8` | `c55aff509586eeae27c20fc2ec797204697ea941a0d49210f49900c52cb39fac` | `f705d1505bccdd719764a712e5aef222f32edb1172f876ef875bb52fadf5a4dc` |
+| 独立 C03 | `a7e950b82c518598cb7b0756efea711bc42ba888` | `de3824f96373d1fb8283cc6af2a790da1e6caed0` | `6283f01f05586f87200db81d7abcce3c7d5a85d9a021484147ea83d2c64ee64f` | `d63a9f6256bf3b1d1f250b7f1bab42d895044ef9ea80ed9a2eb538793ef57da6` |
+
+C01 独立人工复核附录 SHA-256 为 `e117759a1496f3a37fb8054e9f1c24472c6c36d0670b7b7d0f50074daa63a43f`。复核对应第二次 C01 的记录，另以候选 `5be67839393c4ab535f95cdedf9bc6834b2550af`（树 `de3824f96373d1fb8283cc6af2a790da1e6caed0`）离线重放。包含 C03 人工复核的阶段报告 SHA-256 为 `771060d12ddce684113808d79535e131041f7d13c17fbaa337426f1d4876a231`。这些附录不是新的模型运行，不替代原始评分。
+
+私有备份建议：将三个原始批次目录（含各自校验清单）、C01 复核目录和 C03 阶段报告复制到独立的加密存储，保持相对目录和权限。不要把同级模型配置、凭据、虚拟环境或整个工作树打包；必要的复跑资产单独加密保存。复制后在备份内运行各自的 `sha256sum -c` 校验，并保留原件。不要将备份加入 Git。
 
 ## Web 工作台与真实模型演示
 
@@ -30,14 +44,14 @@
 
 | 本地校验对象 | SHA-256 |
 | --- | --- |
-| 当前冻结批次 `SHA256SUMS`（26 项） | `74723e566229a6734e6274e2708d66190b48965f6795dcae51e736dca909cb99` |
-| 当前冻结批次 `full.log` | `9bb0b5118abe26cde7357d82dd050c731c89387c6739fbf306b4b05dba476990` |
+| 历史冻结 `41467fb` 批次 `SHA256SUMS`（26 项） | `74723e566229a6734e6274e2708d66190b48965f6795dcae51e736dca909cb99` |
+| 历史冻结 `41467fb` 批次 `full.log` | `9bb0b5118abe26cde7357d82dd050c731c89387c6739fbf306b4b05dba476990` |
 | PR #23 候选 `full.log` | `0c6579f6dc2f3c110280d54b2ee8dbc44b5e2f74d6f46482dbd294f8f91626ab` |
 | PR #23 候选 `comparison-summary.json` | `ce17ba3f706c448158c4dc98ccea03c12962721838f4bf219fc2b8d51dfd67ae` |
 | PR #22 候选最终 `full.log` | `c733b8c90c1dfef20032d8e7c7f489cee367ad0e67c4a90670a78f485bfb74b7` |
 | 历史冻结 `70280e4` 批次 `pytest-full.log` | `bbe627e49eb55c79a4a61b26f0d96beef0c075a6774d67f2f3c0f59f526cb0f8` |
 
-可在当前冻结批次目录运行 `sha256sum -c SHA256SUMS`。固定 τ² 四份资产、录制和锁文件的摘要见验收报告。 [资产 SHA-256](FINAL_ACCEPTANCE.md#sha-256-证据清单)
+可在历史离线冻结批次目录运行 `sha256sum -c SHA256SUMS`。固定 τ² 四份资产、录制和锁文件的摘要见验收报告。 [资产 SHA-256](FINAL_ACCEPTANCE.md#sha-256-证据清单)
 
 ## 早期验证与评测
 
