@@ -123,3 +123,18 @@ pilot --config /private/deepseek.env --manifest /private/C01-C12-v1.md \
 C01 的状态、交易证据和账本均通过才启动 C03。原始响应、业务库和证据摘要存于批次私有目录。可审查后分享 `summary.json` 及 `summary.sha256`。同一路径已占用时拒绝再次运行，进程中断后用 `--inspect-output /private/batches/rr-c01-c03-approved` 读取槽位。应为同一次授权保留同一个批次路径。供应商最终账单仍需对账。
 
 零费用验收复用真实 SDK 的模拟 HTTP 传输。将 `ZH_PILOT_TEST_MANIFEST`、`HARNESS_SEED_PATH` 和 `HARNESS_POLICY_PATH` 指向原始冻结文件，执行 `uv run --locked --offline python -B -m pytest -q tests/test_zh_pilot.py`。
+
+### C03 独立授权与人工复核
+
+正常 C01/C03 批次仍须 C01 通过后才能启动 C03。若只审查 C03，应在已审版本通过 `pilot --check-checkout` 后，另取一次仅覆盖 C03（每例、整批均为 ¥0.50）的付费授权。用同一个 `pilot` 启动函数和原始冻结资产，但使用**全新且不存在**的批次路径：
+
+```bash
+pilot --cases C03 --approve-paid 'deepseek-flash:C03:CNY0.50' \
+  --config /private/deepseek.env --manifest /private/C01-C12-v1.md \
+  --seed /private/retail-assets/db.json --policy /private/retail-assets/policy.md \
+  --output /private/batches/rr-c03-standalone-approved
+```
+
+此入口不会创建 C01 槽位，不接续旧批次；C03 的确认、读写权限、幂等、用量对账及中断不重跑规则不变。不能用原 C01/C03 授权替代独立授权。
+
+`NEEDS_REVIEW` 是 `FAIL` 的辅助标记，不是通过状态。明确无证据的到账断言仍失败；对可疑到账小标题仅作保守的二次检查，唯一可疑命中来自该标题时转人工复核，不放行或修改 Guard。人工结论应另存附录，不改写原始批次结果、证据或后续场景准入。
