@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections import defaultdict
 from types import SimpleNamespace
+from weakref import WeakValueDictionary
 
 import pytest
 
@@ -335,3 +336,80 @@ def test_versioned_identity_keeps_components_and_unicode_distinct():
 def test_invalid_identity_is_rejected_without_coercion(invalid):
     with pytest.raises((TypeError, ValueError)):
         make_manager()._wm_key(invalid, "conversation")
+
+
+@pytest.mark.parametrize("raw", [
+    '[]', '[{"preferences":[],"entities":{}}]', '{"preferences":[]}',
+    '{"preferences":[],"entities":{},"unexpected":[]}',
+    '{"preferences":"scalar","entities":{}}',
+    '{"preferences":[1],"entities":{}}',
+    '{"preferences":[" "],"entities":{}}',
+    '{"preferences":[],"entities":{"products":"scalar"}}',
+    '{"preferences":[],"entities":{"products":[null]}}',
+    '{"preferences":[],"entities":{"products":["ok"],"products":["duplicate"]}}',
+    '{"preferences":["\\ud800"],"entities":{}}',
+    json.dumps({"preferences": ["a" * 201], "entities": {}}),
+    json.dumps({"preferences": ["x"] * 21, "entities": {}}),
+    json.dumps({"preferences": [], "entities": {"group": ["x"] * 21}}),
+    json.dumps({"preferences": [], "entities": {str(i): [] for i in range(11)}}),
+])
+def test_profile_rejects_invalid_shape_and_limits(raw):
+    from memory.profile_validation import InvalidProfile, parse_profile
+
+    with pytest.raises(InvalidProfile):
+        parse_profile(raw)
+
+
+def test_profile_accepts_existing_preference_and_entity_lists():
+    from memory.profile_validation import parse_profile
+
+    expected = {"preferences": ["用中文"], "entities": {"产品": ["earbuds"], "问题类型": []}}
+    assert parse_profile(json.dumps(expected)) == expected
+
+
+def test_profile_keeps_user_lock_until_cancelled_write_finishes():
+    from memory.conversation_memory import _StoredProfile
+
+    async def scenario():
+        manager = make_manager(client=FakeAnthropic(response='{"preferences":[],"entities":{}}'))
+        manager._profile_enabled = True
+        manager._profile_locks = WeakValueDictionary()
+        manager._uncertain_profile_writes = {}
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        reads = []
+        stored = None
+
+        async def read_profile(user_id):
+            reads.append(stored)
+            return stored
+
+        async def write_profile(user_id, conv_id, profile):
+            nonlocal stored
+            if conv_id == "first":
+                entered.set()
+                await release.wait()
+            stored = _StoredProfile(profile, conv_id)
+
+        manager._read_profile = read_profile
+        manager._write_profile = write_profile
+        for conv_id in ("first", "second"):
+            await manager.add_message("user", conv_id, MsgRole.USER, "synthetic")
+        first = asyncio.create_task(manager.update_profile("user", "first"))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        first.cancel()
+        second = asyncio.create_task(manager.update_profile("user", "second"))
+        try:
+            await asyncio.sleep(0)
+            assert reads == [None]
+            assert not first.done()
+        finally:
+            release.set()
+            results = await asyncio.gather(first, second, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+        assert results[1] is None
+        assert reads[1].write_id == "first"
+        assert stored.write_id == "second"
+        assert not any(lock.locked() for lock in manager._profile_locks.values())
+
+    asyncio.run(scenario())
