@@ -39,6 +39,7 @@ from agents.retail_tools import (
     retail_knowledge_tool,
     retail_tool_scope,
     retail_tools,
+    retail_v2_knowledge_tool,
 )
 from core.intent_recognizer import IntentRecognizer
 from core.skill_loader import SkillManager
@@ -51,6 +52,7 @@ from mcp_tools.knowledge_base import KnowledgeBase
 from mcp_tools.qwen_embedding import QwenEmbeddingFunction
 from mcp_tools.qwen_reranker import QwenReranker
 from mcp_tools.retail_client import RetailMCPClient
+from mcp_tools.retail_knowledge_v2 import CORPUS_ID as V2_CORPUS_ID, load_corpus as load_v2_corpus
 from mcp_tools.retail_store import RetailStore
 from mcp_tools.tool_manager import MCPToolManager, Tool
 from memory.conversation_memory import MemoryManager
@@ -436,6 +438,7 @@ class RetailRuntimeConfig:
     # 会话请求清单：每轮抽取用户提出的写操作请求，进度由业务事件推出（需 compiled 上下文）。
     # 小样本漏做写操作减半、安全不退步，成本约增一成半，默认开启。
     request_plan: bool = True
+    knowledge_corpus: str = ""
 
     @classmethod
     def from_env(cls) -> "RetailRuntimeConfig":
@@ -569,6 +572,7 @@ class RetailRuntimeConfig:
             enable_knowledge=enable_knowledge,
             embedding_model=_env_text("RETAIL_EMBEDDING_MODEL", "qwen").lower(),
             retrieval_mode=_env_text("RETAIL_RETRIEVAL_MODE", "hybrid").lower(),
+            knowledge_corpus=_env_text("RETAIL_KNOWLEDGE_CORPUS"),
             reranker_model=_env_text("RETAIL_RERANKER_MODEL", "qwen").lower(),
             retrieval_strategy=_env_text("RETAIL_RETRIEVAL_STRATEGY", "relevance").lower(),
             language=language,
@@ -644,10 +648,12 @@ class RetailRuntime:
             if self.config.enable_knowledge:
                 if self.tool_manager is None:
                     raise RuntimeError("启用知识检索但未构建工具管理器")
-                tools["search_knowledge_base"] = retail_knowledge_tool(
-                    self.tool_manager,
-                    support_enabled=self.config.support_enabled,
-                )
+                if self.config.knowledge_corpus == V2_CORPUS_ID:
+                    tools["search_knowledge_base"] = retail_v2_knowledge_tool(self.tool_manager)
+                else:
+                    tools["search_knowledge_base"] = retail_knowledge_tool(
+                        self.tool_manager, support_enabled=self.config.support_enabled,
+                    )
             if self.service.skill_library is not None:
                 # load_skill 在主进程本地执行，不经 MCP；只返回政策与流程文本。
                 spec = self.service.skill_library.tool_spec()
@@ -728,6 +734,11 @@ def build_retail_runtime(
         raise ValueError("未知RETAIL_RETRIEVAL_STRATEGY")
     if config.retrieval_strategy != "relevance" and config.reranker_model != "qwen":
         raise ValueError("实验覆盖策略需要本地Qwen重排")
+    if config.knowledge_corpus not in {"", V2_CORPUS_ID}:
+        raise ValueError("RETAIL_KNOWLEDGE_CORPUS 只能为留空或 retail-knowledge-v2")
+    if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
+        if config.support_enabled or config.language != "zh":
+            raise ValueError("Knowledge V2 目前用于中文基础知识，要求关闭旧 Support 工作流")
     encoder = QwenEmbeddingFunction() if config.enable_knowledge and config.embedding_model == "qwen" else None
     try:
         return _build_retail_runtime(config, encoder, client_factory=client_factory)
@@ -754,7 +765,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         (config.seed_path, "公开种子"),
         (config.policy_path, "固定政策"),
     ]
-    if config.enable_knowledge:
+    use_v2 = config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID
+    if config.enable_knowledge and not use_v2:
         required_files.append((config.knowledge_path, "冻结知识"))
     for path, label in required_files:
         if not path.is_file():
@@ -766,7 +778,10 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             f"固定政策哈希不一致: {policy_sha} != {EXPECTED_POLICY_SHA256}"
         )
     knowledge_rows = []
-    if config.enable_knowledge:
+    corpus_sha = None
+    if use_v2:
+        knowledge_rows, corpus_sha = load_v2_corpus()
+    elif config.enable_knowledge:
         knowledge_sha = _sha256_file(config.knowledge_path)
         if knowledge_sha != EXPECTED_KNOWLEDGE_SHA256:
             raise RuntimeError(
@@ -868,7 +883,13 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             collection_name=collection_name,
             load_demo_documents=False,
             embedding_function=encoder,
+            **({"v2_corpus_sha": corpus_sha} if use_v2 else {}),
         )
+        if use_v2:
+            expected_segments = len(knowledge_rows)
+            expected_ids = {row["evidence_id"] for row in knowledge_rows}
+            if not set(knowledge_base.list_ids()) <= expected_ids:
+                raise RuntimeError("Knowledge V2 集合包含未登记的证据 ID")
         incoming_rows = (
             list(knowledge_rows) + list(support_rows)
             if config.support_enabled

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import chromadb
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from mcp_tools.hybrid_retrieval import BM25Index, CANDIDATE_K, reciprocal_rank_fusion
+from mcp_tools.retail_knowledge_v2 import CORPUS_ID as V2_CORPUS_ID, collection_name as v2_collection_name
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,15 @@ def _embedding_cache_ready() -> bool:
     return all((folder / name).is_file() for name in _EMBEDDING_REQUIRED_FILES)
 
 
+def _minilm_cache_identity() -> str:
+    folder = Path(_ProjectEmbeddingFunction.DOWNLOAD_PATH) / "onnx"
+    identity = hashlib.sha256()
+    for name in _EMBEDDING_REQUIRED_FILES:
+        with (folder / name).open("rb") as model_file:
+            identity.update(name.encode() + b"\0" + hashlib.file_digest(model_file, "sha256").digest())
+    return "minilm-onnx-" + identity.hexdigest()
+
+
 class KnowledgeBase:
     """由 ChromaDB 服务或本地持久化支撑的 RAG 知识库。"""
 
@@ -63,6 +73,7 @@ class KnowledgeBase:
         collection_name: Optional[str] = None,
         load_demo_documents: bool = True,
         embedding_function: Optional[Any] = None,
+        v2_corpus_sha: Optional[str] = None,
     ):
         # 向量在客户端编码，Chroma 服务只存储和查询向量。
         self._use_server = False
@@ -95,6 +106,12 @@ class KnowledgeBase:
         self._collection_name = collection_name or self.COLLECTION_NAME
         identity = getattr(embedding_function, "identity", None)
         metadata = {"description": "OrderWeave RAG 知识库"}
+        if v2_corpus_sha is not None:
+            encoder_key = identity or _minilm_cache_identity()
+            self._collection_name = v2_collection_name(self._collection_name, v2_corpus_sha, encoder_key)
+            metadata.update(corpus_id=V2_CORPUS_ID, corpus_sha256=v2_corpus_sha, embedding_identity=encoder_key)
+        elif self._collection_name.startswith("rr-knowledge-v2-"):
+            raise ValueError("rr-knowledge-v2- 集合名由 Knowledge V2 保留")
         if identity:
             self._collection_name += embedding_function.collection_suffix
             if len(self._collection_name) > 63:
@@ -105,7 +122,13 @@ class KnowledgeBase:
             metadata=metadata,
             embedding_function=embedding_function,
         )
-        if identity and (self._collection.metadata or {}).get("embedding_identity") != identity:
+        stored_metadata = self._collection.metadata or {}
+        if v2_corpus_sha is not None and any(
+            stored_metadata.get(key) != metadata[key]
+            for key in ("corpus_id", "corpus_sha256", "embedding_identity")
+        ):
+            raise RuntimeError("已有集合的 Knowledge V2 语料或 Embedding 身份不符")
+        if identity and stored_metadata.get("embedding_identity") != identity:
             raise RuntimeError("已有集合的 Embedding 身份不符，拒绝读写且不会自动清理")
 
         if load_demo_documents and self._collection.count() == 0:

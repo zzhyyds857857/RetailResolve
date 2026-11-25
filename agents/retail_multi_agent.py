@@ -35,6 +35,7 @@ from agents.retail_tools import (
     RETAIL_STATE_TOOLS,
     RETAIL_SUPPORT_TECHNICAL_TOOLS,
     RETAIL_WRITE_TOOLS,
+    RetailV2KnowledgeTool,
     is_execution_attempt,
 )
 from agents.tools import validate_tool_input
@@ -189,8 +190,10 @@ class RetailRoleMixin:
 
     def _supporting_read_only(self) -> set[str]:
         allowed = set(RETAIL_READ_ONLY_TOOLS) | {"load_skill"}
-        if getattr(self, "support_enabled", False):
-            # 支持模式辅助商品角色仍需可用的适用检索。
+        if getattr(self, "support_enabled", False) or (
+            self.agent_type == AgentType.TECHNICAL
+            and isinstance(self.get_tools().get("search_knowledge_base"), RetailV2KnowledgeTool)
+        ):
             allowed.add("search_knowledge_base")
         return allowed
 
@@ -199,17 +202,25 @@ class RetailRoleMixin:
         allowed = set(self.retail_allowed_tools) | {"load_skill"}
         if not self._is_primary(req):
             allowed &= self._supporting_read_only()
-        return {
-            name: spec
-            for name, spec in self.get_tools().items()
-            if name in allowed
-        }
+        shared = self.get_tools()
+        tools = {name: spec for name, spec in shared.items() if name in allowed}
+        knowledge = shared.get("search_knowledge_base")
+        if isinstance(knowledge, RetailV2KnowledgeTool):
+            if self.agent_type == AgentType.TECHNICAL:
+                tools[knowledge.name] = replace(knowledge, handler=knowledge.public_product_handler)
+            elif self._is_primary(req) and self.agent_type in {AgentType.GENERAL, AgentType.BILLING}:
+                tools[knowledge.name] = knowledge
+        return tools
 
     def _loop_hooks(self, req: Request):
         return role_hooks(public_context_only=self.agent_type == AgentType.TECHNICAL)
 
     def _build_system_prompt(self, req: Request) -> str:
         prompt = super()._build_system_prompt(req)
+        knowledge = self._tools_for_request(req).get("search_knowledge_base")
+        if isinstance(knowledge, RetailV2KnowledgeTool):
+            prompt += ("\n可使用 search_knowledge_base 查阅公开 V2 资料。只引用直接适用的 evidence_id。"
+                       "没有足以支持结论的检索证据时说明无法核实。商品角色只查公开商品和明确适用的沙箱排障。")
         if getattr(req, "context_view", None) is None:
             return prompt
         # 主／辅身份决定工具集，放在 system 末尾：两种取值各自稳定缓存，不污染共享历史。

@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from agents.tools import (
+    AgentToolHandler,
     AgentToolSpec,
     build_shared_rag_tools,
     make_tool,
 )
-from agents.retail_support import support_evidence_applicable
+from agents.retail_support import analyze_message, support_evidence_applicable
+from mcp_tools.retail_knowledge_v2 import EARBUDS_ID, PAIRING_ISSUE, VERSION as KNOWLEDGE_V2_VERSION
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 from mcp_tools.retail_store import RetailStore, safe_calculate
 
@@ -118,6 +121,55 @@ def retail_knowledge_tool(
         properties,
         shared.handler,
         required=["query"],
+    )
+
+
+@dataclass(frozen=True)
+class RetailV2KnowledgeTool(AgentToolSpec):
+    public_product_handler: AgentToolHandler
+
+
+def retail_v2_evidence_applicable(item: Any, pairing: bool, products_only: bool = False) -> bool:
+    if (not isinstance(item, dict) or item.get("fallback") or item.get("degraded")
+            or item.get("language") != "zh" or item.get("policy_release") != KNOWLEDGE_V2_VERSION):
+        return False
+    scope = item.get("scope")
+    if scope == "earbuds_pairing":
+        return pairing
+    return scope == "public_catalog" or (scope == "retail_policy" and not products_only)
+
+
+_V2_EARBUDS_REFERENCE = re.compile(rf"(?<!\d){EARBUDS_ID}(?!\d)|\bwireless\s+earbuds\b", re.I)
+_V2_EARBUDS_RESET = re.compile(r"恢复出厂|出厂设置|恢复初始|重置耳机|耳机.{0,8}重置|factory[ -]?reset|hard[ -]?reset", re.I)
+
+
+def retail_v2_pairing_question(message: str) -> bool:
+    # A pairing symptom alone does not put requests for a factory reset in scope.
+    if not _V2_EARBUDS_REFERENCE.search(message) or _V2_EARBUDS_RESET.search(message):
+        return False
+    analysis = analyze_message(message)
+    return (analysis.scope_state == "active" and analysis.product_explicit
+            and analysis.issue == PAIRING_ISSUE)
+
+
+def retail_v2_knowledge_tool(tool_manager: Any) -> RetailV2KnowledgeTool:
+    def handler(products_only: bool) -> AgentToolHandler:
+        async def search(req, args):
+            # Applicability comes from the original turn, before query rewriting or ranking.
+            pairing = retail_v2_pairing_question(req.message)
+            shared = build_shared_rag_tools(
+                tool_manager,
+                filter_for_request=lambda _req, item: retail_v2_evidence_applicable(item, pairing, products_only),
+            )["search_knowledge_base"]
+            return await shared.handler(req, args)
+        return search
+
+    spec = retail_knowledge_tool(tool_manager)
+    return RetailV2KnowledgeTool(
+        name=spec.name, input_schema=spec.input_schema, handler=handler(False),
+        public_product_handler=handler(True),
+        description=("查阅公开零售 Knowledge V2，返回 evidence_id 与来源。只引用可直接支持回答的证据。"
+                     "结果为空、降级或证据不充分时说明无法核实。订单归属、实时商品和交易事实仍以业务工具为准。"),
     )
 
 

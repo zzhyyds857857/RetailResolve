@@ -141,6 +141,26 @@ logs/
 !/assets/web-console-after.png
 !/assets/real-model-demo-zh.gif
 
+# Public V2 files. Keep raw retrieval logs, utterances, and databases untracked.
+!/knowledge/
+/knowledge/*
+!/knowledge/retail_v2/
+/knowledge/retail_v2/*
+!/knowledge/retail_v2/README.md
+!/knowledge/retail_v2/entries.json
+!/knowledge/retail_v2/knowledge.jsonl
+!/knowledge/retail_v2/manifest.json
+!/knowledge/retail_v2/TAU2-LICENSE.txt
+!/knowledge/retail_v2/eval/
+/knowledge/retail_v2/eval/*
+!/knowledge/retail_v2/eval/dev.jsonl
+!/knowledge/retail_v2/eval/holdout.jsonl
+!/knowledge/retail_v2/eval/manifest.json
+!/evaluation/build_retail_knowledge_v2.py
+!/evaluation/retail_knowledge_v2_eval.py
+!/evaluation/retail_knowledge_v2_agent.py
+!/tests/test_retail_knowledge_v2.py
+
 # Offline GitHub Actions checks
 !/.github/
 /.github/*

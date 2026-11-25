@@ -44,6 +44,28 @@
 - C02 定向撤回问题待处理；未开展 C10-v2 Technical 隔离评测，未完成全量中文真实模型评测。历史离线 Technical 隔离证据不等于 C10-v2 已评测。
 - 未进行生产环境部署或真实支付集成。真实支付、退款到账、仓库收货、邮件送达以及供应商逐笔扣款均未核实。
 
+## 第一批可选配置验收
+
+2026-11-25 在实际合并提交 `b6ee7dbf7ff93e50e230f57a941854664deb2542`、Git Tree `51540cfd1f9f9bebf423856e59e05603a61af665` 完成可信本地沙箱验收。两组均采用 multi、LangGraph、compiled、on_demand，开启 Request Plan 和 Publish Revision，Thinking 为 disabled。G0 关闭 Memory、Task Facts、Profile，G4 开启三项。两组均关闭 Knowledge、Semantic Routing、Support。测试使用真实 Redis、HTTP Chroma、缓存 MiniLM、SQLite 和 stdio MCP。所有模型请求走 SDK 模拟 HTTP。真实 DeepSeek 请求 **0 次**，实际费用 **¥0**。
+
+| 验收证据 | 实测结果 |
+| --- | --- |
+| G0/G4 同输入对照 | 每组覆盖 10 项场景、33 轮和 3 笔相同的沙箱业务提交。G4 验证了压缩与重启召回、改口后的事实与计划、画像跨会话召回。两组覆盖本人查询、他人拒绝、两阶段确认、部分退货、旧操作拒绝、未知写入禁止盲重试和 Technical 主辅角色隔离。 |
+| 故障及边界专项 | 6 项故障回归和 7 项边界检查通过。交易提交后的预算停止保留真实确认及工具证据，重启后通过 MCP 核对状态。画像验证包含 16,384 字节往返、超限不覆盖和 Unicode。 |
+| 本地运行开销 | G0/G4 分别为 123/191 次模拟 HTTP 和 280.85/620.67 毫秒单轮中位数。RSS 快照分别为 183.30/428.32 MiB。数值对应这次同版对照。 |
+
+API 的请求体身份仅用于可信本地沙箱的逻辑隔离。Profile 每命名空间仅支持一个写入运行时，替换前应确认旧写请求已结束。服务端的发布边界是 SQLite 持久化，客户端收讫确认未纳入。Memory 通过 Outbox 恢复 Redis 与 Chroma 的最终一致性，恢复要求仍可访问对应 Chroma 端点或嵌入目录。此前实际合并版的预算停止和画像容量 **FAIL** 保留。C02 定向撤回 **NOT_TESTED**，已知缺陷仍保留。 [冻结证据索引](../docs/EVIDENCE_INDEX.md#第一批可选配置冻结证据)
+
+### 第二批可选配置状态
+
+| 功能 | 状态及边界 |
+| --- | --- |
+| Knowledge | **BLOCKED**。本轮定向查找未恢复匹配冻结 SHA-256 的原 29 段语料。独立合成夹具的 32 条有答案查询在真实 MiniLM 和 HTTP Chroma 上测得 Dense、BM25、Hybrid 的 Recall@5 分别为 62.50%、81.25%、90.63%。该批只验证底层检索，另有 8 条无答案查询单独统计。Agent 引用、拒答与交易安全专项仍待验收。 |
+| Semantic Routing | **BLOCKED**。缺语义分类工件和本地固定 Qwen Embedding 快照，真实分类快路径本轮 **NOT_TESTED**。 |
+| Support | **BLOCKED**。缺原 6 段资料及 manifest，完整支持流程本轮 **NOT_TESTED**。 |
+
+上述第二批状态记录原冻结资料的恢复结论。后续的公开 V2 有独立的语料与评测版本。 [Knowledge V2 评测方法](../knowledge/retail_v2/README.md#检索与-agent-复现)
+
 ## 如何测量自己的版本
 
 早期干净发布目录曾记录公开子集 139 项通过，无外网尝试；API 与 CLI 使用外部本地资产完成零模型启动检查。这是历史记录，不是最终冻结版本的重测结果，也不等于历史 804 项完整本地检查或真实对话验收。
