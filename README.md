@@ -87,6 +87,14 @@ API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。�
 
 上述历史验收的文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`，不是当前 `main` 的版本说明。
 
+### 第一批可选配置验收
+
+Memory、Task Facts、Profile 已在提交 [`b6ee7dbf7ff93e50e230f57a941854664deb2542`](https://github.com/zzhyyds857857/RetailResolve/commit/b6ee7dbf7ff93e50e230f57a941854664deb2542) 完成可信本地沙箱验收。G0/G4 使用同版代码和隔离数据，运行真实 Redis、HTTP Chroma、缓存 MiniLM、SQLite 和 stdio MCP。模型请求使用 SDK 模拟 HTTP，真实 DeepSeek 请求 0 次，实际费用 ¥0。Knowledge、Semantic Routing 和 Support 的完整验收仍受原始资产缺失阻塞。 [验收结果及边界](evaluation/RESULTS.md#第一批可选配置验收) · [证据索引](docs/EVIDENCE_INDEX.md#第一批可选配置冻结证据)
+
+### 可选公开知识库 V2
+
+V2 提供可逐字节复建的中文零售知识、商品目录与有限耳机沙箱说明。需要时通过显式配置选用。 [构建、来源和复现](knowledge/retail_v2/README.md)
+
 ### 历史验证与评测
 
 历史评测、分支候选和各批次原始日志分别绑定到被测版本。 [证据索引](docs/EVIDENCE_INDEX.md) · [历史测试报告](docs/TEST_REPORT.md)

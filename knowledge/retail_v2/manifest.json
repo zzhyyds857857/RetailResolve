@@ -1,0 +1,103 @@
+{
+  "corpus_id": "retail-knowledge-v2",
+  "evidence_ids": [
+    "RRV2.POL.IDENTITY",
+    "RRV2.POL.OWNERSHIP",
+    "RRV2.POL.CONFIRM",
+    "RRV2.POL.CANCEL",
+    "RRV2.POL.CANCEL_REFUND",
+    "RRV2.POL.MODIFY_ADDRESS",
+    "RRV2.POL.MODIFY_PAYMENT",
+    "RRV2.POL.MODIFY_ITEMS",
+    "RRV2.POL.MODIFIED_STATUS",
+    "RRV2.POL.RETURN",
+    "RRV2.POL.RETURN_DEST",
+    "RRV2.POL.EXCHANGE",
+    "RRV2.POL.DIFF",
+    "RRV2.POL.DEFAULT_ADDRESS",
+    "RRV2.POL.SIMULATED_HANDOFF",
+    "RRV2.FAQ.EXTERNAL",
+    "RRV2.FAQ.AMOUNT",
+    "RRV2.FAQ.FIND_ORDER",
+    "RRV2.FAQ.CANCEL_VS_RETURN",
+    "RRV2.FAQ.PAY_TYPES",
+    "RRV2.FAQ.PRODUCT_ITEM",
+    "RRV2.FAQ.PAYMENT_SCOPE",
+    "RRV2.FAQ.PREVIEW_CHANGE",
+    "RRV2.FAQ.ORDER_SCOPE",
+    "RRV2.FAQ.STATUS",
+    "RRV2.CAT.9924732112",
+    "RRV2.CAT.1075968781",
+    "RRV2.CAT.1656367028",
+    "RRV2.CAT.1762337868",
+    "RRV2.CAT.1801728040",
+    "RRV2.CAT.2524789262",
+    "RRV2.CAT.2696197613",
+    "RRV2.CAT.2985987096",
+    "RRV2.CAT.3377618313",
+    "RRV2.CAT.3801771308",
+    "RRV2.CAT.3821016478",
+    "RRV2.CAT.4354588079",
+    "RRV2.CAT.4760268021",
+    "RRV2.CAT.4768869376",
+    "RRV2.CAT.4794339885",
+    "RRV2.CAT.4635925001",
+    "RRV2.SUP.SCOPE",
+    "RRV2.SUP.PAIR01",
+    "RRV2.SUP.PAIR02",
+    "RRV2.SUP.PAIR03",
+    "RRV2.SUP.LIMITS"
+  ],
+  "files": {
+    "TAU2-LICENSE.txt": "e67c5aa0074dfcaefd3c3a1aedb94cb539234aecd15d5a972574e3200e6252fe",
+    "entries.json": "f00d97452fc8647e98e5b12f385cc6aa82ed1077dbf7d3271026453e45beea09",
+    "knowledge.jsonl": "aa88ee1cb8f52af4f423355ce4681a4af46bad59007341c3d1cf96a2c932e942"
+  },
+  "format": "retailresolve-knowledge-manifest-v1",
+  "scope_counts": {
+    "earbuds_pairing": 5,
+    "public_catalog": 16,
+    "retail_policy": 25
+  },
+  "segment_count": 46,
+  "sources": {
+    "retailresolve": {
+      "entries": "entries.json",
+      "license": "MIT",
+      "provenance": "README.md"
+    },
+    "tau2-retail": {
+      "assets": {
+        "LICENSE": {
+          "commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+          "license": "MIT",
+          "locator": "whole file",
+          "path": "LICENSE",
+          "sha256": "e67c5aa0074dfcaefd3c3a1aedb94cb539234aecd15d5a972574e3200e6252fe",
+          "source_id": "tau2-retail"
+        },
+        "db.json": {
+          "commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+          "license": "MIT",
+          "locator": "whole file",
+          "path": "data/tau2/domains/retail/db.json",
+          "sha256": "413a65160adbdb5fde0ffc0015c49b6d70250b10c18128de169b597af7766765",
+          "source_id": "tau2-retail"
+        },
+        "policy.md": {
+          "commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+          "license": "MIT",
+          "locator": "whole file",
+          "path": "data/tau2/domains/retail/policy.md",
+          "sha256": "2c9652afbce57d6e087768d37cda64d31c53d50b3e3225cfdb791bac66466467",
+          "source_id": "tau2-retail"
+        }
+      },
+      "commit": "fc0055dc4e0a316c3f83133267fbd6faaa770992",
+      "license": "MIT",
+      "license_notice_path": "TAU2-LICENSE.txt",
+      "repository": "https://github.com/sierra-research/tau2-bench"
+    }
+  },
+  "version": "2.0.0"
+}
