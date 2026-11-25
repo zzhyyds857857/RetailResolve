@@ -32,7 +32,7 @@ from redis.exceptions import RedisError
 
 from core.llm_utils import extract_text_content
 from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
-from memory.profile_validation import InvalidProfile, parse_profile
+from memory.profile_validation import InvalidProfile, parse_profile, serialize_profile
 from memory.redis_protocol import (
     APPEND,
     COMPRESS,
@@ -211,6 +211,8 @@ class MemoryManager:
         role: MsgRole,
         content: str,
         metadata: Optional[Dict[str, Any]] = None,
+        *,
+        compact: bool = True,
     ) -> None:
         """Append and advance the session version atomically."""
         session_key = self._session_key(user_id, conv_id)
@@ -229,7 +231,7 @@ class MemoryManager:
         )
         # Retry existing entries before compression so a recovered Chroma frees capacity.
         await self._flush_episodic(session_key)
-        if count >= self.COMPRESS_AT:
+        if compact and count >= self.COMPRESS_AT:
             await self._compress(user_id, conv_id, session_key)
 
     async def update_profile(self, user_id: str, conv_id: str) -> None:
@@ -271,7 +273,8 @@ class MemoryManager:
                     messages=[{"role": "user", "content": prompt}],
                 )
                 profile = parse_profile(extract_text_content(response.content))
-                await self._finish_profile_write(user_id, conv_id, profile)
+                document = serialize_profile(profile)
+                await self._finish_profile_write(user_id, conv_id, document)
             except (BudgetExceeded, TurnRequestLimitExceeded):
                 raise
             except _ProfileReadError as ex:
@@ -281,10 +284,10 @@ class MemoryManager:
             except Exception as ex:
                 logger.warning("Profile update failed: %s", ex)
 
-    async def _finish_profile_write(self, user_id: str, conv_id: str, profile: Dict[str, Any]) -> None:
+    async def _finish_profile_write(self, user_id: str, conv_id: str, document: str) -> None:
         # Cancelling an await on to_thread does not cancel the synchronous write.
         # Keep the user lock until both the write and any readback have finished.
-        write = asyncio.create_task(self._write_profile(user_id, conv_id, profile))
+        write = asyncio.create_task(self._write_profile(user_id, conv_id, document))
         cancelled = False
         try:
             while True:
@@ -299,13 +302,13 @@ class MemoryManager:
             if cancelled:
                 raise asyncio.CancelledError
 
-    async def _write_profile(self, user_id: str, conv_id: str, profile: Dict[str, Any]) -> None:
+    async def _write_profile(self, user_id: str, conv_id: str, document: str) -> None:
         write_id = uuid4().hex
         try:
             await asyncio.to_thread(
                 self._profile.upsert,
                 ids=[self._profile_doc_id(user_id)],
-                documents=[json.dumps(profile, ensure_ascii=False)],
+                documents=[document],
                 metadatas=[{
                     "user_id": user_id,
                     "conv_id": conv_id,
@@ -390,6 +393,8 @@ class MemoryManager:
                 messages=[{"role": "user", "content": prompt}],
             )
             summary = self._safe_text(extract_text_content(resp.content)).strip()
+        except (BudgetExceeded, TurnRequestLimitExceeded):
+            raise
         except Exception as ex:
             logger.warning(f"生成摘要失败，保留工作记忆: {ex}")
             return
@@ -654,6 +659,8 @@ class MemoryManager:
             merged = self._safe_text(extract_text_content(resp.content)).strip()
             if merged:
                 return merged[: self.SUMMARY_MAX_CHARS]
+        except (BudgetExceeded, TurnRequestLimitExceeded):
+            raise
         except Exception as ex:
             logger.warning(f"合并摘要失败，回退为截断拼接: {ex}")
 

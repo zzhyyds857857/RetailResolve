@@ -21,6 +21,7 @@ from langsmith import tracing_context
 from agents.agent_orchestrator import AgentResponse, AgentType, OrchestratorResult
 from agents.retail_handoff import RoleHandoff, RoleOutcome, build_role_handoff, role_outcome
 from agents.retail_support import analyze_message
+from mcp_tools.retail_domain import WRITE_KINDS
 from mcp_tools.retail_store import evaluate_confirmation
 from monitor import live_events
 
@@ -346,17 +347,27 @@ class RetailWorkflow:
         call = self._call.get()
         # 非等待点崩溃可能已完成写入：只读权威事件，不重跑 Agent 或工具。
         events = self.service.store.list_events(call["user"], call["conv"])
-        known = [e for e in events if e["event_type"] == "return_requested"]
-        # 返回仍处于准备或展示状态的记录
+        turn = self.service.store.current_turn(call["user"], call["conv"])
+        stop = next((event for event in reversed(events)
+                     if event["event_type"] == "turn_interrupted" and event["payload"]["turn"] == turn), None)
         pending = self.service.store.active_pending(call["user"], call["conv"])
         text = ("Execution was interrupted. Business records were checked; no tools were replayed. "
                 if self.service.language == "en" else "上次执行中断，已核对业务记录，本轮未重放工具。")
-        text += (f" Verified return operations: {len(known)}. Please query the order before continuing."
-                 if self.service.language == "en" else f"本会话已记录退货申请 {len(known)} 笔；请先查询订单核实后再继续。")
-        call["result"] = RetailTurnResult(response=text, success=False, agent_type=AgentType.RETAIL,
-                                        request_id=str(uuid.uuid4()),
-                                        turn=self.service.store.current_turn(call["user"], call["conv"]), latency_ms=0)
-        return self._step(state, "recover_result", phase="reconciled", waiting_reason="",
+        if stop:
+            kinds = {self.service.store.executed_event(kind) for kind in WRITE_KINDS.values()}
+            known = [e for e in events if stop["payload"]["first_event_id"] < e["event_id"] < stop["event_id"]
+                     and e["event_type"] in kinds]
+            text += (f" Verified committed operations before the stop: {len(known)}. Please query the order for details."
+                     if self.service.language == "en" else f"已核实中断前提交的操作 {len(known)} 笔，请查询订单核实详情。")
+        else:
+            known = [e for e in events if e["event_type"] == "return_requested"]
+            text += (f" Verified return operations: {len(known)}. Please query the order before continuing."
+                     if self.service.language == "en" else f"本会话已记录退货申请 {len(known)} 笔；请先查询订单核实后再继续。")
+        call["result"] = RetailTurnResult(response=text, success=bool(stop and known), agent_type=AgentType.RETAIL,
+                                        request_id=str(uuid.uuid4()), turn=turn, latency_ms=0)
+        # Interrupted role notes are drafts, even when their tool effects are durable.
+        roles = {**self._reset_roles(call), "role_result": {}} if stop else {}
+        return self._step(state, "recover_result", **roles, phase="reconciled", waiting_reason="",
                           pending_refs=[str(p["op_id"]) for p in pending], result={"verified_operations": len(known)})
 
     async def handle_turn(self, message, client_user_id, conv_id):

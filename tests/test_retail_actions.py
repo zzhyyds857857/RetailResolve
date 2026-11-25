@@ -182,3 +182,56 @@ def test_outside_change_after_display_still_blocks_execution(tmp_path, seed):
     store.begin_turn("u", "c")
     result = store.write_action("u", "c", "cancel_pending_order", args, YES)
     assert result.get("action_status") != "executed"
+
+
+def test_interrupted_turn_records_only_user_and_never_displays_preview(tmp_path, seed):
+    store = _store(tmp_path)
+    order, user = _order(seed, "pending")
+    _bind(store, seed, user["user_id"])
+    args = {"order_id": order["order_id"], "reason": "no longer needed"}
+    before = store.business_snapshot()
+    prepared = store.write_action("u", "c", "cancel_pending_order", args, "")
+    turn = store.current_turn("u", "c")
+    message = "Cancel this order."
+    rows = [{"role": "user", "kind": "user", "content": [{"type": "text", "text": message}]}]
+    stop = {"stage": "profile", "error_type": "BudgetStopExceeded", "first_event_id": 0}
+
+    for _ in range(2):
+        store.save_interrupted_turn("u", "c", turn, message, rows, stop)
+
+    pending, = store.active_pending("u", "c")
+    assert pending["op_id"] == prepared["op_id"] and pending["status"] == "prepared"
+    assert store.visible_history("u", "c") == [{"role": "user", "content": message}]
+    assert [row["kind"] for row in store.conversation_log("u", "c")] == ["user"]
+    assert [row["event_type"] for row in store.list_events("u", "c")].count("turn_interrupted") == 1
+    assert store.business_snapshot() == before
+
+
+def test_preview_display_rolls_back_if_publication_fails(tmp_path, seed, monkeypatch):
+    import sqlite3
+
+    store = _store(tmp_path)
+    order, user = _order(seed, "pending")
+    _bind(store, seed, user["user_id"])
+    args = {"order_id": order["order_id"], "reason": "no longer needed"}
+    prepared = store.write_action("u", "c", "cancel_pending_order", args, "")
+    turn = store.current_turn("u", "c")
+    real_event = store._event
+
+    def broken_event(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic display event failure")
+
+    def publish():
+        return store.publish_turn("u", "c", turn, "Cancel this order.", prepared["display_text"],
+                                  [], {}, {prepared["op_id"]: False})
+
+    monkeypatch.setattr(store, "_event", broken_event)
+    with pytest.raises(sqlite3.OperationalError):
+        publish()
+    assert store.visible_history("u", "c") == []
+    assert store.active_pending("u", "c")[0]["status"] == "prepared"
+
+    monkeypatch.setattr(store, "_event", real_event)
+    assert publish() == []
+    assert store.active_pending("u", "c")[0]["status"] == "displayed"
+    assert store.visible_history("u", "c")[-1]["content"] == prepared["display_text"]

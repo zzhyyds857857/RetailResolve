@@ -1182,31 +1182,63 @@ class RetailStore:
                           *, response_guard: Optional[Dict[str, Any]] = None) -> None:
         """每会话只保留两轮，同一轮重复收口不追加历史。"""
         with self._tx() as connection:
-            row = connection.execute("SELECT payload_json FROM retail_dialogue WHERE client_user_id=? AND conv_id=?",
-                (client_user_id, conv_id)).fetchone()
-            pairs = json.loads(row["payload_json"]) if row else []
-            pairs = [p for p in pairs if p.get("turn") != turn]
-            pairs.append({"turn": turn, "user": message[:2000], "assistant": reply[:2000],
-                          "response_guard": {key: response_guard[key] for key in ("recovery_signature", "recovery_count")
-                                             if response_guard and key in response_guard}})
-            connection.execute("INSERT INTO retail_dialogue VALUES (?,?,?) ON CONFLICT(client_user_id,conv_id) DO UPDATE SET payload_json=excluded.payload_json",
-                (client_user_id, conv_id, json.dumps(pairs[-2:], ensure_ascii=False)))
+            self._save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard)
+
+    @staticmethod
+    def _save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard):
+        row = connection.execute("SELECT payload_json FROM retail_dialogue WHERE client_user_id=? AND conv_id=?",
+            (client_user_id, conv_id)).fetchone()
+        pairs = json.loads(row["payload_json"]) if row else []
+        pairs = [p for p in pairs if p.get("turn") != turn]
+        pairs.append({"turn": turn, "user": message[:2000], "assistant": reply[:2000],
+                      "response_guard": {key: response_guard[key] for key in ("recovery_signature", "recovery_count")
+                                         if response_guard and key in response_guard}})
+        connection.execute("INSERT INTO retail_dialogue VALUES (?,?,?) ON CONFLICT(client_user_id,conv_id) DO UPDATE SET payload_json=excluded.payload_json",
+            (client_user_id, conv_id, json.dumps(pairs[-2:], ensure_ascii=False)))
 
     def save_turn_messages(self, client_user_id: str, conv_id: str, turn: int,
                            rows: List[Dict[str, Any]]) -> None:
         """整轮写入完整消息（含工具调用与结果）；同一轮重复收口时整体替换，日志只追加。"""
         with self._tx() as connection:
-            connection.execute("DELETE FROM conversation_log WHERE client_user_id=? AND conv_id=? AND turn=?",
-                               (client_user_id, conv_id, int(turn)))
-            row = connection.execute("SELECT COALESCE(MAX(seq),0) FROM conversation_log"
-                                     " WHERE client_user_id=? AND conv_id=?", (client_user_id, conv_id)).fetchone()
-            seq = int(row[0])
-            for item in rows:
-                seq += 1
-                connection.execute(
-                    "INSERT INTO conversation_log VALUES (?,?,?,?,?,?,?,?,?)",
-                    (client_user_id, conv_id, seq, int(turn), item["role"], item["kind"], item.get("agent"),
-                     json.dumps(item["content"], ensure_ascii=False, default=str), _now()))
+            self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
+
+    @staticmethod
+    def _save_turn_messages(connection, client_user_id, conv_id, turn, rows):
+        connection.execute("DELETE FROM conversation_log WHERE client_user_id=? AND conv_id=? AND turn=?",
+                           (client_user_id, conv_id, int(turn)))
+        row = connection.execute("SELECT COALESCE(MAX(seq),0) FROM conversation_log"
+                                 " WHERE client_user_id=? AND conv_id=?", (client_user_id, conv_id)).fetchone()
+        seq = int(row[0])
+        for item in rows:
+            seq += 1
+            connection.execute(
+                "INSERT INTO conversation_log VALUES (?,?,?,?,?,?,?,?,?)",
+                (client_user_id, conv_id, seq, int(turn), item["role"], item["kind"], item.get("agent"),
+                 json.dumps(item["content"], ensure_ascii=False, default=str), _now()))
+
+    def publish_turn(self, client_user_id, conv_id, turn, message, reply, rows, response_guard, previews):
+        """Commit the reply, its evidence and the preview display markers together."""
+        with self._tx() as connection:
+            self._save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard)
+            if rows is not None:
+                self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
+            return [op_id for op_id, appended in previews.items()
+                    if not self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)]
+
+    def save_interrupted_turn(self, client_user_id, conv_id, turn, message, rows, stop):
+        """Record the user and tool evidence once without publishing an assistant reply."""
+        with self._tx() as connection:
+            existing = connection.execute(
+                "SELECT 1 FROM retail_events WHERE client_user_id=? AND conv_id=? AND event_type='turn_interrupted'"
+                " AND json_extract(payload_json, '$.turn')=?",
+                (client_user_id, conv_id, turn),
+            ).fetchone()
+            if existing:
+                return
+            self._save_visible_turn(connection, client_user_id, conv_id, turn, message, "", None)
+            self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
+            self._event(connection, client_user_id, conv_id, None, "turn_interrupted", {**stop, "turn": turn})
+
 
     def conversation_log(self, client_user_id: str, conv_id: str) -> List[Dict[str, Any]]:
         with closing(self._connect()) as connection:
@@ -1801,19 +1833,22 @@ class RetailStore:
     def mark_pending_displayed(self, client_user_id: str, conv_id: str, op_id: str, turn: int,
                                appended: bool) -> bool:
         with self._tx() as connection:
-            row = connection.execute("SELECT * FROM pending_actions WHERE op_id=?", (op_id,)).fetchone()
-            if (row is None or row["client_user_id"] != client_user_id or row["conv_id"] != conv_id
-                    or row["status"] != "prepared" or int(row["prepared_turn"]) != int(turn)):
-                return False
-            connection.execute(
-                "UPDATE pending_actions SET status='displayed', displayed_turn=?, display_appended=?,"
-                " updated_at=? WHERE op_id=? AND status='prepared'",
-                (turn, 1 if appended else 0, _now(), op_id))
-            self._event(connection, client_user_id, conv_id, str(row["retail_user_id"]),
-                        f"{self._EVENT_PREFIX[row['kind']]}_displayed",
-                        {"appended": bool(appended), "turn": int(turn)},
-                        order_id=row["order_id"], op_id=op_id)
-            return True
+            return self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)
+
+    def _mark_pending_displayed(self, connection, client_user_id, conv_id, op_id, turn, appended):
+        row = connection.execute("SELECT * FROM pending_actions WHERE op_id=?", (op_id,)).fetchone()
+        if (row is None or row["client_user_id"] != client_user_id or row["conv_id"] != conv_id
+                or row["status"] != "prepared" or int(row["prepared_turn"]) != int(turn)):
+            return False
+        connection.execute(
+            "UPDATE pending_actions SET status='displayed', displayed_turn=?, display_appended=?,"
+            " updated_at=? WHERE op_id=? AND status='prepared'",
+            (turn, 1 if appended else 0, _now(), op_id))
+        self._event(connection, client_user_id, conv_id, str(row["retail_user_id"]),
+                    f"{self._EVENT_PREFIX[row['kind']]}_displayed",
+                    {"appended": bool(appended), "turn": int(turn)},
+                    order_id=row["order_id"], op_id=op_id)
+        return True
 
     def record_confirmation_decisions(self, client_user_id: str, conv_id: str, turn: int,
                                       decisions: List[Dict[str, Any]], source: str) -> None:

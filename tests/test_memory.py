@@ -384,12 +384,12 @@ def test_profile_keeps_user_lock_until_cancelled_write_finishes():
             reads.append(stored)
             return stored
 
-        async def write_profile(user_id, conv_id, profile):
+        async def write_profile(user_id, conv_id, document):
             nonlocal stored
             if conv_id == "first":
                 entered.set()
                 await release.wait()
-            stored = _StoredProfile(profile, conv_id)
+            stored = _StoredProfile(json.loads(document), conv_id)
 
         manager._read_profile = read_profile
         manager._write_profile = write_profile
@@ -411,5 +411,53 @@ def test_profile_keeps_user_lock_until_cancelled_write_finishes():
         assert reads[1].write_id == "first"
         assert stored.write_id == "second"
         assert not any(lock.locked() for lock in manager._profile_locks.values())
+
+    asyncio.run(scenario())
+
+
+def test_profile_serialization_uses_the_same_byte_limit_as_reading():
+    from memory.profile_validation import MAX_PROFILE_BYTES, parse_profile, serialize_profile
+
+    profile = {
+        "preferences": ["中😀é\"\\\n"] + ["a" * 200] * 19,
+        "entities": {f"group{i}": ["b" * 200] * 20 for i in range(3)},
+    }
+    profile["entities"]["extra"] = ["x", "x", "x"]
+    size = len(serialize_profile(profile).encode())
+    remaining = MAX_PROFILE_BYTES - size
+    for index in range(3):
+        added = min(remaining, 199)
+        profile["entities"]["extra"][index] += "x" * added
+        remaining -= added
+    assert remaining == 0
+    encoded = serialize_profile(profile)
+    assert len(encoded.encode()) == MAX_PROFILE_BYTES
+    assert parse_profile(encoded) == profile
+
+
+@pytest.mark.parametrize("tokens", [768, 1024])
+def test_memory_preserves_snapshot_when_summary_budget_stops(tokens):
+    from evaluation.retail_budget import BudgetStopExceeded
+
+    async def scenario():
+        manager = make_manager()
+        user, conv = "user", "session"
+        key = manager._session_key(user, conv)
+        if tokens == 1024:
+            manager._redis.values[f"{key}:summary"] = "old summary"
+        regular = manager._client.messages.create
+
+        async def stop(**kwargs):
+            if kwargs["max_tokens"] == tokens:
+                raise BudgetStopExceeded("synthetic")
+            return await regular(**kwargs)
+
+        manager._client.messages.create = stop
+        for i in range(14):
+            await manager.add_message(user, conv, MsgRole.USER, f"note {i}")
+        with pytest.raises(BudgetStopExceeded):
+            await manager.add_message(user, conv, MsgRole.USER, "latest")
+        assert len(manager._redis.lists[f"{key}:wm"]) == 15
+        assert manager._episodic.added == []
 
     asyncio.run(scenario())
