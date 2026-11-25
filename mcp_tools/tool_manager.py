@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from anthropic import AsyncAnthropic
 
 from core.llm_utils import extract_text_content
+from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +389,8 @@ class MCPToolManager:
                 }
             )
             return result
+        except (BudgetExceeded, TurnRequestLimitExceeded):
+            raise
         except Exception as ex:
             logger.warning(f"查询改写失败，使用原始查询: {ex}")
             diag.update(
@@ -656,6 +659,8 @@ class MCPToolManager:
                 diag.update(rerank_status="applied", rerank_complete=True,
                             rerank_order=order, rerank_scores=scores)
                 return [dict(items[i], rerank_score=scores[i]) for i in order[:top_k]], True
+            except (BudgetExceeded, TurnRequestLimitExceeded):
+                raise
             except Exception as exc:
                 diag.update(rerank_status="failed", rerank_complete=False,
                             rerank_error=str(exc)[:300])
@@ -695,6 +700,8 @@ class MCPToolManager:
                 return items[:top_k], False
             diag["rerank_status"] = "applied"
             return reranked[:top_k], True
+        except (BudgetExceeded, TurnRequestLimitExceeded):
+            raise
         except Exception as ex:
             logger.warning(f"重排失败，返回原始顺序: {ex}")
             diag["rerank_status"] = "failed"

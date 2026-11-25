@@ -13,6 +13,7 @@ import sys
 import threading
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PYTHON = ROOT / "data/embedding-env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 REVISION = "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
 INSTRUCTION = "Given a customer support question in Chinese, retrieve relevant policy or help passages that answer the question"
 MODEL_FILES = {
@@ -60,7 +61,7 @@ class QwenEmbeddingFunction:
 
     def __init__(self, python: Path | None = None, model_path: Path | None = None,
                  timeout: float = 180):
-        self.python = python or ROOT / "data/embedding-env/Scripts/python.exe"
+        self.python = python or DEFAULT_PYTHON
         self.model_path = model_path or ROOT / "data/models/qwen3-embedding-0.6b"
         self.timeout = timeout
         self._lock = threading.Lock()

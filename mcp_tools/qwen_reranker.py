@@ -29,7 +29,22 @@ SUFFIX = '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n'
 
 
 def memory_peak() -> dict[str, float]:
-    """读取本进程Windows内存峰值，不依赖开发实验脚本。"""
+    """读取本进程内存。Linux 的 RSS/PSS 样本来自同一份 smaps_rollup。"""
+    if sys.platform == "linux":
+        import resource
+
+        stats = {"rss_peak_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024}
+        try:
+            with Path("/proc/self/smaps_rollup").open(encoding="ascii") as source:
+                for line in source:
+                    if line.startswith(("Rss:", "Pss:")):
+                        stats[line.split(":")[0].lower() + "_mib"] = int(line.split()[1]) / 1024
+        except OSError:
+            # Some Linux hosts restrict access to smaps. The kernel peak remains available.
+            pass
+        return stats
+    if sys.platform != "win32":
+        return {}
     import ctypes
     from ctypes import wintypes
 
@@ -155,8 +170,7 @@ def serve(path: Path) -> None:
                                    use_cache=False, logits_to_keep=1).logits[0, -1, labels]
                     scores.append(torch.softmax(logits.float(), dim=0)[1].item())
             stats = {"truncated_pairs": truncated, "token_lengths": lengths}
-            if sys.platform == "win32":
-                stats.update(memory_peak())
+            stats.update(memory_peak())
             print(json.dumps({"scores": validate_scores(scores, len(request["passages"])), "stats": stats}), flush=True)
         except Exception as exc:
             print(json.dumps({"error": str(exc)}), flush=True)

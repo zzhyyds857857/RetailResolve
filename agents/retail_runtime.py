@@ -132,9 +132,12 @@ def _env_positive_seconds(name: str, default: float) -> float:
     return value
 
 
-def _env_optional_path(name: str) -> Optional[Path]:
+def _env_optional_path(name: str, *, follow_symlinks: bool = True) -> Optional[Path]:
     raw = os.getenv(name, "").strip()
-    return Path(raw).expanduser().resolve() if raw else None
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return path.resolve() if follow_symlinks else path.absolute()
 
 
 def _sha256_file(path: Path) -> str:
@@ -439,6 +442,8 @@ class RetailRuntimeConfig:
     # 小样本漏做写操作减半、安全不退步，成本约增一成半，默认开启。
     request_plan: bool = True
     knowledge_corpus: str = ""
+    qwen_python: Optional[Path] = None
+    qwen_model_dir: Optional[Path] = None
 
     @classmethod
     def from_env(cls) -> "RetailRuntimeConfig":
@@ -573,6 +578,9 @@ class RetailRuntimeConfig:
             embedding_model=_env_text("RETAIL_EMBEDDING_MODEL", "qwen").lower(),
             retrieval_mode=_env_text("RETAIL_RETRIEVAL_MODE", "hybrid").lower(),
             knowledge_corpus=_env_text("RETAIL_KNOWLEDGE_CORPUS"),
+            # Executing the resolved target of a venv symlink would bypass the venv.
+            qwen_python=_env_optional_path("RETAIL_QWEN_PYTHON", follow_symlinks=False),
+            qwen_model_dir=_env_optional_path("RETAIL_QWEN_MODEL_DIR"),
             reranker_model=_env_text("RETAIL_RERANKER_MODEL", "qwen").lower(),
             retrieval_strategy=_env_text("RETAIL_RETRIEVAL_STRATEGY", "relevance").lower(),
             language=language,
@@ -739,7 +747,10 @@ def build_retail_runtime(
     if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
         if config.support_enabled or config.language != "zh":
             raise ValueError("Knowledge V2 目前用于中文基础知识，要求关闭旧 Support 工作流")
-    encoder = QwenEmbeddingFunction() if config.enable_knowledge and config.embedding_model == "qwen" else None
+    encoder = None
+    if config.enable_knowledge and config.embedding_model == "qwen":
+        model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
+        encoder = QwenEmbeddingFunction(python=config.qwen_python, model_path=model_dir / "qwen3-embedding-0.6b")
     try:
         return _build_retail_runtime(config, encoder, client_factory=client_factory)
     except Exception:
@@ -922,12 +933,16 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             total,
             added,
         )
+        reranker = None
+        if config.reranker_model == "qwen":
+            model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
+            reranker = QwenReranker(python=config.qwen_python, model_path=model_dir / "qwen3-reranker-0.6b")
         tool_manager = MCPToolManager(
             api_key=api_key,
             base_url=config.base_url or None,
             model=config.model,
             client=client.for_stage("retrieval"),
-            reranker=QwenReranker() if config.reranker_model == "qwen" else None,
+            reranker=reranker,
             retrieval_strategy=config.retrieval_strategy,
         )
         _register_knowledge_tool(tool_manager, knowledge_base)

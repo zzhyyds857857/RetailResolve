@@ -140,3 +140,13 @@ pilot --cases C03 --approve-paid 'deepseek-flash:C03:CNY0.50' \
 此入口不会创建 C01 槽位，不接续旧批次；C03 的确认、读写权限、幂等、用量对账及中断不重跑规则不变。不能用原 C01/C03 授权替代独立授权。
 
 `NEEDS_REVIEW` 是 `FAIL` 的辅助标记，不是通过状态。明确无证据的到账断言仍失败；对可疑到账小标题仅作保守的二次检查，唯一可疑命中来自该标题时转人工复核，不放行或修改 Guard。人工结论应另存附录，不改写原始批次结果、证据或后续场景准入。
+
+## 可选 Qwen 本地检索（WSL）
+
+Qwen Embedding 和 Reranker 共用独立推理环境。通过 `RETAIL_QWEN_PYTHON` 指向该环境的 `bin/python`，Windows 使用 `Scripts/python.exe`。保留虚拟环境启动器路径可让 Python 加载该环境的依赖。两个变量留空时使用项目内的默认路径。
+
+- 解释器依赖使用 `evaluation/embedding_requirements.lock`，CPU PyTorch 使用官方 CPU wheel 索引。
+- `RETAIL_QWEN_MODEL_DIR` 可指向独立缓存，包含 `qwen3-embedding-0.6b` 和 `qwen3-reranker-0.6b` 子目录。版本和逐文件校验规则分别来自两个 worker 的 `MODEL_FILES`。
+- Worker 启动检查本地快照并核验握手身份。推理只加载本地文件。WSL 的重排诊断可记录 RSS、峰值 RSS，以及 `/proc/self/smaps_rollup` 可用时的 PSS。
+
+[Embedding 固定快照](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3) · [Reranker 固定快照](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473) · [PyTorch CPU 索引](https://download.pytorch.org/whl/cpu/torch/)

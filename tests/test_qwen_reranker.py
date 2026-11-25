@@ -1,8 +1,12 @@
 """重排评分协议、完整排序与异常回退回归。"""
 import asyncio
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
+
+from evaluation.retail_budget import BudgetStopExceeded, TurnRequestLimitExceeded
 
 from mcp_tools.qwen_reranker import QwenReranker, validate_scores, passage_text
 from mcp_tools.tool_manager import MCPToolManager
@@ -158,3 +162,69 @@ def test_runtime_start_failure_closes_both_local_models():
     with pytest.raises(RuntimeError, match="模型启动失败"):
         asyncio.run(runtime.start())
     assert runtime._closed and seen == ["mcp", "embedding", "reranker", "client"]
+
+
+@pytest.mark.parametrize("error_type", [BudgetStopExceeded, TurnRequestLimitExceeded])
+def test_retrieval_hard_stop_is_propagated(error_type):
+    stop = error_type("fixture hard stop")
+
+    class Messages:
+        async def create(self, **kwargs):
+            raise stop
+
+    manager = MCPToolManager("test", model="test", client=SimpleNamespace(messages=Messages()))
+    candidates = [{"content": "片段甲"}, {"content": "片段乙"}]
+    for operation in (manager.rewrite_query("查询"), manager._rerank("查询", candidates, 1)):
+        with pytest.raises(error_type) as captured:
+            asyncio.run(operation)
+        assert captured.value is stop
+
+
+@pytest.mark.skipif(os.name != "posix", reason="venv launcher symlink test requires POSIX")
+def test_qwen_runtime_preserves_venv_launcher(monkeypatch, tmp_path):
+    from agents.retail_runtime import RetailRuntimeConfig, build_retail_runtime
+
+    executable = tmp_path / "system-python"
+    executable.touch()
+    launcher = tmp_path / "venv-python"
+    launcher.symlink_to(executable)
+    for name, value in {
+        "ANTHROPIC_API_KEY": "fixture", "LLM_MODEL": "fixture",
+        "RETAIL_INPUT_CNY_PER_MTOK": "1", "RETAIL_OUTPUT_CNY_PER_MTOK": "1",
+        "RETAIL_ENABLE_KNOWLEDGE": "true", "RETAIL_EMBEDDING_MODEL": "qwen",
+        "RETAIL_SUPPORT_ENABLED": "false", "RETAIL_QWEN_PYTHON": str(launcher),
+        "RETAIL_QWEN_MODEL_DIR": str(tmp_path / "models"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    config = RetailRuntimeConfig.from_env()
+    assert config.qwen_python == launcher
+    assert config.qwen_python.resolve() == executable
+
+    def capture(cfg, encoder, *, client_factory):
+        try:
+            assert encoder.python == launcher
+            assert encoder.model_path == tmp_path / "models/qwen3-embedding-0.6b"
+        finally:
+            encoder.close()
+
+    monkeypatch.setattr("agents.retail_runtime._build_retail_runtime", capture)
+    build_retail_runtime(config)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux RSS/PSS sampling")
+def test_linux_memory_peak_with_optional_smaps(monkeypatch):
+    from pathlib import Path
+    from io import StringIO
+    from mcp_tools.qwen_reranker import memory_peak
+
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: StringIO("Rss: 2048 kB\nPss: 1024 kB\n"))
+    stats = memory_peak()
+    assert stats["rss_mib"] == 2
+    assert stats["pss_mib"] == 1
+    assert stats["rss_peak_mib"] > 0
+
+    def unavailable(*args, **kwargs):
+        raise PermissionError("optional smaps unavailable")
+
+    monkeypatch.setattr(Path, "open", unavailable)
+    assert set(memory_peak()) == {"rss_peak_mib"}
