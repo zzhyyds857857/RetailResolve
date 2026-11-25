@@ -218,7 +218,7 @@ class ContextEngine:
         self.store.save_context_state(client, conv, cstate)
 
     @staticmethod
-    def log_rows(user_content: List[Dict[str, Any]], transcript: List[Dict[str, Any]], reply: str) -> List[Dict[str, Any]]:
+    def log_rows(user_content: List[Dict[str, Any]], transcript: List[Dict[str, Any]], reply: Optional[str]) -> List[Dict[str, Any]]:
         """把一轮的用户消息、工具往返和最终回复整理为日志行。"""
         rows = [{"role": "user", "kind": "user", "content": user_content}]
         for exchange in transcript or []:
@@ -226,7 +226,8 @@ class ContextEngine:
                          "content": exchange["assistant"]})
             rows.append({"role": "user", "kind": "tool_result", "agent": exchange.get("agent"),
                          "content": exchange["results"]})
-        rows.append({"role": "assistant", "kind": "assistant", "content": [{"type": "text", "text": reply}]})
+        if reply is not None:
+            rows.append({"role": "assistant", "kind": "assistant", "content": [{"type": "text", "text": reply}]})
         return rows
 
 

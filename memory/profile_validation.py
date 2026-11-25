@@ -35,10 +35,21 @@ def _labels(values, limit):
             and all(_label(value, MAX_LABEL_CHARS) for value in values))
 
 
+def _check_document_size(text: str) -> None:
+    if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_PROFILE_BYTES:
+        raise InvalidProfile("invalid profile document size or type")
+
+
+def serialize_profile(profile: dict[str, Any]) -> str:
+    """Encode an already validated profile in the exact form sent to Chroma."""
+    text = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
+    _check_document_size(text)
+    return text
+
+
 def parse_profile(text: str) -> dict[str, Any]:
     try:
-        if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_PROFILE_BYTES:
-            raise InvalidProfile("invalid profile document size or type")
+        _check_document_size(text)
         profile = json.loads(text, object_pairs_hook=_object_without_duplicates)
         if not isinstance(profile, dict) or profile.keys() != {"preferences", "entities"}:
             raise InvalidProfile("profile must contain preferences and entities")

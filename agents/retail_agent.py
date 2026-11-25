@@ -863,23 +863,17 @@ class RetailService:
                          "You can provide the requested information or ask for a human."
                          if self.language == "en" else
                          "\n相同问题仍无法核实，本次处理已停止。您可补充上述信息，或明确要求人工协助。")
+        previews = {}
         display_failed: List[str] = []
         for item in prepared:
             display_text = str(item.get("display_text") or "").strip()
             if not display_text:
                 continue
-            if display_text not in text:
-                display_failed.append(str(item["op_id"]))
-                continue
-            recorded = self.store.mark_pending_displayed(
-                client_user_id,
-                conv_id,
-                str(item["op_id"]),
-                turn,
-                str(item["op_id"]) in appended,
-            )
-            if not recorded:
-                display_failed.append(str(item["op_id"]))
+            op_id = str(item["op_id"])
+            if display_text in text:
+                previews[op_id] = op_id in appended
+            else:
+                display_failed.append(op_id)
 
         if not text:
             text = (
@@ -932,32 +926,49 @@ class RetailService:
             )
             text = f"{text}{note}"
 
-        if memory_error or self.memory is not None:
-            if self.memory is not None:
-                from memory.conversation_memory import MsgRole
+        if self.memory is not None:
+            from memory.conversation_memory import MsgRole
 
-                try:
-                    await self.memory.add_message(
-                        client_user_id, conv_id, MsgRole.USER, message
-                    )
-                    await self.memory.add_message(
-                        client_user_id, conv_id, MsgRole.ASSISTANT, text
-                    )
-                    if self.profile_enabled:
-                        await self.memory.update_profile(client_user_id, conv_id)
-                except (BudgetExceeded, TurnRequestLimitExceeded):
-                    raise
-                except Exception as ex:
-                    memory_error = f"写入记忆失败: {ex}"
-                    logger.warning(memory_error)
+            stage = "memory"
+            try:
+                await self.memory.add_message(client_user_id, conv_id, MsgRole.USER, message)
+                if self.profile_enabled:
+                    stage = "profile"
+                    await self.memory.update_profile(client_user_id, conv_id)
+            except (BudgetExceeded, TurnRequestLimitExceeded) as ex:
+                from core.context_engine import ContextEngine
 
-        live_events.emit("guard", "response_guard", draft=draft, final=text, record=guarded.record)
-        self.store.save_visible_turn(client_user_id, conv_id, turn, message, text, response_guard=guarded.record)
+                transcript = [
+                    {**exchange, "assistant": [block for block in exchange["assistant"] if block.get("type") == "tool_use"]}
+                    for exchange in request.transcript or []
+                ]
+                rows = ContextEngine.log_rows([{"type": "text", "text": message}], transcript, None)
+                self.store.save_interrupted_turn(client_user_id, conv_id, turn, message, rows, {
+                    "stage": stage, "error_type": type(ex).__name__, "reason": str(ex),
+                    "first_event_id": first_event_id, "request_id": request.request_id,
+                })
+                raise
+            except Exception as ex:
+                memory_error = f"写入记忆失败: {ex}"
+                logger.warning(memory_error)
+
+        rows = None
         if self.context_engine is not None and context.get("user_content"):
-            # 模型看到的是守卫后的最终回复，与用户实际看到的一致。
             self.context_engine.calibrate(client_user_id, conv_id, request.spans or [])
-            self.store.save_turn_messages(client_user_id, conv_id, turn, self.context_engine.log_rows(
-                context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text))
+            rows = self.context_engine.log_rows(
+                context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
+        display_failed.extend(self.store.publish_turn(
+            client_user_id, conv_id, turn, message, text, rows, guarded.record, previews,
+        ))
+        live_events.emit("guard", "response_guard", draft=draft, final=text, record=guarded.record)
+        if self.memory is not None:
+            try:
+                # Publication must never start a model request that can stop the turn.
+                await self.memory.add_message(client_user_id, conv_id, MsgRole.ASSISTANT, text, compact=False)
+            except Exception as ex:
+                memory_error = f"写入已发布回复失败: {ex}"
+                logger.warning(memory_error)
+
         latency_ms = (time.monotonic() - t0) * 1000
         new_events = [
             item for item in self.store.list_events(client_user_id, conv_id)
