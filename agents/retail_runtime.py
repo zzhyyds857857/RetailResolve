@@ -962,6 +962,15 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     if config.agent_mode == "multi":
         from core.retail_semantic_router import DEFAULT_MODEL, RetailSemanticRouter
 
+        semantic_router = None
+        if config.semantic_routing and language == "zh":
+            model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
+            semantic_router = RetailSemanticRouter(
+                config.semantic_model_path or DEFAULT_MODEL,
+                encoder=encoder, owns_encoder=encoder is None,
+                qwen_python=config.qwen_python, qwen_model_path=model_dir / "qwen3-embedding-0.6b",
+            )
+
         # 四个角色、识别与 Composer 共用同一预算客户端，并按阶段计数。
         # 多 Agent 组织与路由
         orchestrator = AgentOrchestrator(
@@ -989,9 +998,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
                 "escalation": RetailEscalationAgent,
             },
             retail_support_enabled=config.support_enabled,
-            retail_semantic_router=(RetailSemanticRouter(config.semantic_model_path or DEFAULT_MODEL,
-                                                         encoder=encoder, owns_encoder=encoder is None)
-                                    if config.semantic_routing and language == "zh" else None),
+            retail_semantic_router=semantic_router,
         )
         # 把整个多 Agent 系统包装成一个统一入口
         agent = RetailMultiAgent(

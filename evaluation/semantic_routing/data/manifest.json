@@ -1,0 +1,45 @@
+{
+  "dataset": "retail-semantic-zh-v1",
+  "version": "1.0.0",
+  "source": "project-authored synthetic Chinese; retail contract and public business rules",
+  "license": "repository LICENSE",
+  "label_order": [
+    "order_status",
+    "query",
+    "refund",
+    "greeting",
+    "human_handoff",
+    "other"
+  ],
+  "split_unit": "scenario",
+  "sources": {
+    "scenarios.txt": "ec111172ccef93b3160599f4f04ef804c15a82650a5a7d47aba14e2cf40b2f33",
+    "safety.txt": "41c333f196fdc61a7d80149fb242e78ebb9c2827ece1ad55bd133988ad85f1fa"
+  },
+  "splits": {
+    "train": {
+      "file": "train.jsonl",
+      "count": 180,
+      "scenarios": 36,
+      "sha256": "248dfdf87dd196309b4fe47f5232b0c5258ff5157b4a5d023ad86e4a4defd42b"
+    },
+    "calibration": {
+      "file": "calibration.jsonl",
+      "count": 60,
+      "scenarios": 12,
+      "sha256": "607e1367abe627106aeb29f143e5f6e21f16e8166d9f62d883260a5108b31b26"
+    },
+    "test": {
+      "file": "test.jsonl",
+      "count": 90,
+      "scenarios": 18,
+      "sha256": "2d15f81f664646821d3da23e19547f0868a0991260673ee8693692c066914495"
+    },
+    "safety": {
+      "file": "safety.jsonl",
+      "count": 30,
+      "scenarios": 30,
+      "sha256": "d418981a41f9f789b227a0c0fa9a200338d39a8956da99821058c6e83e7a14f1"
+    }
+  }
+}

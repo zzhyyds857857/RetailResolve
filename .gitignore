@@ -161,6 +161,29 @@ logs/
 !/evaluation/retail_knowledge_v2_agent.py
 !/tests/test_retail_knowledge_v2.py
 
+# Public synthetic intent corpus and frozen classifier only.
+!/evaluation/build_semantic_routing.py
+!/evaluation/retail_semantic_experiment.py
+!/evaluation/retail_semantic_agent.py
+!/evaluation/semantic_routing/
+/evaluation/semantic_routing/*
+!/evaluation/semantic_routing/README.md
+!/evaluation/semantic_routing/.gitattributes
+!/evaluation/semantic_routing/scenarios.txt
+!/evaluation/semantic_routing/safety.txt
+!/evaluation/semantic_routing/data/
+/evaluation/semantic_routing/data/*
+!/evaluation/semantic_routing/data/train.jsonl
+!/evaluation/semantic_routing/data/calibration.jsonl
+!/evaluation/semantic_routing/data/test.jsonl
+!/evaluation/semantic_routing/data/safety.jsonl
+!/evaluation/semantic_routing/data/manifest.json
+!/evaluation/semantic_routing/artifact/
+/evaluation/semantic_routing/artifact/*
+!/evaluation/semantic_routing/artifact/model.json
+!/evaluation/semantic_routing/artifact/manifest.json
+!/tests/test_retail_semantic_router.py
+
 # Offline GitHub Actions checks
 !/.github/
 /.github/*
