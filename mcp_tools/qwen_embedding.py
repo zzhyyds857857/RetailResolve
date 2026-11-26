@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+from contextlib import suppress
 import hashlib
 import json
 import math
@@ -141,7 +142,9 @@ class QwenEmbeddingFunction:
                 process.wait(timeout=5)
             if self._reader is not None:
                 self._reader.join(timeout=5)
-            process.stdin.close()
+            # Closing stdin can flush buffered data after the worker has exited.
+            with suppress(BrokenPipeError):
+                process.stdin.close()
             process.stdout.close()
         atexit.unregister(self.close)
 

@@ -8,6 +8,7 @@ import pytest
 
 from evaluation.retail_budget import BudgetStopExceeded, TurnRequestLimitExceeded
 
+from mcp_tools.qwen_embedding import QwenEmbeddingFunction
 from mcp_tools.qwen_reranker import QwenReranker, validate_scores, passage_text
 from mcp_tools.tool_manager import MCPToolManager
 
@@ -117,6 +118,25 @@ def test_reranker_timeout_closes_worker():
     with pytest.raises(TimeoutError):
         local.score("政策", [{"content": "正文"}])
     assert local._closed and process.terminated
+
+
+def test_embedding_worker_exit_preserves_original_pipe_error():
+    def broken_pipe():
+        raise BrokenPipeError("worker exited")
+
+    closed = []
+    local = QwenEmbeddingFunction()
+    local._process = SimpleNamespace(
+        stdin=SimpleNamespace(write=lambda value: None, flush=broken_pipe, close=broken_pipe),
+        stdout=SimpleNamespace(close=lambda: closed.append(True)),
+        poll=lambda: 1,
+        wait=lambda timeout: None,
+    )
+
+    with pytest.raises(RuntimeError, match="未回退") as exc_info:
+        local.encode_query("查询")
+    assert isinstance(exc_info.value.__cause__, BrokenPipeError)
+    assert local._closed and closed == [True]
 
 
 def test_reranker_missing_model_never_downloads(tmp_path):
