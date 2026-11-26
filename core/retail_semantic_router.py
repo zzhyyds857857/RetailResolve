@@ -67,10 +67,13 @@ def state_consistent(label, state):
 
 
 class RetailSemanticRouter:
-    def __init__(self, path=DEFAULT_MODEL, encoder=None, owns_encoder=True):
+    def __init__(self, path=DEFAULT_MODEL, encoder=None, owns_encoder=True, *,
+                 qwen_python=None, qwen_model_path=None):
         self.path = Path(path)
         self.encoder = encoder
         self.owns_encoder = owns_encoder
+        self.qwen_python = qwen_python
+        self.qwen_model_path = qwen_model_path
         self.model = None
         self.disabled_reason = ""
 
@@ -103,7 +106,7 @@ class RetailSemanticRouter:
             self.reference_labels = np.asarray(reference_labels)
         self.model, self.weights, self.bias = model, weights, bias
         if self.encoder is None:
-            self.encoder = QwenEmbeddingFunction(timeout=90)
+            self.encoder = QwenEmbeddingFunction(python=self.qwen_python, model_path=self.qwen_model_path, timeout=90)
 
     def classify(self, message, history=None, state=None):
         started = time.perf_counter()

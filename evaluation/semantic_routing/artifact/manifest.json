@@ -1,0 +1,146 @@
+{
+  "artifact": "retail-semantic-zh-linear@1.0.0",
+  "model_file": "model.json",
+  "model_sha256": "6f795d04ab84945205da52b09eb480ab5c39c0a60735ac5cdc1cd7f5c515d693",
+  "format_version": "retail-intent-message-v2",
+  "encoder": "Qwen/Qwen3-Embedding-0.6B",
+  "encoder_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+  "encoder_identity": "c88779bd84a074f37ce964344a462c90bff4e9f3894a13faf4c61d62875826a9",
+  "encoder_path": "document",
+  "classifier": {
+    "seed": 422026,
+    "algorithm": "centered dual ridge, one-hot targets",
+    "ridge": 0.075,
+    "input_dimension": 1024,
+    "outputs": 6,
+    "dtype": "float64",
+    "float_decimals_weights_and_bias": 9,
+    "float_decimals_references": 8
+  },
+  "classifier_numpy": "2.5.4",
+  "classifier_python": "3.12.16",
+  "worker_versions": {
+    "python": "3.12.16",
+    "torch": "2.14.1+cpu",
+    "numpy": "2.5.4",
+    "transformers": "5.20.2"
+  },
+  "dataset_manifest_sha256": "b71873b50ef391a752473e18f19d31dc927c608585569a6eac9e74b6aa30f271",
+  "dataset_splits": {
+    "train": {
+      "file": "train.jsonl",
+      "count": 180,
+      "scenarios": 36,
+      "sha256": "248dfdf87dd196309b4fe47f5232b0c5258ff5157b4a5d023ad86e4a4defd42b"
+    },
+    "calibration": {
+      "file": "calibration.jsonl",
+      "count": 60,
+      "scenarios": 12,
+      "sha256": "607e1367abe627106aeb29f143e5f6e21f16e8166d9f62d883260a5108b31b26"
+    },
+    "test": {
+      "file": "test.jsonl",
+      "count": 90,
+      "scenarios": 18,
+      "sha256": "2d15f81f664646821d3da23e19547f0868a0991260673ee8693692c066914495"
+    },
+    "safety": {
+      "file": "safety.jsonl",
+      "count": 30,
+      "scenarios": 30,
+      "sha256": "d418981a41f9f789b227a0c0fa9a200338d39a8956da99821058c6e83e7a14f1"
+    }
+  },
+  "reference_source": {
+    "selection": "one cosine medoid per training scenario",
+    "train_ids": [
+      "train-001",
+      "train-010",
+      "train-012",
+      "train-017",
+      "train-021",
+      "train-030",
+      "train-035",
+      "train-036",
+      "train-041",
+      "train-046",
+      "train-051",
+      "train-056",
+      "train-063",
+      "train-070",
+      "train-075",
+      "train-077",
+      "train-085",
+      "train-090",
+      "train-095",
+      "train-096",
+      "train-101",
+      "train-109",
+      "train-114",
+      "train-119",
+      "train-125",
+      "train-127",
+      "train-132",
+      "train-138",
+      "train-142",
+      "train-148",
+      "train-151",
+      "train-156",
+      "train-165",
+      "train-170",
+      "train-174",
+      "train-176"
+    ]
+  },
+  "calibration": {
+    "chosen": {
+      "thresholds": [
+        2.0,
+        2.0,
+        1.0
+      ],
+      "accepted": 0,
+      "errors": 0,
+      "labels": []
+    },
+    "gate_passed": false,
+    "grid": [
+      [
+        0.55,
+        0.6,
+        0.65,
+        0.7,
+        0.75,
+        0.8,
+        0.85,
+        0.9,
+        0.95
+      ],
+      [
+        0.15,
+        0.2,
+        0.25,
+        0.3,
+        0.35,
+        0.4,
+        0.5,
+        0.6
+      ],
+      [
+        0.82,
+        0.84,
+        0.86,
+        0.88,
+        0.9,
+        0.92,
+        0.94,
+        0.96
+      ]
+    ],
+    "min_accepted": 12,
+    "min_labels": 2,
+    "max_errors": 0,
+    "accepted_labels": []
+  }
+}
