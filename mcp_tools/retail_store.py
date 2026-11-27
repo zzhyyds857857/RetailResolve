@@ -523,6 +523,7 @@ _WITHDRAW_ZH = re.compile(
     r"(?:请)?(?:撤销|撤回|取消)(?:刚才|之前|这次|这笔)?(?:的)?(?:申请|请求|操作|待确认操作)"
     r"|算了|(?P<cancel_order>(?:请)?(?:不要|别)(?:再)?取消(?:这笔|该|我的)?订单"
     r"(?:\s*#?w\d{7})?\s*了?)"
+    r"|(?P<cancel_request>(?:请)?撤回订单\s*#?w\d{7}\s*的取消申请)"
     r"|(?P<return_order>(?:请)?(?:不要|别|取消|撤回|撤销)退货(?:\s*#?w\d{7})?\s*了?)"
 )
 
@@ -546,7 +547,7 @@ def withdrawal_targets(message: str, pending: List[Dict[str, Any]]) -> Optional[
         if len(orders) > 1:
             return []
         kinds = set()
-        if any(match["cancel_order"] for match in chinese):
+        if any(match["cancel_order"] or match["cancel_request"] for match in chinese):
             kinds.add("cancel")
         if any(match["return_order"] for match in chinese):
             kinds.add("return")
