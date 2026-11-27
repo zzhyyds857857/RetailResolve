@@ -657,7 +657,7 @@ class RetailRuntime:
                 if self.tool_manager is None:
                     raise RuntimeError("启用知识检索但未构建工具管理器")
                 if self.config.knowledge_corpus == V2_CORPUS_ID:
-                    tools["search_knowledge_base"] = retail_v2_knowledge_tool(self.tool_manager)
+                    tools["search_knowledge_base"] = retail_v2_knowledge_tool(self.tool_manager, self.config.support_enabled)
                 else:
                     tools["search_knowledge_base"] = retail_knowledge_tool(
                         self.tool_manager, support_enabled=self.config.support_enabled,
@@ -745,8 +745,8 @@ def build_retail_runtime(
     if config.knowledge_corpus not in {"", V2_CORPUS_ID}:
         raise ValueError("RETAIL_KNOWLEDGE_CORPUS 只能为留空或 retail-knowledge-v2")
     if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
-        if config.support_enabled or config.language != "zh":
-            raise ValueError("Knowledge V2 目前用于中文基础知识，要求关闭旧 Support 工作流")
+        if config.language != "zh":
+            raise ValueError("Knowledge V2 只支持中文零售 profile")
     encoder = None
     if config.enable_knowledge and config.embedding_model == "qwen":
         model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
@@ -801,7 +801,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         knowledge_rows = _load_knowledge(config.knowledge_path)
 
     support_rows: List[Dict[str, Any]] = []
-    if config.support_enabled:
+    if config.support_enabled and not use_v2:
         for path, label in (
             (config.support_knowledge_path, "支持知识"),
             (config.support_manifest_path, "支持清单"),
@@ -1060,6 +1060,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         language=language,
         support_enabled=config.support_enabled,
         support_max_chars=config.support_max_chars,
+        support_v2=use_v2 and config.support_enabled,
         workflow_mode=config.workflow_mode,
         checkpoint_path=config.checkpoint_path,
         confirmation_client=client.for_stage("confirm", count_turn=True),

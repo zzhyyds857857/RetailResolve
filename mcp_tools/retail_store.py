@@ -302,7 +302,8 @@ def _handoff_summary_with_identity(
     本函数补造。
     """
     sentences: List[str] = []
-    for raw in re.split(r"(?<=[.!?。！？;；])\s*|\n+", str(summary or "")):
+    # ASCII dots inside evidence IDs, email addresses and amounts are data.
+    for raw in re.split(r"(?<=[!?。！？;；])\s*|(?<=\.)\s+|\n+", str(summary or "")):
         item = raw.strip()
         if not item:
             continue
@@ -1216,9 +1217,12 @@ class RetailStore:
                 (client_user_id, conv_id, seq, int(turn), item["role"], item["kind"], item.get("agent"),
                  json.dumps(item["content"], ensure_ascii=False, default=str), _now()))
 
-    def publish_turn(self, client_user_id, conv_id, turn, message, reply, rows, response_guard, previews):
-        """Commit the reply, its evidence and the preview display markers together."""
+    def publish_turn(self, client_user_id, conv_id, turn, message, reply, rows, response_guard, previews,
+                     *, support_state=None):
+        """Commit the reply, evidence, preview markers and optional support record together."""
         with self._tx() as connection:
+            if support_state is not None:
+                self._save_support_state(connection, client_user_id, conv_id, support_state)
             self._save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard)
             if rows is not None:
                 self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
@@ -2207,6 +2211,13 @@ class RetailStore:
         payload: Dict[str, Any],
     ) -> None:
         """同一事务内覆盖本会话支持记录；失败保留旧记录。"""
+        try:
+            with self._tx() as connection:
+                self._save_support_state(connection, client_user_id, conv_id, payload)
+        except sqlite3.Error as ex:
+            raise SupportStateError(f"写入支持记录失败: {ex}") from ex
+
+    def _save_support_state(self, connection, client_user_id, conv_id, payload):
         if not str(client_user_id or "").strip() or not str(conv_id or "").strip():
             raise SupportStateError("支持记录缺少会话隔离键")
         if not isinstance(payload, dict):
@@ -2222,28 +2233,26 @@ class RetailStore:
             raise SupportStateError(
                 f"支持记录超过 {MAX_SUPPORT_STATE_BYTES} 字节，拒绝静默截断"
             )
-        now = _now()
         try:
-            with self._tx() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO retail_support_state (
-                        client_user_id, conv_id, format_version,
-                        payload_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(client_user_id, conv_id) DO UPDATE SET
-                        format_version = excluded.format_version,
-                        payload_json = excluded.payload_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        str(client_user_id),
-                        str(conv_id),
-                        SUPPORT_STATE_FORMAT_VERSION,
-                        encoded,
-                        now,
-                    ),
-                )
+            connection.execute(
+                """
+                INSERT INTO retail_support_state (
+                    client_user_id, conv_id, format_version,
+                    payload_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(client_user_id, conv_id) DO UPDATE SET
+                    format_version = excluded.format_version,
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(client_user_id),
+                    str(conv_id),
+                    SUPPORT_STATE_FORMAT_VERSION,
+                    encoded,
+                    _now(),
+                ),
+            )
         except sqlite3.Error as ex:
             raise SupportStateError(f"写入支持记录失败: {ex}") from ex
 

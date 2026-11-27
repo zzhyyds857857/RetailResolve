@@ -27,6 +27,7 @@ from agents.retail_support import (
     SUPPORT_STATE_ERROR,
     SupportAnalysis,
     analyze_message,
+    analyze_v2_support_turn,
     build_support_packet,
     looks_dependent_continuation,
     update_support_record,
@@ -326,6 +327,7 @@ class RetailService:
         language: Optional[str] = None,
         support_enabled: bool = False,
         support_max_chars: int = MAX_HANDOFF_CHARS,
+        support_v2: bool = False,
         workflow_mode: str = "legacy",
         checkpoint_path: Optional[str | Path] = None,
         confirmation_client: Any = None,
@@ -367,6 +369,7 @@ class RetailService:
         self.max_context_chars = max(1, int(max_context_chars))
         self.support_enabled = bool(support_enabled)
         self.support_max_chars = max(1000, int(support_max_chars))
+        self.support_v2 = support_v2
         self._turn_locks: Dict[tuple[str, str], asyncio.Lock] = {}
         self._traces: Dict[str, Dict[str, Any]] = {}
         self._trace_order: List[str] = []
@@ -560,8 +563,14 @@ class RetailService:
                 if not pending_before:
                     support_blocked = True
 
+        if self.support_v2 and support_record and "v2_pairing_active" not in support_record:
+            # An existing legacy conversation may still have a return task, but its
+            # historical retrievals do not establish V2 pairing eligibility.
+            support_record = {**support_record, "v2_pairing_active": False,
+                              "suggestions": [], "retrieved_evidence": [], "taken_steps": []}
+        support_analyzer = analyze_v2_support_turn if self.support_v2 else analyze_message
         analysis = (
-            analyze_message(
+            support_analyzer(
                 message,
                 support_record,
                 bound_user_id,
@@ -885,15 +894,24 @@ class RetailService:
 
         support_stage = ""
         support_limit = False
+        support_to_publish = None
         if (
             self.support_enabled
             and not support_blocked
-            and analysis.scope_state == "active"
+            and (analysis.scope_state == "active"
+                 or self.support_v2 and support_record is not None
+                 and support_record.get("v2_pairing_active") is True
+                 and analysis.pairing_scope_active is False)
         ):
             try:
                 pending_after = self.store.active_pending(
                     client_user_id, conv_id
                 )
+                if self.support_v2:
+                    pending_after = [
+                        {**item, "status": "displayed"} if str(item.get("op_id")) in previews else item
+                        for item in pending_after
+                    ]
                 updated = update_support_record(
                     support_record,
                     analysis,
@@ -903,9 +921,10 @@ class RetailService:
                     list(response.tool_traces or []),
                     pending_after=pending_after,
                 )
-                self.store.save_support_state(
-                    client_user_id, conv_id, updated
-                )
+                if self.support_v2:
+                    support_to_publish = updated
+                else:
+                    self.store.save_support_state(client_user_id, conv_id, updated)
                 support_stage = str(updated.get("stage") or "")
                 support_limit = SUPPORT_CONTEXT_LIMIT in (
                     updated.get("limit_flags") or []
@@ -957,9 +976,28 @@ class RetailService:
             self.context_engine.calibrate(client_user_id, conv_id, request.spans or [])
             rows = self.context_engine.log_rows(
                 context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
-        display_failed.extend(self.store.publish_turn(
-            client_user_id, conv_id, turn, message, text, rows, guarded.record, previews,
-        ))
+        if support_to_publish is not None:
+            try:
+                display_failed.extend(self.store.publish_turn(
+                    client_user_id, conv_id, turn, message, text, rows, guarded.record, previews,
+                    support_state=support_to_publish,
+                ))
+            except SupportStateError as ex:
+                # The publish transaction rolled back. Retain the original business
+                # result and publish the visible error without replaying any action.
+                support_state_error = str(ex)
+                support_stage, support_limit = "", False
+                text += f"\n\n[SUPPORT_STATE_ERROR] 支持工作记录出错：{ex}。已有业务结果不会被自动重放。"
+                if rows is not None:
+                    rows = self.context_engine.log_rows(
+                        context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
+                display_failed.extend(self.store.publish_turn(
+                    client_user_id, conv_id, turn, message, text, rows, guarded.record, previews,
+                ))
+        else:
+            display_failed.extend(self.store.publish_turn(
+                client_user_id, conv_id, turn, message, text, rows, guarded.record, previews,
+            ))
         live_events.emit("guard", "response_guard", draft=draft, final=text, record=guarded.record)
         if self.memory is not None:
             try:

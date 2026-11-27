@@ -150,3 +150,22 @@ Qwen Embedding 和 Reranker 共用独立推理环境。通过 `RETAIL_QWEN_PYTHO
 - Worker 启动检查本地快照并核验握手身份。推理只加载本地文件。WSL 的重排诊断可记录 RSS、峰值 RSS，以及 `/proc/self/smaps_rollup` 可用时的 PSS。
 
 [Embedding 固定快照](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3) · [Reranker 固定快照](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B/tree/e61197ed45024b0ed8a2d74b80b4d909f1255473) · [PyTorch CPU 索引](https://download.pytorch.org/whl/cpu/torch/)
+
+## Knowledge V2 与有限 Support 工作流
+
+通过显式配置选择公开的 `retail-knowledge-v2@2.0.0` 和有限 Support。沙箱范围为 Wireless Earbuds（9924732112）的蓝牙发现、配对和连接，建议限于 PAIR-01 至 PAIR-03。下列为质量优先的 R6 验收配置，使用已校验的独立 Qwen 解释器与缓存。
+
+```bash
+export RETAIL_MODE=true RETAIL_LANGUAGE=zh RETAIL_AGENT_MODE=multi
+export RETAIL_ENABLE_KNOWLEDGE=true RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2
+export RETAIL_SUPPORT_ENABLED=true RETAIL_SEMANTIC_ROUTING=false
+export RETAIL_SUPPORT_COLLECTION=retail-v2-support-sandbox
+export RETAIL_EMBEDDING_MODEL=qwen RETAIL_RETRIEVAL_MODE=hybrid
+export RETAIL_RERANKER_MODEL=qwen RETAIL_RETRIEVAL_STRATEGY=relevance
+export RETAIL_QWEN_PYTHON=/path/to/embedding-env/bin/python
+export RETAIL_QWEN_MODEL_DIR=/path/to/models
+```
+
+V2 Support 使用同一 46 段冻结语料和独立集合身份，排障证据属于 `RRV2.SUP.*`。留空语料选择时，旧工作流继续检查 29+6 段语料和旧 Support manifest。仅明确商品及问题可以建立 V2 排障范围，省略式续接来自服务端已发布工作记录。排障及手段咨询不授予交易资格。支持建议和可见回复在同一次 SQLite 发布提交中持久化。
+
+验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。历史 C02 定向撤回仍为 **NOT_TESTED**。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)

@@ -60,6 +60,8 @@ class SupportAnalysis:
     return_flow_action: str = "none"
     relevant: bool = False
     reason: str = ""
+    pairing_scope_active: Optional[bool] = None
+    pairing_allowed: bool = False
 
 
 def _contains_any(text: str, words: Iterable[str]) -> bool:
@@ -633,6 +635,98 @@ def analyze_message(
     return result
 
 
+_V2_PRODUCT = re.compile(rf"(?<!\d){SUPPORT_PRODUCT_ID}(?!\d)|\bwireless\s+earbuds\b", re.I)
+_V2_EXCLUDED = re.compile(
+    r"恢复出厂|出厂设置|恢复初始|重置耳机|耳机.{0,8}重置|factory[ -]?reset|hard[ -]?reset"
+    r"|音箱|音响|键盘|鼠标|台灯|净化器|路由器|风扇|显示器|电视|有线耳机|充电盒.{0,8}(?:故障|坏了)"
+    r"|\b(?:firmware|warranty|repair|sound quality|battery|drivers?)\b", re.I,
+)
+_V2_DISAVOWAL = re.compile(
+    r"(?:不是|并非|不是问|不再问|不用查|不用排查|别排查|别再排查|不想排查|停止排查|不再排查)"
+    r"(?:在|想|要|说|问|这副|这款|这个|重新|继续){0,2}(?:蓝牙|配对|无线耳机|连接|排查)"
+    r"|停止排查|不用排查了|不想排查了|别(?:再|继续)排查|换个问题|换个话题|改问|换成(?:其他|另一个|商品|产品)"
+    r"|(?:蓝牙|配对|连接)(?:没问题|没有问题|已经正常|本来就正常)"
+)
+
+
+def v2_pairing_request(message: str) -> bool:
+    """Stateless V2 eligibility for the official RAG-only workflow."""
+    if not _V2_PRODUCT.search(message) or _V2_EXCLUDED.search(message) or _V2_DISAVOWAL.search(message):
+        return False
+    analysis = analyze_message(message)
+    return analysis.scope_state == "active" and analysis.issue == SUPPORT_ISSUE
+
+
+def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending):
+    """Keep V2 pairing eligibility on the server and close it on a scope change."""
+    analysis = analyze_message(message, record, bound_user_id, has_pending)
+    explicit = bool(_V2_PRODUCT.search(message))
+    active = bool(record and record.get("v2_pairing_active") is True
+                  and record.get("product_id") == SUPPORT_PRODUCT_ID
+                  and record.get("issue") == SUPPORT_ISSUE)
+    product_ids = {match.group(1) for match in _EXPLICIT_PRODUCT_ID_RE.finditer(message)}
+    if analysis.demand_kind in ("none", "troubleshooting", "conditional_return"):
+        item_spans = {match.span(1) for match in _ITEM_REFERENCE_RE.finditer(message)}
+        product_ids.update(match.group(1) for match in _PRODUCT_ID_RE.finditer(message)
+                           if match.span(1) not in item_spans)
+    excluded = bool(_V2_EXCLUDED.search(message) or _V2_DISAVOWAL.search(message)
+                    or product_ids - {SUPPORT_PRODUCT_ID}
+                    or analysis.scope_state in ("ambiguous", "out_of_scope"))
+    # Existing pending business state cannot override the current product or issue.
+    if has_pending and analysis.reason == "pending_confirmation_continuation":
+        direct = analyze_message(message)
+        excluded = excluded or direct.scope_state == "out_of_scope"
+    attempted = re.search(
+        r"试过(?:了)?|试了|尝试过|检查过|已经做过|照做了|按(?:这|上).{0,5}(?:做|试)了", message
+    )
+    lower = message.lower()
+    pairing = v2_pairing_request(message)
+    if active and not excluded and attempted and analysis.scope_state == "inactive":
+        analysis.scope_state = "active"
+        analysis.issue = SUPPORT_ISSUE
+        analysis.demand_kind = "troubleshooting"
+        analysis.reason = "v2_pairing_report_continuation"
+        analysis.relevant = True
+
+    closed = excluded or analysis.feedback_kind == "resolved" or analysis.human_request
+    closed = closed or analysis.return_flow_action == "independent_question" and not pairing
+    analysis.pairing_scope_active = (explicit and pairing or active) and not closed
+    analysis.pairing_allowed = bool(
+        analysis.pairing_scope_active and analysis.scope_state == "active"
+        and analysis.issue == SUPPORT_ISSUE
+        and (analysis.demand_kind in ("troubleshooting", "conditional_return")
+             or analysis.return_flow_action in ("related_question", "switch_to_troubleshooting"))
+    )
+    if excluded:
+        if analysis.scope_state != "ambiguous":
+            analysis.scope_state = "out_of_scope"
+            analysis.reason = "v2_pairing_scope_excluded"
+        analysis.relevant = True
+    elif not explicit and not active and analysis.demand_kind in ("troubleshooting", "resolved", "conditional_return"):
+        if analysis.scope_state == "active":
+            analysis.scope_state = "ambiguous"
+            analysis.reason = "v2_requires_explicit_product_and_issue"
+    analysis.product_explicit = explicit
+
+    # An inquiry, denial or proposed action is not a user's report of trying a step.
+    if not analysis.pairing_allowed or re.search(r"没试|没有试|未试|还没做|没检查|没有检查", message):
+        analysis.tried_steps = []
+    else:
+        reported = bool(attempted or re.search(r"已经|确认过|刚刚|仍|还是|已开|开着|有电|充满|关闭了|断开了", lower))
+        if reported and not _looks_like_related_pairing_question(lower):
+            existing = {step["step_id"]: step for step in analysis.tried_steps
+                        if step["step_id"] != "PAIR-02"
+                        or re.search(r"断开(?:了|过)|已断开|关(?:闭)?了.{0,6}蓝牙|试过断开", lower)}
+            if attempted:
+                for step_id in SUPPORT_STEP_IDS:
+                    if step_id.casefold() in lower:
+                        existing[step_id] = {"step_id": step_id, "source": "user_report", "quote": message[:160]}
+            analysis.tried_steps = list(existing.values())
+        else:
+            analysis.tried_steps = []
+    return analysis
+
+
 def _truncate(text: Any, limit: int) -> str:
     value = str(text or "")
     return value if len(value) <= limit else value[: max(0, limit - 1)] + "…"
@@ -694,6 +788,8 @@ def update_support_record(
 ) -> Dict[str, Any]:
     """在最终展示文本确定后更新工作记录；检索不等于展示。"""
     updated = _copy_record(record, turn)
+    if analysis.pairing_scope_active is not None:
+        updated["v2_pairing_active"] = analysis.pairing_scope_active
     if analysis.scope_state == "active":
         if analysis.product_explicit:
             updated["product_id"] = SUPPORT_PRODUCT_ID
@@ -732,6 +828,10 @@ def update_support_record(
     displayed_steps: List[str] = []
     retrieved: List[Dict[str, Any]] = []
     for item in _search_items(tool_traces):
+        if analysis.pairing_scope_active is not None and (
+            not analysis.pairing_allowed or not str(item.get("evidence_id") or "").startswith("RRV2.SUP.")
+        ):
+            continue
         product_id = str(item.get("product_id") or "")
         issue = str(item.get("issue") or "")
         if product_id != SUPPORT_PRODUCT_ID or issue != SUPPORT_ISSUE:
@@ -779,16 +879,21 @@ def update_support_record(
     submitted_trace = any(
         str(trace.get("tool_name") or "") == "return_delivered_order_items"
         and trace.get("result_success") is True
+        and (analysis.pairing_scope_active is None
+             or isinstance(trace.get("result"), dict)
+             and trace["result"].get("action_status") == "executed")
         for trace in tool_traces or []
     )
+    if submitted_trace and analysis.pairing_scope_active is not None:
+        updated["v2_pairing_active"] = False
     pending = list(pending_after or [])
-    active_pending = [
-        item
-        for item in pending
-        if str(item.get("status") or "") in ("prepared", "displayed")
-    ]
+    visible_statuses = ("displayed",) if analysis.pairing_scope_active is not None else ("prepared", "displayed")
+    active_pending = [item for item in pending if str(item.get("status") or "") in visible_statuses]
     flow = _normalize_return_flow(updated)
     flow_action = str(analysis.return_flow_action or "none")
+    if analysis.pairing_scope_active is not None and flow_action == "cancel" and pending:
+        # A request that still has an open preview was not withdrawn by the store.
+        flow_action = "none"
     if submitted_trace:
         flow.update(
             status="submitted",
@@ -1034,11 +1139,15 @@ def build_support_packet(
             "handoff_chars": min(MAX_HANDOFF_CHARS, max_chars),
         },
     }
+    if analysis.pairing_scope_active is not None:
+        packet["pairing_allowed"] = analysis.pairing_allowed
+        if analysis.scope_state != "active":
+            packet["work_record"] = None
     view = support_handoff_view(packet, pending)
     packet["return_flow"] = view["return_flow"]
     packet["current_state"] = {"source": "host_current_support_view", "turn": int(turn),
                                "stage": view["stage"], "phase": view["phase"], "unresolved": view["unresolved"]}
-    if _json_size(packet) > max_chars:
+    if packet["work_record"] is not None and _json_size(packet) > max_chars:
         packet["work_record"] = record_view(record, 1200)
     return packet
 
