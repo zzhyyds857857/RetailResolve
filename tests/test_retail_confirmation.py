@@ -245,6 +245,41 @@ def test_withdrawal_targets_preserve_other_orders_and_distinguish_delay():
     assert withdrawal_targets("取消退货 #W0000123。", with_return) == []
 
 
+@pytest.mark.parametrize(("message", "expected"), [
+    ("撤回订单 #W1006327 的取消申请。", ["OP-1"]),
+    ("请撤回订单 W1006327 的取消申请", ["OP-1"]),
+    ("撤回订单 #W7836908 的取消申请", ["OP-2"]),
+    ("撤回订单 #W0000000 的取消申请", []),
+    ("撤回订单 #W0000123 的取消申请", []),
+    ("撤回申请", []),
+    ("撤回订单 #W1006327 的取消申请，撤回订单 #W7836908 的取消申请", []),
+    ("不要撤回订单 #W1006327 的取消申请", None),
+    ("别，撤回订单 #W1006327 的取消申请", None),
+    ("「撤回订单 #W1006327 的取消申请」", None),
+    ("撤回订单 #W1006327 的取消申请？", None),
+    ("怎么撤回订单 #W1006327 的取消申请", None),
+    ("取消订单 #W1006327", None),
+])
+def test_directed_chinese_cancellation_request_matches_order_and_kind(message, expected):
+    from mcp_tools.retail_store import withdrawal_targets
+
+    pending = [
+        {"op_id": "OP-1", "kind": "cancel", "order_id": "#W1006327"},
+        {"op_id": "OP-2", "kind": "cancel", "order_id": "#W7836908"},
+        {"op_id": "OP-3", "kind": "modify_payment", "order_id": "#W1006327"},
+        {"op_id": "OP-4", "kind": "return", "order_id": "#W0000123"},
+    ]
+    assert withdrawal_targets(message, pending) == expected
+
+
+def test_directed_chinese_withdrawal_requires_one_matching_operation():
+    from mcp_tools.retail_store import withdrawal_targets
+
+    first = {"op_id": "OP-1", "kind": "cancel", "order_id": "#W1006327"}
+    another = {**first, "op_id": "OP-2"}
+    assert withdrawal_targets("撤回订单 #W1006327 的取消申请", [first, another]) == []
+
+
 def test_chinese_cancel_confirmation_rule_matches_only_the_displayed_action():
     from mcp_tools.retail_store import evaluate_confirmation
 
@@ -257,7 +292,8 @@ def test_chinese_cancel_confirmation_rule_matches_only_the_displayed_action():
     assert not evaluate_confirmation("不要取消订单了", cancel, [cancel]).approved
 
 
-def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime):
+@pytest.mark.parametrize("withdrawal", ["不要取消订单 {order} 了", "撤回订单 {order} 的取消申请"])
+def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime, withdrawal):
     import json
 
     from evaluation.harness.config import SEED_PATH
@@ -304,14 +340,32 @@ def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime):
             assert not unclear.success and "请指明" in unclear.response
             assert {p["op_id"] for p in store.active_pending("client", "conv")} == set(pending.values())
 
-            await send(first, f"不要取消订单 {first} 了")
             assert runtime.mcp_client.call_count == calls_before
+
+            store.begin_turn("client", "other-conv")
+            assert store.find_user_by_email("client", "other-conv", seed["users"][owner]["email"])["success"]
+            model.tool = {"order_id": first, "reason": "ordered by mistake"}
+            other = await runtime.service.handle_turn(f"请准备取消订单 {first}", "client", "other-conv")
+            assert len(other.prepared_op_ids) == 1
+
+            command = withdrawal.format(order=first)
+            calls_before = runtime.mcp_client.call_count
+            result = await send(first, command)
+            assert result.success and "cancel_return" in result.workflow["node_path"]
+            repeated = await send(first, command)
+            assert not repeated.success
+            assert runtime.mcp_client.call_count == calls_before
+            assert [p["op_id"] for p in store.active_pending("client", "conv")] == [pending[second]]
+            assert [p["op_id"] for p in store.active_pending("client", "other-conv")] == other.prepared_op_ids
+
+            await send(first, f"确认取消订单 {first}")
             assert [p["op_id"] for p in store.active_pending("client", "conv")] == [pending[second]]
 
             result = await send(second, "确认取消订单")
             assert "cancel_pending_order" in result.tools_used
+            await send(second, f"确认取消订单 {second}")
             events = [(e["event_type"], e["op_id"]) for e in store.list_events("client", "conv")]
-            assert ("cancel_cancelled", pending[first]) in events
+            assert [op_id for kind, op_id in events if kind == "cancel_cancelled"] == [pending[first]]
             assert [op_id for kind, op_id in events if kind == "cancel_executed"] == [pending[second]]
             orders = store.business_snapshot()["orders"]
             assert orders[first]["status"] == "pending" and orders[second]["status"] == "cancelled"
