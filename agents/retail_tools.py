@@ -15,8 +15,8 @@ from agents.tools import (
     build_shared_rag_tools,
     make_tool,
 )
-from agents.retail_support import analyze_message, support_evidence_applicable
-from mcp_tools.retail_knowledge_v2 import EARBUDS_ID, PAIRING_ISSUE, VERSION as KNOWLEDGE_V2_VERSION
+from agents.retail_support import support_evidence_applicable, v2_pairing_request
+from mcp_tools.retail_knowledge_v2 import EARBUDS_ID, PAIR_STEPS, PAIRING_ISSUE, VERSION as KNOWLEDGE_V2_VERSION
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 from mcp_tools.retail_store import RetailStore, safe_calculate
 
@@ -135,28 +135,28 @@ def retail_v2_evidence_applicable(item: Any, pairing: bool, products_only: bool 
         return False
     scope = item.get("scope")
     if scope == "earbuds_pairing":
-        return pairing
+        return (pairing and str(item.get("evidence_id") or "").startswith("RRV2.SUP.")
+                and item.get("product_id") == EARBUDS_ID and item.get("issue") == PAIRING_ISSUE
+                and item.get("support_version") == KNOWLEDGE_V2_VERSION
+                and item.get("source_kind") == "project_authored_sandbox"
+                and (item.get("step_id") or "") in ("", *PAIR_STEPS) and bool(item.get("source_refs")))
     return scope == "public_catalog" or (scope == "retail_policy" and not products_only)
 
 
-_V2_EARBUDS_REFERENCE = re.compile(rf"(?<!\d){EARBUDS_ID}(?!\d)|\bwireless\s+earbuds\b", re.I)
-_V2_EARBUDS_RESET = re.compile(r"恢复出厂|出厂设置|恢复初始|重置耳机|耳机.{0,8}重置|factory[ -]?reset|hard[ -]?reset", re.I)
-
-
 def retail_v2_pairing_question(message: str) -> bool:
-    # A pairing symptom alone does not put requests for a factory reset in scope.
-    if not _V2_EARBUDS_REFERENCE.search(message) or _V2_EARBUDS_RESET.search(message):
-        return False
-    analysis = analyze_message(message)
-    return (analysis.scope_state == "active" and analysis.product_explicit
-            and analysis.issue == PAIRING_ISSUE)
+    return v2_pairing_request(message)
 
 
-def retail_v2_knowledge_tool(tool_manager: Any) -> RetailV2KnowledgeTool:
+def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -> RetailV2KnowledgeTool:
     def handler(products_only: bool) -> AgentToolHandler:
         async def search(req, args):
             # Applicability comes from the original turn, before query rewriting or ranking.
-            pairing = retail_v2_pairing_question(req.message)
+            packet = getattr(req, "retail_support", None) if support_enabled else None
+            pairing = (bool(packet and packet.get("source") == "host_support_context"
+                            and packet.get("pairing_allowed") is True
+                            and packet.get("issue") == PAIRING_ISSUE
+                            and support_evidence_applicable({"product_id": EARBUDS_ID}, packet))
+                       if support_enabled else retail_v2_pairing_question(req.message))
             shared = build_shared_rag_tools(
                 tool_manager,
                 filter_for_request=lambda _req, item: retail_v2_evidence_applicable(item, pairing, products_only),
