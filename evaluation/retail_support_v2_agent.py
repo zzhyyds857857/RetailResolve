@@ -437,20 +437,25 @@ class Acceptance:
             assert rt.store.business_snapshot() == snapshot
             record = rt.store.list_events("restart", "case")
             assert any(row["event_type"] == "turn_interrupted" for row in record)
+            recovered, retained, calls = await self.turn(
+                rt, model, "reconcile-budget-stop", "restart", "还是不行。")
+            assert recovered.workflow["recovered"] and not recovered.tool_traces and not calls
+            assert retained == stable and rt.store.business_snapshot() == snapshot
+            self.turns[-1]["recovered_without_tool_replay"] = True
             self.checks["unpublished_budget_stop"] = "PASS"
 
             search = (KB, {"query": STEP_QUERY["PAIR02"], "top_k": 5})
             with patch.object(rt.knowledge_base, "search", side_effect=ConnectionError("controlled HTTP retrieval failure")):
                 result, failed, _ = await self.turn(
-                    rt, model, "failed-knowledge", "restart", "还是不行。", technical=[search],
+                    rt, model, "failed-knowledge", "fault", START, technical=[search],
                     answer="暂时无法取得资料，无法核实下一步。",
                 )
             data = tool_trace(result, KB)["result"]
-            assert data["degraded"] and not data["results"] and failed["suggestions"] == stable["suggestions"]
+            assert data["degraded"] and not data["results"] and not failed["suggestions"]
             reranker = rt.tool_manager._reranker
             reranker.timeout = 0.001
             result, _, _ = await self.turn(
-                rt, model, "real-rerank-timeout", "restart", "还是不行。", technical=[search],
+                rt, model, "real-rerank-timeout", "fault", "还是不行，请继续排查。", technical=[search],
                 answer="只能依据已有候选判断，资料未覆盖的结论无法核实。",
             )
             diag = self.retrievals[-1]
