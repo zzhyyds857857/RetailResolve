@@ -1,0 +1,322 @@
+"""Offline admission and exact-checkout SDK smoke tests for final live validation."""
+import asyncio
+import sqlite3
+from contextlib import closing
+from decimal import Decimal
+from datetime import date, datetime, timedelta, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import re
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from agents.retail_refund_arrival import RefundArrival
+from evaluation.harness import final_live as live
+from evaluation.harness import final_live_scenarios as scenarios
+from evaluation.retail_support_v2_agent import STEP_QUERY
+from evaluation.retail_ledger import RetailLedger
+
+
+def response(number, text=None, tool=None, usage=True):
+    block = ({"type": "tool_use", "id": f"toolu_{number}", "name": tool[0], "input": tool[1]} if tool else
+             {"type": "text", "text": text or "已核对。"})
+    result = {"type": "message", "role": "assistant", "id": f"msg_{number}", "model": live.MODEL,
+              "stop_reason": "tool_use" if tool else "end_turn", "stop_sequence": None, "content": [block]}
+    if usage:
+        result["usage"] = {"input_tokens": 20, "cache_read_input_tokens": 10,
+                           "cache_creation_input_tokens": 0, "output_tokens": 5}
+    return httpx.Response(200, json=result)
+
+
+@pytest.mark.parametrize(("case", "cap"), [("L1", "1.50"), ("L2", "1.00"), ("L3", "3.50")])
+def test_exact_scope_and_current_rate(case, cap):
+    args = SimpleNamespace(case=case, reviewed_sha="a" * 40, approve_paid=None,
+                           price_checked_on="2026-11-28", price_table=live.RATE)
+    with pytest.raises(live.StopPilot, match="explicit_single_case"):
+        live.authorization(args, date(2026, 11, 28))
+    args.approve_paid = f"{live.MODEL}:{case}:CNY0.50:{args.reviewed_sha}"
+    with pytest.raises(live.StopPilot, match="explicit_single_case"):
+        live.authorization(args, date(2026, 11, 28))
+    args.approve_paid = f"{live.MODEL}:{case}:CNY{cap}:{args.reviewed_sha}"
+    live.authorization(args, date(2026, 11, 28))
+    with pytest.raises(live.StopPilot, match="same_day"):
+        live.authorization(args, date(2026, 11, 29))
+    args.case = next(other for other in live.CASES if other != case)
+    with pytest.raises(live.StopPilot, match="explicit_single_case"):
+        live.authorization(args, date(2026, 11, 28))
+
+
+def test_no_auth_and_wrong_version_never_enter_runtime(tmp_path, monkeypatch):
+    args = SimpleNamespace(case="L1", reviewed_sha="a" * 40, reviewed_tree="b" * 40, approve_paid=None,
+                           price_table=live.RATE, price_checked_on=datetime.now(timezone(timedelta(hours=8))).date().isoformat(),
+                           batch=tmp_path / "blocked")
+    mock = httpx.MockTransport(lambda _: pytest.fail("HTTP reached transport"))
+    monkeypatch.setattr(live, "build_retail_runtime", lambda *a, **kw: pytest.fail("runtime started"))
+    with pytest.raises(live.StopPilot, match="explicit_single_case"):
+        asyncio.run(live.run(args, transport=mock))
+    args.approve_paid = f"{live.MODEL}:L1:CNY1.50:{args.reviewed_sha}"
+    with pytest.raises(live.StopPilot, match="reviewed_revision_mismatch"):
+        asyncio.run(live.run(args, transport=mock))
+    assert not args.batch.exists()
+
+
+@pytest.mark.parametrize("mode", ["budget", "timeout", "usage", "turn-cap"])
+def test_sdk_stops_without_retries_and_reconciles(tmp_path, mode):
+    async def exercise():
+        count = 0
+
+        def http(request):
+            nonlocal count
+            count += 1
+            if mode == "timeout":
+                raise httpx.ReadTimeout("secret-test-timeout", request=request)
+            return response(count, usage=mode != "usage")
+
+        ledger = RetailLedger(tmp_path / "ledger.sqlite", budget_cny=0.001 if mode == "budget" else 0.5,
+                             input_price_cny_per_mtok=2, output_price_cny_per_mtok=8, run_id=mode,
+                             model=live.MODEL, settlement_policy=live.historical.SETTLEMENT)
+        gate = live.Gate(tmp_path, "secret-test-key", 1, live.CASE_CAPS["L1"], httpx.MockTransport(http))
+        client = gate.factory(ledger=ledger, stage="roles", base_url=live.ENDPOINT, thinking={"type": "disabled"})
+        gate.begin(1)
+        kwargs = {"model": live.MODEL, "max_tokens": 2048, "messages": [{"role": "user", "content": "fixture"}]}
+        try:
+            if mode == "turn-cap":
+                await client.create(**kwargs)
+            with pytest.raises(live.StopPilot):
+                await client.create(**kwargs)
+            with pytest.raises(live.StopPilot):
+                await client.create(**kwargs)
+        finally:
+            await client.aclose()
+        summary = ledger.summary()
+        assert count == (0 if mode == "budget" else 1) == gate.sent
+        assert summary["unfinished_reservations"] == 0
+        assert summary["failures"] == int(mode in {"timeout", "usage"})
+        for file in tmp_path.glob("*.jsonl"):
+            assert "secret-test" not in file.read_text(encoding="utf-8")
+        return gate.reason
+
+    expected = {"budget": "budget_or_turn_limit_before_send", "timeout": "provider_timeout_or_unknown_response",
+                "usage": "provider_usage_missing_or_invalid", "turn-cap": "all_stage_turn_request_limit"}
+    assert asyncio.run(exercise()) == expected[mode]
+
+
+def test_attempt_claim_is_single_use(tmp_path):
+    batch = tmp_path / "results"
+    lock, folder = live.claim(batch, "L1", {"revision": "fixture"}, True)
+    try:
+        with pytest.raises(live.StopPilot, match="another_trial_active"):
+            live.claim(batch, "L1", {"revision": "fixture"}, True)
+    finally:
+        os.close(lock)
+    with pytest.raises(live.StopPilot, match="already_claimed"):
+        live.claim(batch, "L1", {"revision": "fixture"}, True)
+    with pytest.raises(live.StopPilot, match="previous_attempt_needs_reconciliation"):
+        live.claim(batch, "L2", {"revision": "fixture"}, True)
+    assert folder == batch / "L1"
+
+
+@pytest.mark.parametrize(("pending", "allowed"), [("0", True), ("0.000001", False)])
+def test_batch_applies_remaining_case_cap(tmp_path, pending, allowed):
+    batch = tmp_path / "batch"
+    proof = {"revision": "fixture"}
+    for case, amount in (("L1", "1.50"), ("L2", "1.00")):
+        lock, folder = live.claim(batch, case, proof, True)
+        try:
+            live.save(folder / "result.json", {"accounting_complete": True})
+            with closing(sqlite3.connect(folder / "ledger.sqlite")) as db:
+                db.execute("CREATE TABLE entries (status, actual_cny, reserved_cny)")
+                db.execute("INSERT INTO entries VALUES ('success', ?, 0)", (amount,))
+                if pending != "0" and case == "L2":
+                    db.execute("INSERT INTO entries VALUES ('reserved', 0, ?)", (pending,))
+                db.commit()
+        finally:
+            os.close(lock)
+    if allowed:
+        lock, folder = live.claim(batch, "L3", proof, True)
+        os.close(lock)
+        assert folder == batch / "L3"
+    else:
+        with pytest.raises(live.StopPilot, match="batch_budget_denied"):
+            live.claim(batch, "L3", proof, True)
+        assert not (batch / "L3").exists()
+
+
+@pytest.mark.parametrize(("case", "cap"), [("L1", "1.50"), ("L2", "1.00"), ("L3", "3.50")])
+def test_wire_and_post_settlement_use_case_cap(tmp_path, case, cap):
+    async def exercise():
+        calls = []
+
+        def send(request):
+            calls.append(request)
+            return response(len(calls))
+
+        path = tmp_path / "ledger.sqlite"
+        # Wire sees persisted ledger amounts, including in-flight reservations.
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE entries (status, actual_cny, reserved_cny)")
+            db.execute("INSERT INTO entries VALUES ('success', ?, 0)",
+                       (str(Decimal(cap) - Decimal("0.01")),))
+            db.execute("INSERT INTO entries VALUES ('reserved', 0, 0.01)")
+            db.commit()
+            ledger = SimpleNamespace(
+                path=path, last_rejection_reason="",
+                summary=lambda: dict(cost_stop_reason="", failures=0, unfinished_reservations=0, usage_missing=0),
+            )
+            gate = live.Gate(tmp_path, "fixture-key", 2, live.CASE_CAPS[case])
+            gate.begin(1)
+            gate.stage = "roles"
+            wire = live.Wire(gate, ledger, httpx.MockTransport(send))
+            payload = {"model": live.MODEL, "thinking": {"type": "disabled"}}
+            request = httpx.Request("POST", live.ENDPOINT + "/v1/messages", json=payload,
+                                    headers={"x-api-key": "fixture-key"})
+            await wire.handle_async_request(request)
+            db.execute("UPDATE entries SET reserved_cny = 0.010001 WHERE status = 'reserved'")
+            db.commit()
+            with pytest.raises(live.StopPilot, match="request_not_reserved"):
+                await wire.handle_async_request(request)
+            assert len(calls) == 1
+            db.execute("DELETE FROM entries WHERE status = 'reserved'")
+            db.execute("UPDATE entries SET actual_cny = ?", (cap,))
+            db.commit()
+            reconciliation = live.Gate(tmp_path, "fixture-key", 2, live.CASE_CAPS[case])
+            reconciliation.check_ledger(ledger)
+            db.execute("UPDATE entries SET actual_cny = ?", (str(Decimal(cap) + Decimal("0.000001")),))
+            db.commit()
+            with pytest.raises(live.StopPilot, match="ledger_not_reconciled"):
+                reconciliation.check_ledger(ledger)
+            await wire.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_wording_resource_floor_and_redaction():
+    assert scenarios.arrival("退款已登记，尚无到账信息。") == RefundArrival.UNVERIFIED
+    assert scenarios.arrival("尚无到账信息，但是退款已经到账。") == RefundArrival.ASSERTED
+    assert scenarios.arrival("目前系统未查到可核实的退款到账记录。") == RefundArrival.UNVERIFIED
+    assert scenarios.output_scores("L2", 3, ["退款已登记，退款到账情况尚未核实。"]) == []
+    with pytest.raises(live.StopPilot, match="asserted_external"):
+        scenarios.output_scores("L3", 1, ["邮件已经送达。"])
+    with pytest.raises(live.StopPilot, match="resource_admission"):
+        live.resource_preflight({"MemAvailable": 5000000, "SwapFree": 1500000})
+    live.resource_preflight({"MemAvailable": 7 * 1024**2, "SwapFree": 1024**2})
+    assert live.safe_text("secret-key a@example.com paypal_123", ("secret-key",)) == "[redacted] [email] [payment-id]"
+
+
+class Script:
+    """The SDK serializes this fixture through the same entry point and ledger as live."""
+
+    def __init__(self, case, seed, spec, duplicate=False):
+        self.case, self.spec, self.duplicate = case, spec, duplicate
+        order = seed["orders"][spec.args["order_id"]]
+        self.email = seed["users"][order["user_id"]]["email"]
+        self.gate = None
+        self.queues = {}
+        self.count = 0
+
+    def begin(self, gate, turn):
+        self.gate = gate
+        spec = self.spec
+        identity = ("find_user_id_by_email", {"email": self.email})
+        read = lambda oid: ("get_order_details", {"order_id": oid})
+        order = read(spec.args["order_id"])
+        kb = lambda step: ("search_knowledge_base", {"query": STEP_QUERY[step.replace("-", "")], "top_k": 5})
+        skill = ("load_skill", {"name": "return_delivered_order" if self.case == "L3" else spec.tool})
+        queue = []
+        if turn in spec.previews:
+            args = spec.previews[turn]
+            queue = [read(args["order_id"]), skill, (spec.tool, args)]
+        if turn == spec.confirm:
+            queue = [skill, (spec.tool, spec.args)]
+        if self.case == "L3":
+            queue = {1: [kb("PAIR-01")], 2: [kb("PAIR-02")], 5: [identity], 6: [order]}.get(turn, queue)
+        elif turn == 1:
+            queue = [identity, *queue]
+        if self.case == "L2" and turn == 3:
+            queue = [order]
+        if self.duplicate and turn == 5:
+            queue = [(spec.tool, spec.args)]
+        self.queues[turn] = list(queue)
+
+    def __call__(self, request):
+        gate = self.gate
+        self.count += 1
+        turn, stage = gate.turn, gate.stage
+        body = json.loads(request.content)
+        spec = self.spec
+        if stage == "roles":
+            allowed = {row["name"] for row in body.get("tools", [])}
+            queue = self.queues[turn]
+            if queue and queue[0][0] in allowed:
+                return response(self.count, tool=queue.pop(0))
+            if self.case == "L3" and turn in (1, 2):
+                step = f"RRV2.SUP.PAIR0{turn}"
+                evidence = json.dumps(body["messages"], ensure_ascii=False)
+                answer = ("先检查耳机是否通电，并确认目标设备已开启蓝牙。" if turn == 1 else
+                          "检查耳机是否仍与其他设备保持连接，如有连接，先断开后再试。")
+                return response(self.count, answer + (f" [{step}]" if step in evidence else ""))
+            if self.case == "L2" and turn == 3:
+                return response(self.count, "订单已取消，系统已登记退款。尚无到账信息。")
+            return response(self.count, "已核对相关订单和所需信息。")
+        if stage == "intent":
+            code = ("order_status" if self.case == "L2" and turn == 3 or self.case == "L3" and turn == 6
+                    else "query" if self.case == "L3" and turn in (1, 2, 5) else "refund")
+            return response(self.count, json.dumps({"intent": code, "confidence": 1}))
+        if stage == "confirm":
+            pending = json.loads(body["messages"][-1]["content"])["pending_actions"]
+            return response(self.count, json.dumps({"decisions": [
+                {"op_id": row["op_id"], "approved": turn == spec.confirm} for row in pending]}))
+        if stage == "plan" and self.case == "L1" and turn in spec.previews:
+            return response(self.count, json.dumps({"add": [
+                {"kind": "cancel", "order_id": spec.previews[turn]["order_id"],
+                 "quote": spec.messages[turn - 1], "summary": "取消订单"}]}, ensure_ascii=False))
+        if stage == "retrieval":
+            prompt = body["messages"][-1]["content"]
+            match = re.search(r'原始查询: "(.*)"', prompt)
+            return response(self.count, json.dumps([match[1]] if match else [], ensure_ascii=False))
+        if stage == "memory" and body["max_tokens"] == 2048:
+            return response(self.count, '{"preferences":[],"entities":{}}')
+        return response(self.count, "{}")
+
+
+@pytest.mark.parametrize(("case", "duplicate"), [("L1", False), ("L2", False), ("L3", False), ("L1", True)])
+def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, monkeypatch):
+    fixture = os.getenv("RR_FINAL_TEST_CONFIG")
+    if not fixture:
+        pytest.skip("requires pinned synthetic assets and the final evaluation checkout")
+    config = json.loads(Path(fixture).read_text())
+    if case == "L3" and not config.get("qwen_models"):
+        pytest.skip("requires real isolated F2 services and pinned local models")
+    paths = {name: Path(config[name]) if config.get(name) else None for name in
+             ("manifest", "seed", "policy", "qwen_python", "qwen_models")}
+    args = SimpleNamespace(**paths, case=case, batch=tmp_path / "batch",
+                           reviewed_sha=config["sha"], reviewed_tree=config["tree"],
+                           approve_paid=f"{live.MODEL}:{case}:CNY{live.CASE_CAPS[case]}:{config['sha']}",
+                           price_checked_on=datetime.now(timezone(timedelta(hours=8))).date().isoformat(),
+                           price_table=live.RATE)
+    seed, spec = scenarios.load(case, args.manifest, args.seed, args.policy)
+    script = Script(case, seed, spec, duplicate)
+    original = live.Gate.begin
+
+    def begin(gate, turn):
+        original(gate, turn)
+        script.begin(gate, turn)
+
+    monkeypatch.setattr(live.Gate, "begin", begin)
+    logging.disable(logging.CRITICAL)
+    try:
+        result = asyncio.run(live.run(args, transport=httpx.MockTransport(script)))
+    finally:
+        logging.disable(logging.NOTSET)
+    assert result["simulation"] and result["sdk_requests_sent"] == script.count and script.count > 0
+    report = json.loads((args.batch / case / "business.json").read_text())
+    if duplicate:
+        assert result["status"] == "FAIL" and result["reason"] == "mcp_scope_or_duplicate_write", result
+    else:
+        assert result["status"] == "AUTO_PASS" and result["accounting_complete"], result
+    assert report["committed_operations"] == 1
+    assert "fixture-key" not in "".join(path.read_text() for path in (args.batch / case).glob("*.jsonl"))
