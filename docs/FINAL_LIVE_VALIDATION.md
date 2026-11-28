@@ -22,6 +22,8 @@
 
 ## 使用方法
 
+以下付费命令保留供阅读首次评测协议。恢复候选使用本文末尾的独立对账、D0 和补充批次入口。
+
 使用无额外文件的 Linux/WSL 独立检出。只读准入命令不读取密钥或发送模型请求。
 
 ```bash
@@ -48,3 +50,43 @@ python -B -m evaluation.harness.final_live \
 `AUTO_PASS` 表示预览、明确确认、账本、请求和业务事件的自动审核通过，正式通过仍需要人审。核验者检查脱敏发布回复、原候选及改写草稿的语义，逐场景核对退款预计时间是否引用适用政策、是否把登记说成到账、Support 建议是否有当轮证据、有没有声称邮件送达或真实人工接入。歧义记录为 `NEEDS_REVIEW`。人审结论另外落盘，并保留入口生成的原始状态。
 
 证据目录保存固定输入哈希、每次 SDK 发送与响应的哈希及 usage、脱敏文本、工具元数据、操作事件和账本。SQLite 含本地合成会话和业务记录，仅在私有目录保留。证据清单校验可复用，任何私有证据都排除在提交之外。零费用测试以 SDK MockTransport 验证上述路径，正式供应商计费和真实模型行为等待独立授权。
+
+## PR #46 之后的补充评测
+
+首次 L1 结果保持为 **FAIL / provider_timeout_or_unknown_response**。原始执行提交为 0c35abf4480440192f810d71c4143fdddd55b3cf，Tree 为 bdde1937264215da8b118c6d5640282be167a3c0，PR #46 合并到 762465e3c6f8175f1740bdabcde32a1b87ebad98。首轮 L1 已占用原槽位。本地在失败时按 ¥0.010034 上界入账，供应商实扣未知，原始 accounting_complete=false。L2 与 L3 在该批次没有启动。历史 C02 原始评分继续保留。
+
+恢复候选以 PR #46 合并提交为祖先，新增了产品写入保护和独立评测恢复入口。审核绑定候选提交及 Tree。旧冻结产品和首轮评测成果继续归属于原版本。
+
+合成 L1 曾因第 1 轮 Plan 返回不可解析的文本而继续完成一次取消提交，直到评分阶段才失败。产品现于本地工具处理器和 stdio MCP 客户端发送前校验本轮计划的结构、处理轮次、会话、当前持久版本和目标。规则拦截待确认预览和正式提交。交易确认仍由业务层核验。只读查询、身份核对和明确撤回仍走原授权范围。撤回可在 Plan 失败时取消已有授权。下一回合重新校验，不保存永久阻断。 旧 Task 11 归档输入保留。旧版在退货目标关联不明确时已记录的交易仍按旧版证据解释，候选回放验证该输入在相同歧义下不会触达写入层。评测遇到当前计划扩展失败会停止，最终回复仍由现有 Response Guard 按数据库和工具事实约束。
+
+### 供应商诊断记录
+
+provider-diagnostics.jsonl 保存 SDK 异常类型、底层类型链、阶段、本地耗时、HTTP 状态码、可安全记录的供应商请求 ID、响应头和正文读取状态、usage 是否可用与本地入账方式。按原有停止原因提供独立的诊断分类，覆盖 DNS、TCP、TLS、连接、读取或写入超时、认证、权限、限流、服务错误、响应读取、JSON、结构及 usage。底层未暴露时保留 unknown。重试与重定向关闭，无环境代理，TLS 验证开启。失败保守入账。调用记录只证明 SDK 已进入本地 HTTP transport，供应商收单、生成和扣款仍需相应证据。
+
+### 方案 B 的受控活动和对账
+
+在审核确认的 Linux/WSL 环境，由同一专用操作账户使用固定系统状态目录，路径为系统状态根 var/lib 下的 retailresolve-final-live-recovery-v1。目录权限 0700，两个付费入口均按同一个固定路径取锁，且不接受自定义批次目录。锁持有至本次完成或异常退出。D0 和补充 L1、L2、L3 各有持久化的唯一槽位，退出后及重启后不能复用。槽位记录缺失终态时视为账务未完成。活动与候选版本绑定，跨机器迁移或替换候选须由人工审查并移交该活动状态。该机制依赖管理员保护本机文件、账号和专用状态目录。
+
+首轮私有目录由 --history 指向包含 L1-SHA256SUMS 和 formal-batch 的父目录。入口检查确定的清单摘要、清单覆盖项和历史结果。对账由人工读取官方账户账单或官方支持确认，保存于独立的 0700 目录，用 --reconciliations 提供。每个已完成的必要前序项使用 <subject>.json 和 <subject>.provider。subject 依次是 historical-L1、D0、L1、L2。供应商证据文件保留原有来源和可供独立审查的关联信息，目录及文件保持私有。
+
+| 对账记录字段 | 约定 |
+| --- | --- |
+| activity、subject | 固定活动标识和对账对象 |
+| batch_id、execution_sha、local_evidence_sha256 | 历史批次使用 first-L1-0c35abf、原执行 SHA、原私有清单的 SHA-256。后续使用活动标识、候选 SHA 和该槽位 outcome.json 的 SHA-256 |
+| reviewed_at、timezone | 带 UTC 偏移的 ISO 时间及一致的 IANA 时区 |
+| account_alias、reviewer、provider_reference | 账号脱敏标识、审核人账号标识、可唯一复核的供应商请求或结算引用 |
+| source、provider_evidence_sha256 | official_usage_export 或 official_support_confirmation，以及供应商证据文件的 SHA-256 |
+| currency、actual_cny、conclusion | CNY、十进制金额字符串、charged 或 confirmed_not_charged。未核实一律阻断 |
+| scenario_review | 前序 L1、L2 的人工评分确认，需为 approved |
+
+审核人从官方渠道核对账号、请求或账单引用、金额和时间，再核对文件哈希。程序校验本地关联、金额、文件完整性和审核批准绑定。它无法独立鉴别供应商文件真伪。前序对账文件变动、金额异常、重复供应商引用、账号不一致，或未取得官方证据时停止。approve-paid 绑定候选 SHA、当前单次额度和已审查的对账文件摘要集合。check-recovery 只列出当前本地审批材料，不代替人工批准，也不占用槽位。
+
+总体上限继续为 ¥6.00。候选额度为 D0 ¥0.05、L1 ¥1.50、L2 ¥1.00、L3 ¥3.40。L3 候选额度比首轮协议低 ¥0.10，实际执行必须另行同意该额度。按历史上界计入满额预留合计 ¥5.960034，余量 ¥0.039966。每次启动检查各前序已对账的实扣与本地金额两者取高，再加当前场景全额度。在途请求由活动锁覆盖，进程异常退出后由持久槽位阻断。费用上界是本地准入限额，供应商实际费用以其账单为准。固定场景及评分步骤保持原设计。
+
+### D0 独立验证
+
+候选命令入口为 python -B -m evaluation.harness.final_live_d0。使用 --reviewed-sha、--reviewed-tree、--history、--reconciliations，先配合 --check-recovery 检查材料。实际启动须分别提供人工确认的 --approve-paid、--price-checked-on 和 --price-table。无法完成无认证 TLS 校验、无法确认正式 WSL 解释器或同日价格时，不申请执行。
+
+D0 只加载 Anthropic SDK 与 HTTPX，在本地保留一次性预留和结果。固定输入 Reply exactly OK.，max_tokens=8、Thinking disabled、同一模型与端点。最多一次 SDK 传输尝试。开始前用同一 CA 验证无认证 TLS。仅把符合固定预期的文本 OK 写入证据，其他回复保留判定和脱敏元数据。完整通过要求有效 usage、可复核的本地记录和供应商对账。响应通过但账单未核实会阻挡 L1。D0 本轮仅验证模拟入口。
+
+[DeepSeek Anthropic 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) · [DeepSeek 人民币价表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)

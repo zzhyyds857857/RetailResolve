@@ -537,3 +537,107 @@ def test_completed_account_goal_does_not_block_a_later_account_request():
     later = _executed(2, kind, None, "OP-2")
     finished = refresh(waiting, [earlier, later], [])
     assert [(g["status"], g["done_op_id"]) for g in finished["goals"]] == [("done", "OP-1"), ("done", "OP-2")]
+
+
+@pytest.mark.parametrize("failure", ["not JSON", '{"add":true}', TimeoutError("private payload")])
+def test_current_plan_failure_blocks_preview_and_confirmation_without_locking_session(tmp_path, failure, monkeypatch):
+    from agents.agent_orchestrator import AgentResponse, AgentType
+    from agents.retail_agent import RetailService
+    from agents.retail_tools import retail_tools
+    from mcp_tools.retail_store import RetailStore
+
+    monkeypatch.setattr("mcp_tools.retail_store.EXPECTED_SEED_COUNTS", {"users": 1, "orders": 2, "products": 0})
+    order = "#W1000001"
+    other = "#W1000002"
+    seed = tmp_path / "seed.json"
+    seed.write_text(json.dumps({
+        "users": {"tester": {"user_id": "tester", "email": "test@example.com",
+                             "name": {"first_name": "Synthetic", "last_name": "User"},
+                             "orders": [order, other], "address": {}, "payment_methods": {}}},
+        "orders": {oid: {"order_id": oid, "user_id": "tester", "status": "pending",
+                         "items": [], "payment_history": []} for oid in (order, other)},
+        "products": {},
+    }), encoding="utf-8")
+    db = RetailStore(tmp_path / "retail.sqlite", seed, expected_seed_sha256="", language="en")
+    assert db.find_user_by_email("client", "conv", "test@example.com")["success"]
+    tools = retail_tools(db, language="en")
+    replies = []
+    writes = []
+    reads = []
+    target = order
+
+    async def create(**_):
+        value = replies.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=value)], stop_reason="end_turn")
+
+    async def handle(req):
+        reads.append(tools["get_order_details"].handler(req, {"order_id": target}))
+        result = tools["cancel_pending_order"].handler(req, {"order_id": target, "reason": "no longer needed"})
+        writes.append(result)
+        return AgentResponse(AgentType.RETAIL, result.get("display_text") or "", result["success"], latency_ms=0)
+
+    plan = SimpleNamespace(messages=SimpleNamespace(create=create))
+    service = RetailService(db, SimpleNamespace(handle=handle), language="en", plan_client=plan)
+    message = f"Please cancel my order {order}."
+
+    async def turns():
+        nonlocal target
+
+        async def take(text, proposal):
+            replies.append(proposal)
+            result = await service.handle_turn(text, "client", "conv")
+            replies.clear()
+            return result
+
+        await take(message, failure)
+        assert writes[-1]["error_code"] == "request_plan_write_blocked"
+        assert reads[-1]["success"] and not db.active_pending("client", "conv")
+        assert db.request_plan("client", "conv")[1] == 0
+        proposal = json.dumps({"add": [{"kind": "cancel", "order_id": order, "quote": message}]})
+        await take(message, proposal)
+        assert writes[-1]["success"] and db.active_pending("client", "conv")[0]["status"] == "displayed"
+        await take("Yes, confirm.", failure)
+        assert writes[-1]["error_code"] == "request_plan_write_blocked"
+        assert db.request_plan("client", "conv")[1] == 2
+        assert db.business_snapshot()["orders"][order]["status"] == "pending"
+        assert db.stats()["counts"]["action_operations"] == 0
+        await take("Yes, confirm.", "{}")
+        assert writes[-1]["success"]
+        assert db.business_snapshot()["orders"][order]["status"] == "cancelled"
+        assert db.stats()["counts"]["action_operations"] == 1
+        target = other
+        next_message = f"Please cancel my order {other}."
+        proposal = json.dumps({"add": [{"kind": "cancel", "order_id": other, "quote": next_message}]})
+        await take(next_message, proposal)
+        assert db.active_pending("client", "conv")
+        calls = len(writes)
+        await take(f"Do not cancel order {other}.", failure)
+        assert not db.active_pending("client", "conv") and len(writes) == calls
+        goals, processed = db.request_plan("client", "conv")
+        assert processed == 5
+        assert next(goal for goal in goals["goals"] if goal.get("order_id") == other)["status"] == "dropped"
+        assert db.business_snapshot()["orders"][other]["status"] == "pending"
+        service.plan_client = None
+        await take(next_message, None)
+        assert writes[-1]["success"] and db.active_pending("client", "conv")
+        assert db.stats()["counts"]["action_operations"] == 1
+
+    asyncio.run(turns())
+
+
+@pytest.mark.parametrize(("message", "allowed"), [
+    ("订单 #W1000001 只退灯泡，退到原卡。", True),
+    ("我要退回订单 #W1000001 中的耳机，退回原支付方式。请先展示详情。", True),
+    ("之前订单 #W1000001 只退灯泡，这次想问时限。", False),
+    ("订单 #W1000001 只退灯泡可以吗？", False),
+    ("订单 #W1000001 只退灯泡？", False),
+    ("订单 #W1000001 只退款，我想查到账状态。", False),
+])
+def test_order_first_partial_return_requires_current_target_evidence(message, allowed):
+    from agents.retail_plan import authorizes_write
+
+    ops = {"add": [{"kind": "return", "quote": message.rstrip("？"), "order_id": "#W1000001"}]}
+    plan = apply_ops(empty_plan(), ops, message, "", 1, 0)["plan"]
+    assert authorizes_write(plan, "return", "#W1000001") is allowed

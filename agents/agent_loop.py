@@ -260,6 +260,10 @@ async def _run_tool_loop(
                                     value = await value
                                 if isinstance(value, dict) and "success" in value:
                                     result_success = bool(value.get("success"))
+                                    if value.get("error_code") == "request_plan_write_blocked":
+                                        call_success = False
+                                        not_executed = True
+                                        blocked_by = "request_plan"
                                 handler_success = result_success is not False
                             finally:
                                 observe_tool(name, handler_success)

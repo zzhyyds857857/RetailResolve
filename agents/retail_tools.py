@@ -269,6 +269,21 @@ _WRITE_REQUIRED = {
 }
 
 
+def plan_write_rejection(req: Any, name: str, args: Dict[str, Any], language: str) -> Optional[Dict[str, Any]]:
+    check = getattr(req, "retail_plan_check", None)
+    if name not in WRITE_KINDS or check is None:
+        return None
+    reason = check(req, name, args)
+    if not reason:
+        return None
+    from monitor import live_events
+
+    live_events.emit("check", "request_plan_write_blocked", turn=req.turn, tool=name, reason=reason)
+    return {"success": False, "error_code": "request_plan_write_blocked", "error": _desc(
+        language, "本轮无法核实操作与请求清单的一致性，未执行或准备该操作。",
+        "This operation could not be verified against the current request plan. It was not prepared or executed.")}
+
+
 def retail_tools(
     store: RetailStore,
     tool_manager: Any = None,
@@ -320,6 +335,9 @@ def retail_tools(
 
     def write_handler(name: str):
         def handler(req: Any, args: Dict[str, Any]) -> Dict[str, Any]:
+            rejection = plan_write_rejection(req, name, args, lang)
+            if rejection is not None:
+                return rejection
             return store.write_action(req.user_id, req.conv_id, name, dict(args), req.message)
         return handler
 

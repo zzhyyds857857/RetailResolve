@@ -109,7 +109,7 @@ _REQUEST_ACTIONS = {
 _TARGET_PREFIX = re.compile(
     r"(?:\b(?:return|exchange|cancel|change|modify|update)(?:\s+is)?\s+(?:(?:the|my|this|that)\s+)?(?:order\s+)?"
     r"|\b(?:for|on|in|from|of)\s+(?:(?:the|my|this|that)\s+)?order\s+"
-    r"|(?:退货|退掉|退|换货|取消|修改|更改)\s*(?:订单号?|这笔订单|这单)?)\s*$",
+    r"|(?:退货|退掉|退回|退|换货|取消|修改|更改)\s*(?:订单号?|这笔订单|这单)?)\s*$",
     re.I,
 )
 
@@ -154,9 +154,27 @@ def _target_orders(text: str) -> set[str]:
             for order in _order_ids(clause)}
 
 
+_ORDER_FIRST_CANCEL = re.compile(
+    r"(?:^|[，。；,.;])\s*订单\s*[#＃]?W\d+\s*(?:也)?不需要了\s*[，,]\s*请(?:也)?准备取消"
+    r"(?=\s*(?:[。，,]|$))", re.I,
+)
+
+
+_ORDER_FIRST_RETURN = re.compile(
+    r"(?:^|[，。；,.;])\s*订单\s*[#＃]?W\d+\s*(?:只退|退掉)(?!款)", re.I,
+)
+
+
 def _quoted_order(quote: str, kind: str) -> str:
     action = _REQUEST_ACTIONS.get(kind)
     orders = _order_ids(quote)
+    order_first = (kind == "cancel" and _ORDER_FIRST_CANCEL.search(quote)) or (
+        kind == "return" and _ORDER_FIRST_RETURN.search(quote) and not _NEGATED_SCOPE.search(quote)
+    )
+    if (order_first and len(orders) == 1
+            and not (_COMPARISON.search(quote) or _ORDER_HISTORY.search(quote)
+                     or _PLURAL_ORDERS.search(quote) or re.search(r"[?？]|[吗么呢]\s*(?:[。.!！]|$)", quote))):
+        return next(iter(orders))
     if len(orders) == 1 and action and action.search(quote) and not (
         _reference_scope(quote) or _PLURAL_ORDERS.search(quote)
     ) and any(_TARGET_PREFIX.search(quote[:match.start()]) for match in _ORDER_TOKEN.finditer(quote)):
@@ -166,7 +184,10 @@ def _quoted_order(quote: str, kind: str) -> str:
 
 def _quote_scope(quote: str, message: str) -> str:
     fragment = quote.strip(" .!?;，。！？；,")
-    return " ".join(clause for clause in _CLAUSE.split(message) if quoted(fragment, clause)) or quote
+    parts = re.split(f"({_CLAUSE.pattern})", message, flags=_CLAUSE.flags)
+    clauses = [text + (delimiter if delimiter in ("?", "？") else "")
+               for text, delimiter in zip(parts[::2], parts[1::2] + [""])]
+    return " ".join(clause for clause in clauses if quoted(fragment, clause)) or quote
 
 
 def _add_conflict(peers: List[Dict[str, Any]], op: Dict[str, Any], order_id: str, scope: str, turn: int) -> str:
@@ -451,6 +472,29 @@ def _record_candidates(goals: List[Dict[str, Any]], kind: Optional[str], order_i
     return plausible
 
 
+def reconcile_withdrawals(plan: Dict[str, Any], pending: List[Dict[str, Any]],
+                          events: List[Dict[str, Any]], turn: int) -> Dict[str, Any]:
+    """Close only the goal unambiguously associated with a verified user withdrawal."""
+    withdrawals = {
+        event["op_id"]: event for event in events
+        if event["event_type"].endswith("_cancelled")
+        and (event.get("payload") or {}).get("reason") == "user_withdrawal"
+    }
+    if not withdrawals:
+        return plan
+    goals = [dict(goal) for goal in plan.get("goals") or []]
+    for row in pending:
+        event = withdrawals.get(row["op_id"])
+        if event is None:
+            continue
+        order = normalize_order_id(row.get("order_id"))
+        candidates = _record_candidates(goals, row["kind"], order, event_id=event["event_id"],
+                                        prepared_turn=row["prepared_turn"])
+        if len(candidates) == 1 and candidates[0]["status"] in ACTIVE:
+            candidates[0].update(status="dropped", ended_turn=turn, ended_after_event_id=event["event_id"])
+    return {**plan, "goals": goals}
+
+
 def refresh(plan: Dict[str, Any], events: List[Dict[str, Any]], pending: List[Dict[str, Any]]) -> Dict[str, Any]:
     """按订单和可唯一归属的业务记录更新状态，每条执行记录只认领一项。"""
     goals = [dict(g) for g in plan.get("goals") or []]
@@ -606,6 +650,44 @@ def handoff_feedback(goals: List[Dict[str, Any]], english: bool) -> str:
             "说明后用户仍要求人工，可以再转接。")
 
 
+def valid_operations(ops: Any) -> bool:
+    """Validate the model envelope before applying any proposed operation."""
+    if not isinstance(ops, dict) or ops.keys() - {"add", "drop", "link", "clarify"}:
+        return False
+    fields = {"add": ("kind", "quote"), "drop": ("id", "quote"), "link": ("id", "order_id")}
+    total = 0
+    for action, required in fields.items():
+        rows = ops.get(action, [])
+        if not isinstance(rows, list):
+            return False
+        total += len(rows)
+        if total > MAX_OPS:
+            return False
+        for row in rows:
+            if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip()
+                                                for k in required):
+                return False
+            if "order_id" in row and row["order_id"] is not None and not isinstance(row["order_id"], str):
+                return False
+    clarify = ops.get("clarify")
+    return clarify is None or (isinstance(clarify, dict) and clarify.get("reason") in ("scope", "target")
+                               and isinstance(clarify.get("quote"), str) and bool(clarify["quote"].strip()))
+
+
+def authorizes_write(plan: Dict[str, Any], kind: str, order_id: str) -> bool:
+    goals = plan.get("goals") or []
+    if kind == "modify_user_address":
+        return sum(g["kind"] == kind and g["status"] in ACTIVE for g in goals) == 1
+    if not order_id:
+        return False
+    # Reuse the target resolution used when matching verified business events.
+    candidates = _record_candidates(goals, kind, order_id)
+    if len(candidates) != 1 or candidates[0]["status"] not in ACTIVE:
+        return False
+    goal = candidates[0]
+    return goal.get("order_id") == order_id
+
+
 async def extract(client: Any, model: str, plan: Dict[str, Any], previous_reply: str, message: str,
                   max_tokens: int = 500) -> Optional[Dict[str, Any]]:
     """调用模型提出清单增量；失败返回 None（本轮不更新清单，不阻断对话）。"""
@@ -624,13 +706,13 @@ async def extract(client: Any, model: str, plan: Dict[str, Any], previous_reply:
         text = extract_text_content(response.content)
         match = re.search(r"\{.*\}", text, re.S)
         ops = json.loads(match.group(0) if match else text)
-        return ops if isinstance(ops, dict) else None
+        return ops if valid_operations(ops) else None
     except Exception as ex:
         from agents.agent_orchestrator import _stop_exception
 
         if _stop_exception(ex):
             raise
-        logger.warning("请求清单抽取失败，本轮不更新: %s", ex)
+        logger.warning("请求清单抽取失败: %s", type(ex).__name__)
         return None
 
 
