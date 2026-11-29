@@ -7,7 +7,6 @@ from decimal import Decimal
 import importlib.metadata
 import json
 import logging
-import os
 import socket
 import ssl
 
@@ -130,16 +129,12 @@ def main():
     try:
         proof = recovery.checkout(args.reviewed_sha, args.reviewed_tree)
         if args.check_recovery:
-            with recovery.admit("D0", proof, args.history, args.reconciliations, None, check_only=True) as (_, report):
+            with recovery.admit("D0", proof, args.history, args.reconciliations, None, check_only=True) as (_, report, _):
                 print(json.dumps(report))
             return 0
         recovery.same_day(args.price_checked_on, args.price_table)
-        recovery.require(not any(os.getenv(n) for n in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY")),
-                         "unset_ambient_provider_credentials")
-        key = os.environ.pop(recovery.KEY_ENV, "").strip()
-        recovery.require(bool(key), "missing_secure_provider_key")
-        preflight()
-        with recovery.admit("D0", proof, args.history, args.reconciliations, args.approve_paid) as (root, slot):
+        with recovery.admit("D0", proof, args.history, args.reconciliations, args.approve_paid,
+                            prompt=args.prompt_recovery_key, before_prompt=preflight) as (root, slot, key):
             folder = root / "D0"
             result = asyncio.run(diagnostic(folder, proof, key, new_transport(), simulated=False))
             usable = result["status"] == "VALID_RESPONSE_PENDING_SUPPLIER" and result["sdk_transport_attempts"] == 1

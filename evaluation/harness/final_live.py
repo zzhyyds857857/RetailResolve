@@ -33,7 +33,6 @@ CASE_CAPS = {"L1": Decimal("1.50"), "L2": Decimal("1.00"), "L3": Decimal("3.50")
 CASES = tuple(CASE_CAPS)
 BATCH = recovery.TOTAL
 RATE = recovery.RATE
-KEY_ENV = recovery.KEY_ENV
 STAGES = {"roles", "intent", "confirm", "plan", "compact", "composer", "memory", "extract", "retrieval"}
 ENDPOINT = historical.ENDPOINT
 MODEL = historical.MODEL
@@ -495,17 +494,14 @@ async def run(args, *, transport=None):
         require(args.case in CASES and not args.batch, "canonical_recovery_activity_required")
         recovery.same_day(args.price_checked_on, args.price_table)
     proof = checkout(args.reviewed_sha, args.reviewed_tree)
-    require(not any(os.getenv(name) for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY")),
-            "unset_ambient_provider_credentials")
     require(not os.getenv("ORDERWEAVE_DUMP_REQUESTS"), "request_dump_disabled_required")
-    injected_key = os.environ.pop(KEY_ENV, "").strip()
-    require((not injected_key if simulated else bool(injected_key)), "unexpected_or_missing_secure_provider_key")
-    key = "fixture-key" if simulated else injected_key
     seed, spec = scenarios.load(args.case, args.manifest, args.seed, args.policy)
     resources = resource_preflight() if args.case == "L3" else None
     if simulated:
-        return await run_claimed(args, proof, args.batch, CASE_CAPS[args.case], key, seed, spec, resources, transport)
-    with recovery.admit(args.case, proof, args.history, args.reconciliations, args.approve_paid) as (root, slot):
+        return await run_claimed(args, proof, args.batch, CASE_CAPS[args.case], "fixture-key", seed, spec,
+                                 resources, transport)
+    with recovery.admit(args.case, proof, args.history, args.reconciliations, args.approve_paid,
+                        prompt=args.prompt_recovery_key) as (root, slot, key):
         batch = root / "supplemental"
         status = await run_claimed(args, proof, batch, recovery.CAPS[args.case], key, seed, spec, resources, None)
         path = batch / args.case
@@ -606,7 +602,7 @@ def main():
         if args.check_recovery:
             require(args.case in CASES and not args.batch, "canonical_recovery_activity_required")
             proof = checkout(args.reviewed_sha, args.reviewed_tree)
-            with recovery.admit(args.case, proof, args.history, args.reconciliations, None, check_only=True) as (_, report):
+            with recovery.admit(args.case, proof, args.history, args.reconciliations, None, check_only=True) as (_, report, _):
                 print(json.dumps(report))
             return 0
         require(all(getattr(args, key) for key in ("manifest", "seed", "policy")), "paths_required")
