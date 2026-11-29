@@ -619,12 +619,15 @@ class _BudgetedMessages:
         stage: str,
         count_turn: bool = False,
         thinking: Optional[Dict[str, Any]] = None,
+        *,
+        error_types_only: bool = False,
     ):
         self._inner = inner
         self._ledger = ledger
         self._stage = stage
         self._count_turn = count_turn
         self._thinking = thinking
+        self._error_types_only = error_types_only
 
     async def create(self, **kwargs: Any) -> Any:
         # 统一的思考设置在预留前写入请求，账本按实际发送内容计费；调用方显式设置时不覆盖。
@@ -643,7 +646,7 @@ class _BudgetedMessages:
             except Exception as ex:
                 charged = self._ledger.settle_failure(
                     reservation,
-                    str(ex),
+                    type(ex).__name__ if self._error_types_only else str(ex),
                     (time.monotonic() - started) * 1000,
                 )
                 live.set(cost_cny=charged, ledger_request_id=reservation.request_id)
@@ -679,14 +682,18 @@ class BudgetedClient:
         stage: str,
         count_turn: bool = False,
         thinking: Optional[Dict[str, Any]] = None,
+        *,
+        error_types_only: bool = False,
     ):
         self._inner = inner
         self._ledger = ledger
         self.stage = stage
         self.count_turn = count_turn
         self.thinking = thinking
+        self.error_types_only = error_types_only
         self.messages = _BudgetedMessages(
-            inner.messages, ledger, stage, count_turn=count_turn, thinking=thinking
+            inner.messages, ledger, stage, count_turn=count_turn, thinking=thinking,
+            error_types_only=error_types_only,
         )
 
     def for_stage(
@@ -698,7 +705,7 @@ class BudgetedClient:
             self._ledger,
             stage,
             count_turn=self.count_turn if count_turn is None else count_turn,
-            thinking=self.thinking,
+            thinking=self.thinking, error_types_only=self.error_types_only,
         )
 
     async def aclose(self) -> None:
@@ -720,6 +727,7 @@ def build_budgeted_client(
     thinking: Optional[Dict[str, Any]] = None,
     *,
     http_client: Any = None,
+    error_types_only: bool = False,
 ) -> BudgetedClient:
     """创建禁用 SDK 隐式重试的真实客户端；thinking 为供应商扩展参数，统一下发到所有阶段。"""
     from anthropic import AsyncAnthropic
@@ -730,5 +738,6 @@ def build_budgeted_client(
     if base_url:
         kwargs["base_url"] = base_url
     return BudgetedClient(
-        AsyncAnthropic(**kwargs), ledger, stage, count_turn=count_turn, thinking=thinking
+        AsyncAnthropic(**kwargs), ledger, stage, count_turn=count_turn, thinking=thinking,
+        error_types_only=error_types_only,
     )

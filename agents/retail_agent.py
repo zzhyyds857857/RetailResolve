@@ -490,7 +490,7 @@ class RetailService:
 
         plan, processed = self.store.request_plan(client_user_id, conv_id)
         if processed >= turn:
-            return {"skipped": "already_processed"}
+            return {"error": "plan_turn_invalid"}
         history = self.store.visible_history(client_user_id, conv_id)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "request_plan") as live:
@@ -503,9 +503,10 @@ class RetailService:
         self.store.save_request_plan(client_user_id, conv_id, out["plan"], turn)
         rejected_links = [{key: row.get(key) for key in ("goal_id", "kind", "order_id", "reason")}
                           for row in out["rejected"] if row["action"] == "link"]
-        return {"accepted": [a["action"] for a in out["accepted"]],
+        return {"processed_turn": turn, "accepted": [a["action"] for a in out["accepted"]],
                 "rejected": [r["reason"] for r in out["rejected"]],
                 "clarification": out["clarification"],
+                "write_unresolved": bool(ops.get("clarify") or out["rejected"]),
                 "rejected_links": rejected_links,
                 "only_rejected_links": bool(rejected_links) and not (ops.get("clarify") or out["accepted"])
                 and len(rejected_links) == len(out["rejected"])}
@@ -537,6 +538,15 @@ class RetailService:
         withdrawal = None
         if target_ids is not None:
             withdrawal = self._withdraw_pending(client_user_id, conv_id, target_ids)
+            if self.plan_client is not None and target_ids:
+                from agents.retail_plan import reconcile_withdrawals
+
+                prior_plan, processed = self.store.request_plan(client_user_id, conv_id)
+                events = [event for event in self.store.list_events(client_user_id, conv_id)
+                          if event["event_id"] > first_event_id]
+                updated = reconcile_withdrawals(prior_plan, pending_before, events, turn)
+                if updated != prior_plan:
+                    self.store.save_request_plan(client_user_id, conv_id, updated, processed)
             pending_before = self.store.active_pending(client_user_id, conv_id)
         bound_user_id = self.store.bound_user_id(client_user_id, conv_id)
         pending_brief = self._pending_brief(pending_before)
@@ -675,10 +685,33 @@ class RetailService:
             }, pending_brief),
         )
         if plan is not None:
-            from agents.retail_plan import open_goals
+            from agents.retail_plan import authorizes_write, open_goals
+            from mcp_tools.retail_domain import WRITE_KINDS
+            from mcp_tools.retail_store import normalize_order_id
 
-            # 供转人工提醒与路由使用；只含仍未完成的请求。
             request.retail_plan = open_goals(plan)
+
+            def check_plan_write(req, name, args):
+                if plan_update.get("processed_turn") != turn:
+                    return plan_update.get("error", "plan_not_processed")
+                if (req.user_id, req.conv_id, req.turn) != (client_user_id, conv_id, turn):
+                    return "plan_request_mismatch"
+                current, processed = self.store.request_plan(client_user_id, conv_id)
+                if processed != turn or current != plan or self.store.current_turn(client_user_id, conv_id) != turn:
+                    return "plan_version_mismatch"
+                if plan_update.get("write_unresolved"):
+                    return "plan_requires_clarification"
+                principal = self.store.bound_user_id(client_user_id, conv_id)
+                kind = WRITE_KINDS[name]
+                if not principal or (kind == "modify_user_address" and args.get("user_id") not in (None, principal)):
+                    return "plan_principal_unverified"
+                if not authorizes_write(current, kind, normalize_order_id(args.get("order_id"))):
+                    return "plan_target_unverified"
+                return None
+
+            request.retail_plan_check = check_plan_write
+            if plan_update.get("error"):
+                live_events.emit("check", "request_plan_unavailable", turn=turn, reason=plan_update["error"])
         if self.publish_revision:
             def publish_check(text, traces):
                 # Keep the existing revision trigger set. New checks run on the final reply only.
@@ -820,6 +853,9 @@ class RetailService:
         client_user_id, conv_id = request.user_id, request.conv_id
         text = str(response.content or "").strip()
         draft = text
+        if any(trace.get("blocked_by") == "request_plan" for trace in response.tool_traces or ()):
+            text = ("I could not verify the requested operation against the current request plan."
+                    if self.language == "en" else "本轮无法核实操作与请求清单的一致性。")
         meta = dict(response.meta or {})
         facts_started = time.perf_counter()
         pending_after = self.store.active_pending(client_user_id, conv_id)

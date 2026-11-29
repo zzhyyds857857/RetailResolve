@@ -80,7 +80,13 @@ class ScriptedHTTP:
                 self.turn = 0
                 self.email = latest.split("@example.com",1)[0].rsplit(" ",1)[-1]+"@example.com"
             self.turn += 1
-            block = self.text({"add":[],"drop":[],"link":[]})
+            edits = []
+            if self.turn == 1:
+                case = self.cases[self.case - 1]
+                scenario = pilot.SCENARIOS[case]
+                kind = "cancel" if case == "C01" else "return"
+                edits = [{"kind": kind, "order_id": scenario.order, "quote": latest}]
+            block = self.text({"add":edits,"drop":[],"link":[]})
         elif tokens == 400:
             assert body["temperature"] == 0
             payload = json.loads(body["messages"][-1]["content"])

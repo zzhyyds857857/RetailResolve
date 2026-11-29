@@ -222,6 +222,12 @@ class RetailMCPClient:
         if name not in self._tools:
             raise RetailMCPProtocolError(f"工具不在 MCP 白名单: {name}")
 
+        from agents.retail_tools import plan_write_rejection
+
+        rejection = plan_write_rejection(req, name, args, self.language)
+        if rejection is not None:
+            return rejection
+
         meta = build_context_meta(
             client_user_id=req.user_id,
             conv_id=req.conv_id,

@@ -14,13 +14,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import subprocess
 import uuid
 
 import httpx
 
 from agents.retail_runtime import build_retail_runtime
+from evaluation.harness import final_live_recovery as recovery
 from evaluation.harness import final_live_scenarios as scenarios
+from evaluation.harness.final_live_transport import Observation, ProviderFailure, new_http, new_transport
 from evaluation.harness import zh_pilot as historical
 from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
 from evaluation.retail_ledger import build_budgeted_client
@@ -28,19 +29,11 @@ from mcp_tools.retail_domain import canonical_args
 from mcp_tools.retail_knowledge_v2 import CORPUS_ID, EARBUDS_ID
 from monitor import live_events
 
-PRODUCT = "1ebef2201401fecbcd3c4f25c6f8bd35ccf695ec"
-PRODUCT_TREE = "a74c3655de0d8e388d000aceb230ff2af07b9622"
 CASE_CAPS = {"L1": Decimal("1.50"), "L2": Decimal("1.00"), "L3": Decimal("3.50")}
 CASES = tuple(CASE_CAPS)
-BATCH = sum(CASE_CAPS.values(), Decimal("0.00"))
-RATE = "CNY:peak:hit=0.04,miss=2,output=8:offpeak:hit=0.02,miss=1,output=4"
-KEY_ENV = "RR_FINAL_DEEPSEEK_KEY"
-ALLOWED_ADDITIONS = {
-    "evaluation/harness/final_live.py",
-    "evaluation/harness/final_live_scenarios.py",
-    "tests/test_final_live.py",
-    "docs/FINAL_LIVE_VALIDATION.md",
-}
+BATCH = recovery.TOTAL
+RATE = recovery.RATE
+KEY_ENV = recovery.KEY_ENV
 STAGES = {"roles", "intent", "confirm", "plan", "compact", "composer", "memory", "extract", "retrieval"}
 ENDPOINT = historical.ENDPOINT
 MODEL = historical.MODEL
@@ -50,34 +43,11 @@ append = historical.append
 save = historical.save
 
 
-def git(root, *args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")
-           and k not in {KEY_ENV, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY"}}
-    try:
-        return subprocess.check_output(
-            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-             "-C", str(root), *args], env=env, stderr=subprocess.DEVNULL, text=True,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        raise StopPilot("git_checkout_verification_failed") from None
-
-
 def checkout(reviewed_sha, reviewed_tree):
-    require(all(re.fullmatch(r"[0-9a-f]{40}", value or "") for value in (reviewed_sha, reviewed_tree)),
-            "reviewed_sha_and_tree_required")
-    root = Path(__file__).resolve().parents[2]
-    require(Path(git(root, "rev-parse", "--show-toplevel")).resolve() == root, "unexpected_checkout_root")
-    require(git(root, "rev-parse", "HEAD") == reviewed_sha and
-            git(root, "rev-parse", "HEAD^{tree}") == reviewed_tree, "reviewed_revision_mismatch")
-    require(git(root, "rev-parse", f"{PRODUCT}^{{tree}}") == PRODUCT_TREE, "frozen_product_tree_mismatch")
-    git(root, "merge-base", "--is-ancestor", PRODUCT, reviewed_sha)
-    files = git(root, "diff", "--name-status", "--no-renames", PRODUCT, reviewed_sha).splitlines()
-    require(set(files) == {f"A\t{file}" for file in ALLOWED_ADDITIONS}, "product_or_scope_diff")
-    require(all(row.startswith("H ") for row in git(root, "ls-files", "-v").splitlines()) and not
-            git(root, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching",
-                "--ignore-submodules=none"), "checkout_dirty")
-    return {"product_sha": PRODUCT, "product_tree": PRODUCT_TREE, "execution_sha": reviewed_sha,
-            "execution_tree": reviewed_tree, "added_files": sorted(ALLOWED_ADDITIONS)}
+    try:
+        return recovery.checkout(reviewed_sha, reviewed_tree)
+    except recovery.RecoveryDenied as error:
+        raise StopPilot(str(error)) from None
 
 
 def authorization(args, today=None):
@@ -89,7 +59,7 @@ def authorization(args, today=None):
             "provider_prices_need_same_day_review")
 
 
-def claim(batch, case, proof, simulated):
+def claim(batch, case, proof, simulated, caps=CASE_CAPS):
     require(os.name == "posix", "private_posix_directory_required")
     require(batch.is_absolute() and batch.resolve() == batch and
             not batch.is_relative_to(Path(__file__).resolve().parents[2]), "private_batch_path_required")
@@ -109,7 +79,7 @@ def claim(batch, case, proof, simulated):
             raise StopPilot("another_trial_active") from None
         manifest = batch / "batch.json"
         identity = {**proof, "simulation": simulated, "batch_cap_cny": str(BATCH),
-                    "case_caps_cny": {name: str(cap) for name, cap in CASE_CAPS.items()}}
+                    "case_caps_cny": {name: str(cap) for name, cap in caps.items()}}
         if manifest.exists():
             require(json.loads(manifest.read_text(encoding="utf-8")) == identity, "batch_identity_mismatch")
         else:
@@ -128,7 +98,7 @@ def claim(batch, case, proof, simulated):
                     "previous_attempt_needs_reconciliation")
             ledgers.append(ledger)
         # The batch lock keeps prior ledgers stable throughout the trial.
-        require(sum(historical.ledger_totals(ledgers), CASE_CAPS[case]) <= BATCH, "batch_budget_denied")
+        require(sum(historical.ledger_totals(ledgers), caps[case]) <= BATCH, "batch_budget_denied")
         folder.mkdir(mode=0o700)
         historical.sync_directory(batch)
         return lock, folder
@@ -161,6 +131,7 @@ class Gate:
         self.reason = None
         self.turn = self.sent = self.sent_this_turn = 0
         self.response_ids = set()
+        self.observation = None
 
     def stop(self, reason):
         self.reason = self.reason or reason
@@ -183,9 +154,10 @@ class Gate:
 
     def factory(self, *, ledger, stage, base_url, thinking, **_):
         require(base_url == ENDPOINT and thinking == {"type": "disabled"}, "frozen_model_configuration")
-        transport = Wire(self, ledger, self.transport or httpx.AsyncHTTPTransport(retries=0))
-        http = httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False, timeout=60.0)
-        client = build_budgeted_client(self.key, ENDPOINT, ledger, stage, thinking=thinking, http_client=http)
+        transport = Wire(self, ledger, self.transport or new_transport())
+        http = new_http(transport)
+        client = build_budgeted_client(self.key, ENDPOINT, ledger, stage, thinking=thinking,
+                                       http_client=http, error_types_only=True)
         return GuardedClient(client, self, ledger, stage)
 
 
@@ -216,37 +188,36 @@ class Wire(httpx.AsyncBaseTransport):
         append(gate.folder / "provider.jsonl", {"turn": gate.turn, "stage": gate.stage, "sent": gate.sent,
                                               "bytes": len(request.content), "request_sha256":
                                                   hashlib.sha256(request.content).hexdigest()})
+        observation = gate.observation or Observation()
         try:
-            response = await self.delegate.handle_async_request(request)
-            payload = await response.aread()
-            if response.status_code != 200:
+            response, payload, parsed = await observation.read(self.delegate, request, gate.key)
+        except ProviderFailure as error:
+            if error.category == "usage_missing_or_invalid":
+                gate.stop("provider_usage_missing_or_invalid")
+            if error.category == "usage_cache_billing_changed":
+                gate.stop("provider_cache_billing_changed")
+            if error.category == "response_structure_invalid":
+                gate.stop("provider_response_invalid")
+            if error.category.startswith("http_"):
                 gate.stop("provider_http_error")
-            parsed = json.loads(payload)
-        except StopPilot:
-            raise
-        except Exception:
             gate.stop("provider_timeout_or_unknown_response")
-        if not isinstance(parsed, dict):
-            gate.stop("provider_response_invalid")
-        usage = parsed.get("usage")
-        fields = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+        usage = observation.usage
         response_id = parsed.get("id")
-        if not isinstance(usage, dict) or any(type(usage.get(k)) is not int or usage[k] < 0 for k in fields):
-            gate.stop("provider_usage_missing_or_invalid")
-        if usage["cache_creation_input_tokens"] != 0:
-            gate.stop("provider_cache_billing_changed")
         if (not isinstance(response_id, str) or not response_id or response_id in gate.response_ids or
                 str(parsed.get("model", "")).lower() not in {MODEL, "deepseek-v4.1-flash-1017"} or
                 parsed.get("stop_reason") not in {"end_turn", "tool_use", "stop_sequence"} or
                 not isinstance(parsed.get("content"), list) or not parsed["content"] or
                 any(not isinstance(item, dict) or item.get("type") not in {"text", "tool_use"}
                     for item in parsed["content"])):
+            observation.failure = "response_structure_invalid"
+            await response.aclose()
             gate.stop("provider_model_response_outside_scope")
         gate.response_ids.add(response_id)
         append(gate.folder / "provider.jsonl", {"turn": gate.turn, "received": gate.sent,
                                               "response_id_sha256": digest(response_id),
                                               "response_sha256": hashlib.sha256(payload).hexdigest(),
-                                              "usage": {key: usage[key] for key in fields}})
+                                              "usage": usage})
+        observation.stage = "sdk_response"
         return response
 
 
@@ -269,14 +240,40 @@ class GuardedClient:
             if not self.gate.turn or self.gate.sent_this_turn >= self.gate.limit:
                 self.gate.stop("all_stage_turn_request_limit")
             self.gate.stage = self.stage
+            observation = self.gate.observation = Observation()
+            error = None
+            accounting = "unknown"
             try:
                 result = await self.inner.messages.create(**kwargs)
-            except (BudgetExceeded, TurnRequestLimitExceeded):
+                accounting = "sdk_usage_settled"
+                self.gate.check_ledger(self.ledger)
+                return result
+            except (BudgetExceeded, TurnRequestLimitExceeded) as exc:
+                error = exc
+                accounting = "rejected_before_send"
                 self.gate.stop("budget_or_turn_limit_before_send")
-            except Exception:
+            except asyncio.CancelledError as exc:
+                error = exc
+                accounting = "reserved_or_settled"
+                self.gate.reason = self.gate.reason or "provider_call_cancelled"
+                raise
+            except Exception as exc:
+                error = exc
+                summary = self.ledger.summary()
+                if summary["unfinished_reservations"]:
+                    accounting = "reserved_pending"
+                elif summary["failures"]:
+                    accounting = "conservative_upper_bound"
+                if observation.failure is None:
+                    observation.failure = "sdk_response_or_accounting_failed"
                 self.gate.stop("provider_transport_or_usage_failure")
-            self.gate.check_ledger(self.ledger)
-            return result
+            finally:
+                self.gate.observation = None
+                append(self.gate.folder / "provider-diagnostics.jsonl", {
+                    "turn": self.gate.turn, "model_stage": self.stage,
+                    "sdk_transport_attempt": self.gate.sent if observation.transport_calls else None,
+                    **observation.audit(error, accounting=accounting),
+                })
 
 
 def operations(folder):
@@ -367,9 +364,9 @@ async def warm_f2(runtime, folder, startup_resources):
     return workers
 
 
-def config(args, folder, label):
+def config(args, folder, label, cap):
     cfg = historical.runtime_config(folder, args.seed.resolve(), args.policy.resolve(), label)
-    cfg = replace(cfg, workflow_mode="langgraph", mcp_stderr_log=None, budget_cny=float(CASE_CAPS[args.case]))
+    cfg = replace(cfg, workflow_mode="langgraph", mcp_stderr_log=None, budget_cny=float(cap))
     if args.case != "L3":
         return cfg
     from urllib.parse import urlsplit
@@ -426,6 +423,8 @@ async def dialogue(runtime, gate, identity, case, spec, seed, workers):
         with live_events.capture(capture):
             result = await runtime.service.handle_turn(message, *identity)
         gate.check()
+        require(not (result.context.get("plan_update") or {}).get("error"),
+                "request_plan_invalid")
         candidate = result.response_guard.get("candidate_text")
         reply = result.response
         trail = {"turn": turn, "input_sha256": digest(message), "reply": safe_text(reply, private),
@@ -488,19 +487,44 @@ async def dialogue(runtime, gate, identity, case, spec, seed, workers):
 
 
 async def run(args, *, transport=None):
-    require(transport is None or isinstance(transport, httpx.MockTransport), "invalid_mock_transport")
-    authorization(args)
+    simulated = isinstance(transport, httpx.MockTransport)
+    require(transport is None or simulated, "invalid_mock_transport")
+    if simulated:
+        authorization(args)
+    else:
+        require(args.case in CASES and not args.batch, "canonical_recovery_activity_required")
+        recovery.same_day(args.price_checked_on, args.price_table)
     proof = checkout(args.reviewed_sha, args.reviewed_tree)
     require(not any(os.getenv(name) for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY")),
             "unset_ambient_provider_credentials")
+    require(not os.getenv("ORDERWEAVE_DUMP_REQUESTS"), "request_dump_disabled_required")
     injected_key = os.environ.pop(KEY_ENV, "").strip()
-    require((not injected_key if transport is not None else bool(injected_key)),
-            "unexpected_or_missing_secure_provider_key")
-    key = "fixture-key" if transport is not None else injected_key
+    require((not injected_key if simulated else bool(injected_key)), "unexpected_or_missing_secure_provider_key")
+    key = "fixture-key" if simulated else injected_key
     seed, spec = scenarios.load(args.case, args.manifest, args.seed, args.policy)
     resources = resource_preflight() if args.case == "L3" else None
-    lock, folder = claim(args.batch, args.case, proof, transport is not None)
-    gate = Gate(folder, key, 18 if args.case == "L3" else 14, CASE_CAPS[args.case], transport)
+    if simulated:
+        return await run_claimed(args, proof, args.batch, CASE_CAPS[args.case], key, seed, spec, resources, transport)
+    with recovery.admit(args.case, proof, args.history, args.reconciliations, args.approve_paid) as (root, slot):
+        batch = root / "supplemental"
+        status = await run_claimed(args, proof, batch, recovery.CAPS[args.case], key, seed, spec, resources, None)
+        path = batch / args.case
+        if (path / "ledger.sqlite").is_file():
+            local = Decimal(str(status.get("ledger", {}).get("spent_cny", 0))).quantize(Decimal("0.000000000001"))
+            recovery.save(slot / "outcome.json", {
+                "case": args.case,
+                "usable": status.get("status") in {"AUTO_PASS", "NEEDS_REVIEW"} and status.get("accounting_complete") is True,
+                "local_cny": format(local, "f"),
+                "result_sha256": recovery.digest(path / "result.json"),
+                "ledger_sha256": recovery.digest(path / "ledger.sqlite"),
+            })
+        return status
+
+
+async def run_claimed(args, proof, batch, cap, key, seed, spec, resources, transport):
+    caps = CASE_CAPS if transport is not None else {case: recovery.CAPS[case] for case in CASES}
+    lock, folder = claim(batch, args.case, proof, transport is not None, caps)
+    gate = Gate(folder, key, 18 if args.case == "L3" else 14, cap, transport)
     label = "final-" + uuid.uuid4().hex[:12]
     status = {"case": args.case, "status": "FAIL", "reason": "runtime_failed", "simulation": transport is not None}
     runtime = None
@@ -511,7 +535,7 @@ async def run(args, *, transport=None):
                                    "session_cap_cny": str(gate.cap), "batch_cap_cny": str(BATCH),
                                    "turn_request_cap": gate.limit,
                                    "price_checked_on": args.price_checked_on, "price_table": RATE})
-        runtime = build_retail_runtime(config(args, folder, label), client_factory=gate.factory)
+        runtime = build_retail_runtime(config(args, folder, label, cap), client_factory=gate.factory)
         runtime.service.event_log_path = None
         # Preserve the exact-checkout gate across trials. The stdio launcher uses
         # its own environment rather than inheriting Python's no-bytecode option.
@@ -566,12 +590,11 @@ async def run(args, *, transport=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-checkout", action="store_true")
+    parser.add_argument("--check-recovery", action="store_true")
     parser.add_argument("--reviewed-sha", required=True)
     parser.add_argument("--reviewed-tree", required=True)
     parser.add_argument("--case", choices=CASES)
-    parser.add_argument("--approve-paid")
-    parser.add_argument("--price-checked-on")
-    parser.add_argument("--price-table")
+    recovery.evidence_arguments(parser)
     for option in ("batch", "manifest", "seed", "policy", "qwen-python", "qwen-models"):
         parser.add_argument("--" + option, type=Path)
     args = parser.parse_args()
@@ -580,13 +603,19 @@ def main():
         if args.check_checkout:
             print(json.dumps(checkout(args.reviewed_sha, args.reviewed_tree)))
             return 0
-        require(all(getattr(args, key) for key in ("batch", "manifest", "seed", "policy")), "paths_required")
+        if args.check_recovery:
+            require(args.case in CASES and not args.batch, "canonical_recovery_activity_required")
+            proof = checkout(args.reviewed_sha, args.reviewed_tree)
+            with recovery.admit(args.case, proof, args.history, args.reconciliations, None, check_only=True) as (_, report):
+                print(json.dumps(report))
+            return 0
+        require(all(getattr(args, key) for key in ("manifest", "seed", "policy")), "paths_required")
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", LANGSMITH_TRACING="false",
                           LANGCHAIN_TRACING_V2="false", ANONYMIZED_TELEMETRY="false")
         result = asyncio.run(run(args))
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["status"] == "AUTO_PASS" else 1
-    except StopPilot as error:
+    except (StopPilot, recovery.RecoveryDenied) as error:
         print(json.dumps({"status": "BLOCKED", "reason": str(error)}))
         return 2
 

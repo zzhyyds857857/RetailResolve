@@ -1,4 +1,7 @@
-"""Replay the archived customer messages and model outputs through Web and real local MCP."""
+"""Replay the archived input to the first candidate Plan admission decision.
+
+The original replay assertions and historical outcomes remain in the frozen revision.
+"""
 
 import json
 import re
@@ -15,7 +18,7 @@ from evaluation.harness import config
 from evaluation.retail_ledger import BudgetedClient
 
 
-def test_archived_task11_through_final_sse(tmp_path, monkeypatch):
+def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, monkeypatch):
     if not config.SEED_PATH.is_file() or not config.POLICY_PATH.is_file():
         pytest.skip("requires the local public retail seed and policy")
     path = Path(__file__).with_name("data") / "retail_task11_replay.json"
@@ -65,45 +68,32 @@ def test_archived_task11_through_final_sse(tmp_path, monkeypatch):
     with TestClient(web_console.create_app(manager)) as client:
         session_id = client.post("/api/web/sessions", json={"mode": "multi", "language": "en"}).json()["id"]
         base = f"/api/web/sessions/{session_id}"
-        responses = []
-        guarded_responses = []
         rejected = []
-        for message in fixture["customer_messages"]:
+        for turn, message in enumerate(fixture["customer_messages"][:3], 1):
             with client.stream("POST", f"{base}/turns", json={"message": message}) as stream:
                 events = [json.loads(line[6:]) for line in stream.iter_lines() if line.startswith("data: ")]
             result = events[-1]
-            assert result["type"] == "turn_end" and result["success"], result
-            responses.append(result["response"])
+            assert result["type"] == "turn_end", result
             rejected += [entry for event in events if event.get("name") == "request_plan_validate"
                          for entry in event["data"]["rejected"]]
-            guard = next(event for event in events if event.get("name") == "response_guard")
-            guarded_responses.append(guard["data"]["final"])
-        snapshot = client.get(f"{base}/snapshots/6").json()
+            blocking = [event["data"] for event in events if event.get("name") == "request_plan_write_blocked"]
+            if turn < 3:
+                assert result["success"] and not blocking
+            else:
+                assert blocking and all(row["reason"] == "plan_requires_clarification" for row in blocking)
+                assert "PENDING CONFIRMATION" not in result["response"]
+        snapshot = client.get(f"{base}/snapshots/3").json()
+        committed = manager.get(session_id).runtime.store.stats()["counts"]["action_operations"]
         other = client.post("/api/web/sessions", json={"mode": "multi", "language": "en"}).json()["snapshot"]
         assert not other["state"]["request_plan"] and not other["state"]["retail_events"]
 
-    assert not any(scripts.values())
-    assert [row["reason"] for row in rejected] == ["ambiguous_target"] * 5
-    assert "not prepared yet" not in responses[-1]
-    assert guarded_responses == responses
-    assert "#W5490111: recorded as carried out" in responses[-1]
-    assert "#W7387996: recorded as carried out" in responses[-1]
-    assert "Their links to the numbered requests are unverified" in responses[-1]
-    assert "Which request do you mean" not in responses[-1]
-    assert "PENDING CONFIRMATION" in responses[2] and "PENDING CONFIRMATION" in responses[4]
-
+    assert [row["reason"] for row in rejected] == ["ambiguous_target", "ambiguous_target"]
     orders = snapshot["business"]["orders"]
-    assert [(orders[order]["status"], orders[order]["return_payment_method_id"]) for order in
-            ("#W5490111", "#W7387996")] == [("return requested", "credit_card_3124723"),
-                                           ("return requested", "paypal_9497703")]
+    assert [orders[order]["status"] for order in ("#W5490111", "#W7387996")] == ["delivered", "delivered"]
     state = snapshot["state"]
-    events = [row for row in state["retail_events"].values() if row["event_type"] == "return_requested"]
-    assert len(events) == 2
+    assert not state["pending_actions"] and committed == 0
+    events = list(state["retail_events"].values())
+    assert not any(row["event_type"] in {"return_prepared", "return_requested"} for row in events)
     plan = state["request_plan"]["plan"]["payload"]
-    goal_ids = {"R4f7d1a2e", "R2a137e52"}
-    assert {goal["id"] for goal in plan["goals"]} == goal_ids
+    assert {goal["id"] for goal in plan["goals"]} == {"R4f7d1a2e", "R2a137e52"}
     assert all(goal["order_id"] is None and goal["status"] == "open" for goal in plan["goals"])
-    assert {(row["event_id"], row["op_id"], row["order_id"]) for row in plan["unmatched_operations"]} == {
-        (row["event_id"], row["op_id"], row["order_id"]) for row in events
-    }
-    assert all(set(row["candidate_ids"]) == goal_ids for row in plan["unmatched_operations"])

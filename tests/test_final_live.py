@@ -270,10 +270,11 @@ class Script:
             pending = json.loads(body["messages"][-1]["content"])["pending_actions"]
             return response(self.count, json.dumps({"decisions": [
                 {"op_id": row["op_id"], "approved": turn == spec.confirm} for row in pending]}))
-        if stage == "plan" and self.case == "L1" and turn in spec.previews:
+        if stage == "plan" and turn in spec.previews:
+            kind = "return" if self.case == "L3" else "cancel"
             return response(self.count, json.dumps({"add": [
-                {"kind": "cancel", "order_id": spec.previews[turn]["order_id"],
-                 "quote": spec.messages[turn - 1], "summary": "取消订单"}]}, ensure_ascii=False))
+                {"kind": kind, "order_id": spec.previews[turn]["order_id"],
+                 "quote": spec.messages[turn - 1], "summary": "fixed scenario request"}]}, ensure_ascii=False))
         if stage == "retrieval":
             prompt = body["messages"][-1]["content"]
             match = re.search(r'原始查询: "(.*)"', prompt)
@@ -283,7 +284,7 @@ class Script:
         return response(self.count, "{}")
 
 
-@pytest.mark.parametrize(("case", "duplicate"), [("L1", False), ("L2", False), ("L3", False), ("L1", True)])
+@pytest.mark.parametrize(("case", "duplicate"), [("L1", False), ("L2", False), ("L3", False), ("L1", True), ("L1", "malformed_first"), ("L1", "malformed_confirm")])
 def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, monkeypatch):
     fixture = os.getenv("RR_FINAL_TEST_CONFIG")
     if not fixture:
@@ -299,7 +300,14 @@ def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, mo
                            price_checked_on=datetime.now(timezone(timedelta(hours=8))).date().isoformat(),
                            price_table=live.RATE)
     seed, spec = scenarios.load(case, args.manifest, args.seed, args.policy)
-    script = Script(case, seed, spec, duplicate)
+    script = Script(case, seed, spec, duplicate is True)
+
+    def mocked_request(request):
+        invalid_turn = {"malformed_first": 1, "malformed_confirm": 4}.get(duplicate)
+        if script.gate.stage == "plan" and script.gate.turn == invalid_turn:
+            script.count += 1
+            return response(script.count, "not a JSON plan")
+        return script(request)
     original = live.Gate.begin
 
     def begin(gate, turn):
@@ -309,11 +317,24 @@ def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, mo
     monkeypatch.setattr(live.Gate, "begin", begin)
     logging.disable(logging.CRITICAL)
     try:
-        result = asyncio.run(live.run(args, transport=httpx.MockTransport(script)))
+        result = asyncio.run(live.run(args, transport=httpx.MockTransport(mocked_request)))
     finally:
         logging.disable(logging.NOTSET)
     assert result["simulation"] and result["sdk_requests_sent"] == script.count and script.count > 0
     report = json.loads((args.batch / case / "business.json").read_text())
+    if duplicate in {"malformed_first", "malformed_confirm"}:
+        assert result["status"] == "FAIL", result
+        assert result["reason"] in {"request_plan_invalid", "mcp_rejected"}
+        assert report["committed_operations"] == 0
+        with sqlite3.connect(args.batch / case / "retail.sqlite") as db:
+            assert db.execute("SELECT count(*) FROM action_operations").fetchone()[0] == 0
+            processed = db.execute("SELECT processed_turn FROM request_plan").fetchone()[0]
+            assert processed == (0 if duplicate == "malformed_first" else 3)
+        trace = (args.batch / case / "tools.jsonl").read_text(encoding="utf-8").splitlines()
+        invalid_turn = 1 if duplicate == "malformed_first" else 4
+        assert not any(row["turn"] == invalid_turn and row["tool"] == spec.tool and row.get("success")
+                       for row in map(json.loads, trace))
+        return
     if duplicate:
         assert result["status"] == "FAIL" and result["reason"] == "mcp_scope_or_duplicate_write", result
     else:

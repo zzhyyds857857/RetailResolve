@@ -199,6 +199,7 @@ class Request:
     # 零售编排在同一真实请求内共享的写操作状态；由 RetailMultiAgent 创建。
     retail_primary: Optional[str] = None
     retail_guard: Optional[Dict[str, Any]] = None
+    retail_plan_check: Optional[Any] = None
     # 有限支持上下文由 Host 在角色调用前写入，不是模型自报进度。
     retail_support: Optional[Dict[str, Any]] = None
     retail_support_enabled: bool = False
