@@ -83,13 +83,42 @@ provider-diagnostics.jsonl 保存 SDK 异常类型、底层类型链、阶段、
 
 总体上限继续为 ¥6.00。候选额度为 D0 ¥0.05、L1 ¥1.50、L2 ¥1.00、L3 ¥3.40。L3 候选额度比首轮协议低 ¥0.10，实际执行必须另行同意该额度。按历史上界计入满额预留合计 ¥5.960034，余量 ¥0.039966。每次启动检查各前序已对账的实扣与本地金额两者取高，再加当前场景全额度。在途请求由活动锁覆盖，进程异常退出后由持久槽位阻断。费用上界是本地准入限额，供应商实际费用以其账单为准。固定场景及评分步骤保持原设计。
 
+### 首次历史 L1 未知费用的风险接受
+
+仅适用于 first-L1-0c35abf，即 2026-11-28 北京时间 14:13 附近的首次正式 L1。首次 L1 FAIL、原账本 accounting_complete=false 和已使用槽位保持。若已有充分官方证据，优先走正常对账。已经使用历史风险例外后，新取得的正式对账材料须由人工核验后另行加入。此时预算使用历史实扣、本地金额和风险预留三者的最大值。任何后续试验仍须按原规则核对费用。
+
+项目负责人使用独立 Ed25519 签名密钥签署这项决定。受控 WSL 管理员先核对负责人公钥指纹，再将其放入 /etc/retailresolve-final-live-recovery-v1/allowed_signers。目录和文件均须由 root 拥有，组和其他用户不可写，禁止符号链接。采用 OpenSSH allowed-signers 格式，单行以 `retailresolve-project-owner` 开头，后接负责人公钥。该签名密钥与供应商凭据分别保管。评测入口信任受控主机的管理员配置。
+
+在原 0700 对账目录内创建独立的 0700 子目录 historical-L1-risk。两份官方原始 CSV 分别保存在 usage.csv 和 cost.csv，仅供本机核验。approval.json 应当包含以下字段。
+
+| 字段 | 值 |
+| --- | --- |
+| decision、conclusion、supplier_actual_cny | HISTORICAL_UNKNOWN_CHARGE_RISK_ACCEPTED、NO_USAGE_OBSERVED、UNKNOWN |
+| activity、subject、batch_id | retailresolve-final-live-recovery-v1、historical-L1、first-L1-0c35abf |
+| execution_sha、local_evidence_sha256 | 首次历史 L1 执行 SHA、原 L1-SHA256SUMS 文件哈希 |
+| reviewed_sha、reviewed_tree | 计划用于 D0 和补评的精确审查候选 SHA 和 Tree |
+| currency、local_cny、risk_reserve_cny | CNY、`"0.010034"`、`"0.05"` |
+| usage_sha256、cost_sha256 | 两份原始 CSV 各自的 SHA-256 |
+| approved_by、approved_at、timezone | retailresolve-project-owner、带 +08:00 偏移的实际批准时间、Asia/Shanghai |
+| account_link、api_key_coverage、settlement_coverage | UNVERIFIED、UNVERIFIED、UNVERIFIED |
+| coverage | 记录导出窗口、实际最后的用量和费用区间，以及账户关联、历史密钥筛选、结算完整性方面的局限 |
+| risk_limit、stop_condition | LOCAL_RESERVE_NOT_A_PROVIDER_CAP、STOP_ON_UNREVIEWED_EVIDENCE_OR_BUDGET_EXCEEDED |
+
+在签名环境中执行以下命令，随后将 approval.json 与生成的 approval.json.sig 放入上述私有子目录。
+
+```bash
+ssh-keygen -Y sign -f "$OWNER_SIGNING_KEY" -n retailresolve-historical-l1-risk approval.json
+```
+
+预检及持锁准入均核验签名、两份 CSV 哈希、候选版本及历史批次。授权绑定审批记录及其证据摘要。若取得后续历史证据，先人工核对，再更新准入判断。预算不足或证据未获复核时停止。¥0.05 风险预留已包含历史本地金额 ¥0.010034，与 D0 ¥0.05、L1 ¥1.50、L2 ¥1.00、L3 ¥3.40 的满额候选合计 ¥6.00。供应商实际扣款可能超过本地风险预留。
+
 ### 恢复活动凭据与启动
 
 由人工在 DeepSeek 平台管理恢复活动专用 API Key。正式运行之前，确认专用账户及密钥发放范围，历史入口与通用启动命令保持离线使用，历史凭据按审批流程另行处理。保留归档检出和证据。关闭全局历史凭据注入，并核验启动 shell 没有遗留供应商凭据变量。
 
 D0 和 L1/L2/L3 均使用名为 RR_FINAL_RECOVERY_DEEPSEEK_KEY 的专用凭据，名称出现在无回显提示中。它是凭据标签。已审入口拒绝同名或历史供应商环境变量，不存在环境变量或配置文件回退。使用已复核的 WSL 解释器和干净检出，传入审查 SHA、Tree、场景、对账路径、当日价格及人工明确批准的授权回执，并显式加 --prompt-recovery-key。D0 使用 final_live_d0 入口。补评使用 final_live 入口及 --case、--manifest、--seed、--policy，按场景使用其既有资源参数。补评的 --check-recovery 也需要 --case。版本、证据、预算及授权均经持锁复核后，受控入口才在终端请求无回显输入。凭据留在入口进程内传给 SDK。它无需出现在命令行、全局环境、配置文件、日志、证据或 Shell 历史中。
 
-代码级预算和槽位只约束受控入口。管理员、可运行任意代码或持有有效原始 API Key 的人员仍可直接调用供应商。模拟回归验证受控入口行为，实际凭据发放边界须由人工确认。当前恢复仍受实际凭据隔离确认、TLS 恢复及历史官方对账阻断。
+代码级预算和槽位只约束受控入口。管理员、可运行任意代码或持有有效原始 API Key 的人员仍可直接调用供应商。模拟回归验证受控入口行为，实际凭据发放边界须由人工确认。正式运行仍须核验实际凭据隔离、TLS 和历史准入材料。历史准入使用正式官方对账，或本节规定的首次 L1 独立风险接受。
 
 ### D0 独立验证
 

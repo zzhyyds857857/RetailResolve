@@ -1,12 +1,13 @@
 """Asset-free recovery admission, diagnostics, and D0 fixtures, all offline."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import errno
 import json
 import os
 import socket
 import ssl
+import subprocess
 
 import httpx
 import pytest
@@ -226,6 +227,161 @@ def test_activity_lock_persistence_and_diagnostic_funding(activity, monkeypatch)
     assert not (root / "slots" / "L1").exists()
 
 
+@pytest.fixture
+def signing_keys(tmp_path, monkeypatch):
+    trust_dir = tmp_path / "trusted-owner"
+    trust_dir.mkdir(mode=0o700)
+    key = trust_dir / "test-key"
+    rogue_key = trust_dir / "rogue-key"
+    for signing_key in (key, rogue_key):
+        subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(signing_key)],
+                       check=True)
+    signers = trust_dir / "allowed_signers"
+    signers.write_text(f"{recovery.RISK_SIGNER} {key.with_suffix('.pub').read_text()}")
+    monkeypatch.setattr(recovery, "RISK_SIGNERS", signers)
+    monkeypatch.setattr(recovery, "RISK_SIGNERS_UID", os.geteuid())
+    return key, rogue_key
+
+
+def make_risk_record(activity, key=None, **changes):
+    history, receipts, _, proof = activity
+    batch, sha, manifest, amount = recovery.historical_evidence(history)
+    folder = receipts / recovery.RISK_RECORD
+    folder.mkdir(mode=0o700, exist_ok=True)
+    usage = folder / "usage.csv"
+    cost = folder / "cost.csv"
+    usage.write_text("synthetic-usage\n")
+    cost.write_text("synthetic-cost\n")
+    record = {
+        "decision": recovery.HISTORICAL_RISK, "activity": recovery.ACTIVITY, "subject": "historical-L1",
+        "batch_id": batch, "execution_sha": sha, "local_evidence_sha256": manifest,
+        "reviewed_sha": proof["execution_sha"], "reviewed_tree": proof["execution_tree"],
+        "conclusion": "NO_USAGE_OBSERVED", "supplier_actual_cny": "UNKNOWN", "local_cny": str(amount),
+        "risk_reserve_cny": "0.05", "currency": "CNY", "approved_by": recovery.RISK_SIGNER,
+        "timezone": "Asia/Shanghai", "approved_at": datetime.now(timezone(timedelta(hours=8))).isoformat(),
+        "account_link": "UNVERIFIED", "api_key_coverage": "UNVERIFIED", "settlement_coverage": "UNVERIFIED",
+        "coverage": "Synthetic exports only, never a supplier record.",
+        "risk_limit": "LOCAL_RESERVE_NOT_A_PROVIDER_CAP",
+        "stop_condition": "STOP_ON_UNREVIEWED_EVIDENCE_OR_BUDGET_EXCEEDED",
+        "usage_sha256": recovery.digest(usage), "cost_sha256": recovery.digest(cost),
+    }
+    path = folder / "approval.json"
+    path.write_text(json.dumps(record | changes))
+    if key is not None:
+        path.with_suffix(".json.sig").unlink(missing_ok=True)
+        subprocess.run(["/usr/bin/ssh-keygen", "-Y", "sign", "-f", str(key),
+                        "-n", recovery.RISK_NAMESPACE, str(path)], check=True, capture_output=True)
+    return folder
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity and trusted signer")
+def test_signed_historical_risk_preflight_and_stale_approval(activity, signing_keys):
+    history, receipts, root, _ = activity
+    captured_history = snapshot(history)
+    with pytest.raises(recovery.RecoveryDenied, match="evidence_missing"):
+        approval(activity, "D0")
+    folder = make_risk_record(activity, signing_keys[0])
+    captured_receipts = snapshot(receipts)
+    with admit(activity, "D0", check_only=True) as (_, report, _):
+        assert report["historical_charge_basis"] == recovery.HISTORICAL_RISK
+        assert report["prior_cny"] == "0.05"
+        assert report["historical_prior_cny"] == "0.05"
+        assert report["receipts"] == {recovery.RISK_RECORD: recovery.digest(folder / "approval.json")}
+    assert not root.exists() and snapshot(receipts) == captured_receipts
+    (folder / "usage.csv").write_text("changed")
+    with pytest.raises(recovery.RecoveryDenied, match="csv_digest_mismatch"):
+        with admit(activity, "D0", report["approval"]):
+            pass
+    make_risk_record(activity, signing_keys[0], coverage="Re-reviewed synthetic evidence.")
+    with pytest.raises(recovery.RecoveryDenied, match="approval_required"):
+        with admit(activity, "D0", report["approval"]):
+            pass
+    assert not root.exists() and snapshot(history) == captured_history
+    historic = recovery.read_json(history / "formal-batch/L1/result.json")
+    assert historic["status"] == "FAIL" and historic["accounting_complete"] is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity and trusted signer")
+@pytest.mark.parametrize("changes", [
+    {"execution_sha": "another-attempt"}, {"local_evidence_sha256": "wrong"},
+    {"reviewed_sha": "another-candidate"}, {"reviewed_tree": "another-tree"}, {"subject": "D0"},
+    {"risk_reserve_cny": "0.049"}, {"supplier_actual_cny": "0"}, {"conclusion": "confirmed_not_charged"},
+])
+def test_signed_risk_rejects_wrong_binding(activity, signing_keys, changes):
+    make_risk_record(activity, signing_keys[0], **changes)
+    with pytest.raises(recovery.RecoveryDenied, match="historical_risk_binding_mismatch"):
+        approval(activity, "D0")
+    assert not activity[2].exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity and trusted signer")
+def test_historical_risk_rejects_forged_approval(activity, signing_keys):
+    folder = make_risk_record(activity)
+    with pytest.raises(recovery.RecoveryDenied, match="evidence_missing"):
+        approval(activity, "D0")
+    make_risk_record(activity, signing_keys[1])
+    with pytest.raises(recovery.RecoveryDenied, match="signature_invalid"):
+        approval(activity, "D0")
+    make_risk_record(activity, signing_keys[0])
+    record = folder / "approval.json"
+    record.write_text(record.read_text() + "\n")
+    with pytest.raises(recovery.RecoveryDenied, match="signature_invalid"):
+        approval(activity, "D0")
+    make_risk_record(activity, signing_keys[0])
+    recovery.RISK_SIGNERS.chmod(0o666)
+    with pytest.raises(recovery.RecoveryDenied, match="trusted_signer_required"):
+        approval(activity, "D0")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity and trusted signer")
+def test_historical_risk_budget_and_later_official_reconciliation(activity, signing_keys, monkeypatch):
+    history, receipts, root, proof = activity
+    make_risk_record(activity, signing_keys[0])
+    with admit(activity, "D0", approval(activity, "D0")) as (_, slot, _):
+        result = asyncio.run(d0.diagnostic(root / "D0", proof, "fixture-key",
+                                          httpx.MockTransport(lambda _: response()), simulated=True))
+        recovery.save(slot / "outcome.json", {"case": "D0", "usable": True, "local_cny": result["local_cny"],
+                                              "result_sha256": recovery.digest(root / "D0" / "result.json")})
+    # One signed historical exception never substitutes for any future provider receipt.
+    with pytest.raises(recovery.RecoveryDenied, match="evidence_missing"):
+        approval(activity, "L1")
+    d0_evidence = recovery.local_trial_evidence(root, "D0", proof, simulated=True)
+    make_receipt(receipts, "D0", d0_evidence, actual_cny="0.05", conclusion="charged")
+    with admit(activity, "L1", check_only=True) as (_, report, _):
+        assert report["prior_cny"] == "0.10"
+        assert report["historical_prior_cny"] == "0.05"
+    assert recovery.HISTORY_RESERVE + sum(recovery.CAPS.values()) == recovery.TOTAL
+    historical = recovery.historical_evidence(history)
+    make_receipt(receipts, "historical-L1", historical, actual_cny="0.02", conclusion="charged")
+    with admit(activity, "L1", check_only=True) as (_, current, _):
+        assert current["historical_prior_cny"] == "0.05"
+        assert current["prior_cny"] == "0.10"
+        assert current["approval"] != report["approval"]
+        assert current["historical_charge_basis"] == "OFFICIAL_RECONCILIATION_WITH_RETAINED_RISK_RESERVE"
+    make_receipt(receipts, "historical-L1", historical, actual_cny="0.08", conclusion="charged")
+    with admit(activity, "L1", check_only=True) as (_, higher, _):
+        assert higher["prior_cny"] == "0.13"
+    monkeypatch.setattr(recovery, "TOTAL", Decimal("1.62"))
+    with pytest.raises(recovery.RecoveryDenied, match="budget_denied"):
+        approval(activity, "L1")
+    with pytest.raises(recovery.RecoveryDenied, match="already_claimed"):
+        approval(activity, "D0")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity and trusted signer")
+def test_official_receipt_takes_precedence_before_risk_use(activity):
+    history, receipts, _, _ = activity
+    make_risk_record(activity)  # This unsigned file cannot activate the risk path.
+    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    with admit(activity, "D0", check_only=True) as (_, report, _):
+        assert report["historical_charge_basis"] == "OFFICIAL_RECONCILIATION"
+        assert report["prior_cny"] == "0.010034"
+        assert recovery.RISK_RECORD not in report["receipts"]
+    (receipts / "historical-L1.provider").write_text("changed")
+    with pytest.raises(recovery.RecoveryDenied, match="digest_mismatch"):
+        approval(activity, "D0")
+
+
 def snapshot(root):
     return {str(path.relative_to(root)): (path.stat().st_mode, path.stat().st_mtime_ns,
                                            recovery.digest(path) if path.is_file() else None)
@@ -317,11 +473,17 @@ def test_stale_approval_is_checked_again_under_paid_lock(activity, monkeypatch):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
 @pytest.mark.parametrize("module", [live, d0])
-def test_preview_entrypoints_never_read_or_prompt_for_credentials(activity, monkeypatch, capsys, module):
+@pytest.mark.parametrize("use_risk", [False, True])
+def test_preview_entrypoints_never_read_or_prompt_for_credentials(
+        activity, monkeypatch, capsys, module, use_risk, request):
     import sys
 
     history, receipts, root, proof = activity
-    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    if use_risk:
+        owner_key, _ = request.getfixturevalue("signing_keys")
+        make_risk_record(activity, owner_key)
+    else:
+        make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
     monkeypatch.setattr(recovery, "local_root", lambda: root)
     monkeypatch.setattr(recovery, "checkout", lambda sha, tree: proof)
     monkeypatch.setattr(recovery, "prompt_activity_key", lambda: pytest.fail("credential prompt during preview"))
@@ -338,6 +500,8 @@ def test_preview_entrypoints_never_read_or_prompt_for_credentials(activity, monk
         assert output["reason"] == "previous_attempt_needs_reconciliation"
     else:
         assert output["approval"] == approval(activity, "D0")
+        assert output["historical_charge_basis"] == (recovery.HISTORICAL_RISK if use_risk
+                                                    else "OFFICIAL_RECONCILIATION")
     assert not root.exists()
 
 
