@@ -27,6 +27,13 @@ HISTORY_SHA = "0c35abf4480440192f810d71c4143fdddd55b3cf"
 HISTORY_MANIFEST = "4fca3c88a62c4a92658de73830f1d72d1be7fc92715e3e2c03e44f8e81a59df4"
 HISTORY_AMOUNT = Decimal("0.010034")
 HISTORY_ID = "first-L1-0c35abf"
+HISTORICAL_RISK = "HISTORICAL_UNKNOWN_CHARGE_RISK_ACCEPTED"
+HISTORY_RESERVE = Decimal("0.05")
+RISK_RECORD = "historical-L1-risk"
+RISK_SIGNERS = Path("/etc") / ACTIVITY / "allowed_signers"
+RISK_SIGNERS_UID = 0
+RISK_SIGNER = "retailresolve-project-owner"
+RISK_NAMESPACE = "retailresolve-historical-l1-risk"
 RECOVERY_CREDENTIAL = "RR_FINAL_RECOVERY_DEEPSEEK_KEY"
 AMBIENT_CREDENTIALS = {
     RECOVERY_CREDENTIAL, "RR_FINAL_DEEPSEEK_KEY", "ANTHROPIC_API_KEY",
@@ -140,13 +147,18 @@ def regular(path):
     return path
 
 
-def read_record(path):
+def record_bytes(path):
     try:
         raw = regular(path).read_bytes()
         data = json.loads(raw)
     except (OSError, ValueError):
         raise RecoveryDenied("invalid_recovery_record") from None
     require(isinstance(data, dict), "invalid_recovery_record")
+    return data, raw
+
+
+def read_record(path):
+    data, raw = record_bytes(path)
     return data, hashlib.sha256(raw).hexdigest()
 
 
@@ -181,6 +193,70 @@ def amount(value):
     return Decimal(value)
 
 
+def validate_review_time(value, field, reason):
+    try:
+        stamp = datetime.fromisoformat(value[field])
+        zone = ZoneInfo(value["timezone"])
+        require(stamp.utcoffset() is not None and stamp.utcoffset() == stamp.astimezone(zone).utcoffset()
+                and stamp <= datetime.now(timezone.utc), reason)
+    except (KeyError, ValueError, TypeError):
+        raise RecoveryDenied(reason) from None
+
+
+def verify_risk_signature(raw, signature):
+    def trusted_path(path, *, directory=False):
+        try:
+            info = path.lstat()
+            kind = stat.S_ISDIR if directory else stat.S_ISREG
+            return kind(info.st_mode) and info.st_uid == RISK_SIGNERS_UID and not info.st_mode & 0o022
+        except OSError:
+            return False
+
+    require(trusted_path(RISK_SIGNERS.parent, directory=True) and trusted_path(RISK_SIGNERS),
+            "historical_risk_trusted_signer_required")
+    try:
+        verified = subprocess.run(
+            ["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(RISK_SIGNERS),
+             "-I", RISK_SIGNER, "-n", RISK_NAMESPACE, "-s", str(signature)],
+            input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        verified = False
+    require(verified, "historical_risk_signature_invalid")
+
+
+def reviewed_historical_risk(folder, proof, evidence):
+    private_dir(folder)
+    batch, sha, manifest, local = evidence
+    record, raw = record_bytes(folder / "approval.json")
+    require(all(record.get(key) == value for key, value in {
+        "decision": HISTORICAL_RISK, "activity": ACTIVITY, "subject": "historical-L1",
+        "batch_id": batch, "execution_sha": sha, "local_evidence_sha256": manifest,
+        "reviewed_sha": proof["execution_sha"], "reviewed_tree": proof["execution_tree"],
+        "conclusion": "NO_USAGE_OBSERVED", "supplier_actual_cny": "UNKNOWN",
+        "local_cny": str(local), "risk_reserve_cny": str(HISTORY_RESERVE), "currency": "CNY",
+        "approved_by": RISK_SIGNER, "timezone": "Asia/Shanghai",
+        "account_link": "UNVERIFIED", "api_key_coverage": "UNVERIFIED",
+        "settlement_coverage": "UNVERIFIED",
+        "risk_limit": "LOCAL_RESERVE_NOT_A_PROVIDER_CAP",
+        "stop_condition": "STOP_ON_UNREVIEWED_EVIDENCE_OR_BUDGET_EXCEEDED",
+    }.items()), "historical_risk_binding_mismatch")
+    validate_review_time(record, "approved_at", "historical_risk_approval_time_invalid")
+    require(isinstance(record.get("coverage"), str) and bool(record["coverage"].strip()),
+            "historical_risk_coverage_required")
+    csv_hashes = []
+    for name in ("usage", "cost"):
+        csv_file = regular(folder / f"{name}.csv")
+        csv_hash = digest(csv_file)
+        require(csv_file.stat().st_size > 0 and record.get(f"{name}_sha256") == csv_hash,
+                "historical_risk_csv_digest_mismatch")
+        csv_hashes.append(csv_hash)
+    require(csv_hashes[0] != csv_hashes[1], "historical_risk_distinct_exports_required")
+    verify_risk_signature(raw, regular(folder / "approval.json.sig"))
+    return hashlib.sha256(raw).hexdigest()
+
+
 def reviewed_receipt(directory, subject, evidence):
     batch_id, sha, local_hash, local_cost = evidence
     path = regular(directory / f"{subject}.json")
@@ -193,13 +269,7 @@ def reviewed_receipt(directory, subject, evidence):
         value = receipt.get(field)
         require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{2,127}", value),
                 "reconciliation_confirmation_required")
-    try:
-        stamp = datetime.fromisoformat(receipt["reviewed_at"])
-        zone = ZoneInfo(receipt["timezone"])
-        require(stamp.utcoffset() is not None and stamp.utcoffset() == stamp.astimezone(zone).utcoffset()
-                and stamp <= datetime.now(timezone.utc), "reconciliation_time_invalid")
-    except (KeyError, ValueError, TypeError):
-        raise RecoveryDenied("reconciliation_time_invalid") from None
+    validate_review_time(receipt, "reviewed_at", "reconciliation_time_invalid")
     require(receipt.get("source") in {"official_usage_export", "official_support_confirmation"},
             "supplier_evidence_required")
     provider_file = regular(directory / f"{subject}.provider")
@@ -304,34 +374,55 @@ def activity_lock(root, *, initialize):
 
 
 def qualify(case, proof, history, receipts, root, slots, *, simulated):
-    subjects = {"historical-L1": historical_evidence(history)}
+    historical = historical_evidence(history)
     index = ORDER.index(case)
+    previous = []
     if slots is None:
         require(index == 0, "previous_attempt_needs_reconciliation")
     else:
         require(not any(present(slots / slot) for slot in ORDER[index:]), "scenario_attempt_already_claimed")
         for prev in ORDER[:index]:
-            subjects[prev] = local_trial_evidence(root, prev, proof, simulated=simulated)
+            evidence = local_trial_evidence(root, prev, proof, simulated=simulated)
+            prior = read_json(slots / prev / "admission.json").get("receipts")
+            require(isinstance(prior, dict), "previous_reconciliation_changed")
+            previous.append((prev, evidence, prior))
+
     expected = {}
-    used = Decimal(0)
     accounts = set()
     references = set()
-    for subject, evidence in subjects.items():
+    official = any(present(receipts / filename) for filename in ("historical-L1.json", "historical-L1.provider"))
+    risk_folder = receipts / RISK_RECORD
+    risk_active = any(RISK_RECORD in prior for _, _, prior in previous) or (
+        not official and present(risk_folder))
+    historical_cost = historical[3]
+    if risk_active:
+        expected[RISK_RECORD] = reviewed_historical_risk(risk_folder, proof, historical)
+        historical_cost = max(historical_cost, HISTORY_RESERVE)
+    if official or not risk_active:
+        sha, account, reference, cost = reviewed_receipt(receipts, "historical-L1", historical)
+        expected["historical-L1"] = sha
+        accounts.add(account)
+        references.add(reference)
+        historical_cost = max(historical_cost, cost)
+    used = historical_cost
+    for subject, evidence, _ in previous:
         sha, account, reference, cost = reviewed_receipt(receipts, subject, evidence)
         require(reference not in references, "supplier_reference_reused")
         references.add(reference)
         expected[subject] = sha
         accounts.add(account)
         used += cost
-    require(len(accounts) == 1, "supplier_reconciliation_account_mismatch")
-    for prev in ORDER[:index]:
-        prior = read_json(slots / prev / "admission.json").get("receipts")
-        require(isinstance(prior, dict) and all(expected.get(k) == v for k, v in prior.items()),
-                "previous_reconciliation_changed")
+    require(len(accounts) <= 1, "supplier_reconciliation_account_mismatch")
+    for _, _, prior in previous:
+        require(all(expected.get(k) == v for k, v in prior.items()), "previous_reconciliation_changed")
     bundle = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
     require(used + CAPS[case] <= TOTAL, "recovery_activity_budget_denied")
+    basis = HISTORICAL_RISK if risk_active else "OFFICIAL_RECONCILIATION"
+    if risk_active and official:
+        basis = "OFFICIAL_RECONCILIATION_WITH_RETAINED_RISK_RESERVE"
     return {"approval": approval(case, proof, bundle), "prior_cny": str(used),
-            "next_cap_cny": str(CAPS[case]), "receipts": expected}
+            "next_cap_cny": str(CAPS[case]), "receipts": expected,
+            "historical_charge_basis": basis, "historical_prior_cny": str(historical_cost)}
 
 
 def prompt_activity_key():
@@ -405,7 +496,9 @@ def admit(case, proof, history, receipts, token, *, root=None, check_only=False,
         sync(slots)
         save(slot / "admission.json", {"activity": ACTIVITY, "case": case, "proof": proof,
                                        "receipts": report["receipts"], "cap_cny": str(CAPS[case]),
-                                       "prior_cny": report["prior_cny"]})
+                                       "prior_cny": report["prior_cny"],
+                                       "historical_charge_basis": report["historical_charge_basis"],
+                                       "historical_prior_cny": report["historical_prior_cny"]})
         yield root, slot, key
 
 
