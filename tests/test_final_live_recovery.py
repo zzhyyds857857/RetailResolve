@@ -163,7 +163,7 @@ def admit(activity, case, token=None, *, check_only=False):
 
 
 def approval(activity, case):
-    with admit(activity, case, check_only=True) as (_, record):
+    with admit(activity, case, check_only=True) as (_, record, _):
         return record["approval"]
 
 
@@ -182,6 +182,7 @@ def test_invalid_receipt_fails_closed(activity, bad, expected):
     make_receipt(receipts, "historical-L1", recovery.historical_evidence(history), **bad)
     with pytest.raises(recovery.RecoveryDenied, match=expected):
         approval(activity, "D0")
+    assert not activity[2].exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX activity lock")
@@ -196,7 +197,7 @@ def test_activity_lock_persistence_and_diagnostic_funding(activity, monkeypatch)
         with admit(activity, "D0"):
             pass
     d0_token = approval(activity, "D0")
-    with admit(activity, "D0", d0_token) as (_, slot):
+    with admit(activity, "D0", d0_token) as (_, slot, _):
         with pytest.raises(recovery.RecoveryDenied, match="another_recovery_trial_active"):
             approval(activity, "D0")
         result = asyncio.run(d0.diagnostic(root / "D0", proof, "fixture-key",
@@ -209,7 +210,7 @@ def test_activity_lock_persistence_and_diagnostic_funding(activity, monkeypatch)
         approval(activity, "L1")
     d0_binding = recovery.local_trial_evidence(root, "D0", proof, simulated=True)
     make_receipt(receipts, "D0", d0_binding, actual_cny="0.04", conclusion="charged")
-    with admit(activity, "L1", check_only=True) as (_, check):
+    with admit(activity, "L1", check_only=True) as (_, check, _):
         assert Decimal(check["prior_cny"]) == Decimal("0.050034")
     monkeypatch.setattr(recovery, "TOTAL", Decimal("1.55"))
     with pytest.raises(recovery.RecoveryDenied, match="budget_denied"):
@@ -223,3 +224,240 @@ def test_activity_lock_persistence_and_diagnostic_funding(activity, monkeypatch)
         with admit(activity, "L1", l1_token):
             pass
     assert not (root / "slots" / "L1").exists()
+
+
+def snapshot(root):
+    return {str(path.relative_to(root)): (path.stat().st_mode, path.stat().st_mtime_ns,
+                                           recovery.digest(path) if path.is_file() else None)
+            for path in sorted(root.rglob("*"))}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
+def test_preview_never_initializes_or_changes_existing_state(activity):
+    history, receipts, root, _ = activity
+    materials = snapshot(history), snapshot(receipts)
+    with pytest.raises(recovery.RecoveryDenied, match="recovery_evidence_missing"):
+        approval(activity, "D0")
+    assert not root.exists() and (snapshot(history), snapshot(receipts)) == materials
+    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    materials = snapshot(history), snapshot(receipts)
+    token = approval(activity, "D0")
+    assert not root.exists()
+    for following in ("L1", "L2", "L3"):
+        with pytest.raises(recovery.RecoveryDenied, match="previous_attempt_needs_reconciliation"):
+            approval(activity, following)
+    assert not root.exists()
+    (root / "slots").mkdir(mode=0o700, parents=True)
+    root.chmod(0o700)
+    lock = root / "activity.lock"
+    lock.touch(mode=0o600)
+    before = snapshot(root)
+    assert approval(activity, "D0") == token
+    assert snapshot(root) == before and (snapshot(history), snapshot(receipts)) == materials
+    assert not list((root / "slots").iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
+@pytest.mark.parametrize("kind,reason", [
+    ("bad-mode", "private_recovery_permissions_required"),
+    ("missing-lock", "recovery_activity_lock_unavailable"),
+    ("missing-slots", "private_recovery_directory_missing"),
+    ("orphan", "recovery_activity_state_invalid"),
+    ("unknown-state", "recovery_activity_state_invalid"),
+    ("dangling", "private_recovery_path_required"),
+])
+def test_preview_fails_closed_on_incomplete_activity(activity, kind, reason):
+    history, receipts, root, _ = activity
+    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    if kind == "dangling":
+        root.symlink_to(root.with_name("uninitialized"))
+        with pytest.raises(recovery.RecoveryDenied, match=reason):
+            approval(activity, "D0")
+        assert root.is_symlink() and not root.resolve().exists()
+        return
+    root.mkdir(mode=0o700)
+    if kind == "bad-mode":
+        root.chmod(0o755)
+    if kind != "missing-lock":
+        (root / "activity.lock").touch(mode=0o600)
+    if kind != "missing-slots":
+        (root / "slots").mkdir(mode=0o700)
+    if kind == "orphan":
+        (root / "D0").mkdir(mode=0o700)
+    if kind == "unknown-state":
+        (root / "unexpected").touch()
+    before = snapshot(root)
+    with pytest.raises(recovery.RecoveryDenied, match=reason):
+        approval(activity, "D0")
+    assert snapshot(root) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX activity lock")
+def test_stale_approval_is_checked_again_under_paid_lock(activity, monkeypatch):
+    from contextlib import contextmanager
+
+    history, receipts, root, _ = activity
+    binding = recovery.historical_evidence(history)
+    make_receipt(receipts, "historical-L1", binding)
+    token = approval(activity, "D0")
+    real_lock = recovery.activity_lock
+
+    @contextmanager
+    def changed_receipt(path, *, initialize):
+        with real_lock(path, initialize=initialize):
+            make_receipt(receipts, "historical-L1", binding, actual_cny="0.02", conclusion="charged")
+            yield
+
+    monkeypatch.setattr(recovery, "activity_lock", changed_receipt)
+    with pytest.raises(recovery.RecoveryDenied, match="explicit_recovery_approval_required"):
+        with admit(activity, "D0", token):
+            pytest.fail("expired approval accepted")
+    assert not list((root / "slots").iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
+@pytest.mark.parametrize("module", [live, d0])
+def test_preview_entrypoints_never_read_or_prompt_for_credentials(activity, monkeypatch, capsys, module):
+    import sys
+
+    history, receipts, root, proof = activity
+    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    monkeypatch.setattr(recovery, "local_root", lambda: root)
+    monkeypatch.setattr(recovery, "checkout", lambda sha, tree: proof)
+    monkeypatch.setattr(recovery, "prompt_activity_key", lambda: pytest.fail("credential prompt during preview"))
+    monkeypatch.setattr(d0, "preflight", lambda: pytest.fail("network check during preview"))
+    monkeypatch.setenv("RR_FINAL_DEEPSEEK_KEY", "unused-synthetic-legacy-credential")
+    argv = ["entry", "--check-recovery", "--reviewed-sha", proof["execution_sha"], "--reviewed-tree",
+            proof["execution_tree"], "--history", str(history), "--reconciliations", str(receipts)]
+    monkeypatch.setattr(sys, "argv", argv + (["--case", "L1"] if module is live else []))
+    # The formal entry must require prior D0 even when no official activity exists.
+    assert module.main() == (2 if module is live else 0)
+    output = json.loads(capsys.readouterr().out)
+    assert "unused-synthetic-legacy-credential" not in json.dumps(output)
+    if module is live:
+        assert output["reason"] == "previous_attempt_needs_reconciliation"
+    else:
+        assert output["approval"] == approval(activity, "D0")
+    assert not root.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
+@pytest.mark.parametrize("receipt_changes", [False, True])
+def test_paid_d0_prompt_runs_only_after_review_and_does_not_export_key(activity, monkeypatch, capsys,
+                                                                    receipt_changes):
+    import sys
+
+    history, receipts, root, proof = activity
+    make_receipt(receipts, "historical-L1", recovery.historical_evidence(history))
+    monkeypatch.setattr(recovery, "local_root", lambda: root)
+    monkeypatch.setattr(recovery, "checkout", lambda sha, tree: proof)
+    monkeypatch.setattr(recovery, "same_day", lambda *_: None)
+    for name in recovery.AMBIENT_CREDENTIALS:
+        monkeypatch.delenv(name, raising=False)
+    token = approval(activity, "D0")
+    secret = "invalid-synthetic-value-never-exported"
+    calls = []
+
+    def endpoint_preflight():
+        calls.append("preflight")
+
+    def terminal_input(label):
+        assert label.startswith(recovery.RECOVERY_CREDENTIAL)
+        calls.append("prompt")
+        if receipt_changes:
+            make_receipt(receipts, "historical-L1", recovery.historical_evidence(history),
+                         actual_cny="0.02", conclusion="charged")
+        return secret
+
+    async def mocked_trial(folder, checked, key, delegate, *, simulated):
+        assert key == secret and checked == proof and not simulated
+        assert not recovery.AMBIENT_CREDENTIALS.intersection(os.environ)
+        assert secret not in " ".join(sys.argv)
+        assert (root / "slots" / "D0" / "admission.json").is_file()
+        calls.append("mock")
+        folder.mkdir()
+        outcome = {"case": "D0", "status": "FAIL", "local_cny": "0.001088", "sdk_transport_attempts": 0}
+        recovery.save(folder / "result.json", outcome)
+        return outcome
+
+    monkeypatch.setattr(d0, "preflight", endpoint_preflight)
+    monkeypatch.setattr(recovery.getpass, "getpass", terminal_input)
+    monkeypatch.setattr(d0, "diagnostic", mocked_trial)
+    monkeypatch.setattr(d0, "new_transport", lambda: httpx.MockTransport(lambda _: pytest.fail("unexpected send")))
+    args = ["entry", "--reviewed-sha", proof["execution_sha"], "--reviewed-tree", proof["execution_tree"],
+            "--history", str(history), "--reconciliations", str(receipts)]
+    monkeypatch.setattr(sys, "argv", args + ["--prompt-recovery-key"])
+    assert d0.main() == 2 and not calls and not root.exists()
+    monkeypatch.setattr(sys, "argv", args + ["--approve-paid", token])
+    assert d0.main() == 2 and not calls and not root.exists()
+    monkeypatch.setattr(sys, "argv", args + ["--approve-paid", token, "--prompt-recovery-key"])
+    monkeypatch.setenv("RR_FINAL_DEEPSEEK_KEY", "synthetic-old-key")
+    assert d0.main() == 2 and not calls and not root.exists()
+    monkeypatch.delenv("RR_FINAL_DEEPSEEK_KEY")
+    if receipt_changes:
+        assert d0.main() == 2 and calls == ["preflight", "prompt"]
+        assert not (root / "slots" / "D0").exists()
+    else:
+        assert d0.main() == 1 and calls == ["preflight", "prompt", "mock"]
+    assert secret not in capsys.readouterr().out
+    assert all(secret.encode() not in p.read_bytes() for p in root.rglob("*") if p.is_file())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX recovery activity")
+def test_empty_or_echoing_recovery_prompt_rejects(monkeypatch):
+    import warnings
+
+    monkeypatch.setattr(recovery.getpass, "getpass", lambda _: "   ")
+    with pytest.raises(recovery.RecoveryDenied, match="missing_recovery_credential"):
+        recovery.prompt_activity_key()
+
+    def would_echo(_):
+        warnings.warn("cannot hide input", recovery.getpass.GetPassWarning)
+        pytest.fail("echoing input reached")
+
+    monkeypatch.setattr(recovery.getpass, "getpass", would_echo)
+    with pytest.raises(recovery.RecoveryDenied, match="recovery_credential_input_unavailable"):
+        recovery.prompt_activity_key()
+
+
+@pytest.mark.parametrize("module", [live, d0])
+@pytest.mark.parametrize("reason", ["reviewed_revision_mismatch", "checkout_dirty"])
+def test_reviewed_checkout_is_required_before_prompt_or_admission(monkeypatch, capsys, module, reason):
+    import sys
+
+    reviewed = "a" * 40
+    tree = "b" * 40
+
+    def git(root, *args):
+        if args == ("rev-parse", "--show-toplevel"):
+            return str(root)
+        if args == ("rev-parse", "HEAD"):
+            return "c" * 40 if reason == "reviewed_revision_mismatch" else reviewed
+        if args == ("rev-parse", "HEAD^{tree}"):
+            return tree
+        if args == ("rev-parse", f"{recovery.BASE}^{{tree}}"):
+            return recovery.BASE_TREE
+        if args == ("rev-parse", f"{recovery.PRODUCT}^{{tree}}"):
+            return recovery.PRODUCT_TREE
+        if args[0] == "merge-base":
+            return ""
+        if args[0] == "diff":
+            return "M\tevaluation/harness/final_live.py"
+        if args[0] == "ls-files":
+            return "H evaluation/harness/final_live.py"
+        if args[0] == "status":
+            return " M evaluation/harness/final_live.py"
+        pytest.fail(f"unexpected git command: {args}")
+
+    monkeypatch.setattr(recovery, "git", git)
+    monkeypatch.setattr(recovery, "admit", lambda *args, **kw: pytest.fail("admission before valid checkout"))
+    monkeypatch.setattr(recovery, "prompt_activity_key", lambda: pytest.fail("credential prompted"))
+    monkeypatch.setattr(d0, "preflight", lambda: pytest.fail("TLS reached"))
+    today = datetime.now(recovery.timezone(recovery.timedelta(hours=8))).date().isoformat()
+    argv = ["entry", "--reviewed-sha", reviewed, "--reviewed-tree", tree, "--prompt-recovery-key",
+            "--approve-paid", "synthetic-approval", "--price-checked-on", today, "--price-table", recovery.RATE]
+    if module is live:
+        argv += ["--case", "L1", "--manifest", "fixture", "--seed", "fixture", "--policy", "fixture"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert module.main() == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == reason
