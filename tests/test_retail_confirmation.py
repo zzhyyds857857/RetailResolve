@@ -306,6 +306,9 @@ def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime, withdr
             orders_by_owner.setdefault(order["user_id"], []).append(order)
     owner, orders = next((owner, orders) for owner, orders in orders_by_owner.items() if len(orders) >= 2)
     first, second = (order["order_id"] for order in orders[:2])
+    reasons = {first: "no longer needed", second: "ordered by mistake"}
+    messages = {first: f"订单 {first} 已经用不上了，请准备取消。",
+                second: f"订单 {second} 是误买的，也请准备取消。"}
 
     async def run():
         runtime = build("multi", language="zh")
@@ -319,13 +322,15 @@ def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime, withdr
             assert store.find_user_by_email("client", "conv", seed["users"][owner]["email"])["success"]
 
             async def send(order_id, message):
-                model.tool = {"order_id": order_id, "reason": "ordered by mistake"}
+                model.tool = {"order_id": order_id, "reason": reasons[order_id]}
                 return await runtime.service.handle_turn(message, "client", "conv")
 
             for order_id in (first, second):
-                result = await send(order_id, f"麻烦办理订单 {order_id} 的取消手续")
+                result = await send(order_id, messages[order_id])
                 assert len(result.prepared_op_ids) == 1
             pending = {p["order_id"]: p["op_id"] for p in store.active_pending("client", "conv")}
+            assert {p["order_id"]: p["args"]["reason"]
+                    for p in store.active_pending("client", "conv")} == reasons
 
             calls_before = runtime.mcp_client.call_count
             ambiguous = await send(first, "不要取消订单了")
@@ -369,6 +374,7 @@ def test_chinese_confirmation_and_scoped_withdrawal(cancellation_runtime, withdr
             assert [op_id for kind, op_id in events if kind == "cancel_executed"] == [pending[second]]
             orders = store.business_snapshot()["orders"]
             assert orders[first]["status"] == "pending" and orders[second]["status"] == "cancelled"
+            assert orders[second]["cancel_reason"] == reasons[second]
         finally:
             await runtime.close()
 
@@ -729,22 +735,27 @@ def test_final_reply_is_grounded_in_persisted_business_evidence(cancellation_run
 
 
 @pytest.mark.parametrize("mode", ["single", "multi"])
-def test_on_demand_skill_gate_does_not_grant_execution_authority(cancellation_runtime, monkeypatch, mode):
+@pytest.mark.parametrize(("language", "reason", "request_template"), [
+    ("en", "ordered by mistake", "Please prepare cancellation for order {order}; it was an accidental purchase."),
+    ("zh", "no longer needed", "订单 {order} 已经用不上了，麻烦先准备取消。"),
+])
+def test_on_demand_skill_gate_does_not_grant_execution_authority(
+        cancellation_runtime, monkeypatch, mode, language, reason, request_template):
     build, model, order, email = cancellation_runtime
     monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
     monkeypatch.setenv("RETAIL_CONTEXT_MODE", "compiled")
     order_id = order["order_id"]
-    args = {"order_id": order_id, "reason": "ordered by mistake"}
+    args = {"order_id": order_id, "reason": reason}
 
     async def run():
-        runtime = build(mode)
+        runtime = build(mode, language=language)
         await runtime.start()
         try:
             store = runtime.store
             store.begin_turn("client", "conv")
             assert store.find_user_by_email("client", "conv", email)["success"]
             before = store.business_snapshot()
-            request = f"Please cancel order {order_id}; I ordered it by mistake."
+            request = request_template.format(order=order_id)
 
             async def send(message, tool_name="cancel_pending_order", tool_args=args):
                 model.tool_name, model.tool = tool_name, tool_args
@@ -757,9 +768,21 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(cancellation_ru
             assert store.active_pending("client", "conv") == []
 
             loaded = await send("How does cancellation work?", "load_skill", {"name": "cancel_pending_order"})
-            assert any(t["tool_name"] == "load_skill" and t["result_success"] for t in loaded.tool_traces)
+            skill_trace = next(t for t in loaded.tool_traces if t["tool_name"] == "load_skill")
+            assert skill_trace["result_success"]
+            playbook = skill_trace["result"]["playbook"]
+            assert "已明确的原因无需再次询问" in playbook
+            assert "原因缺失或有歧义时才澄清" in playbook
+            assert "不要跨订单借用原因" in playbook
+            assert "咨询规则或明确表示不取消时，不准备取消" in playbook
             assert runtime.mcp_client.call_count == 0
             assert store.active_pending("client", "conv") == []
+
+            for no_action in (f"请取消 {order_id}。", f"可能是买错了，也可能是用不上，请取消 {order_id}。",
+                              f"取消 {order_id} 有什么规则？", f"不要取消 {order_id}。"):
+                await send(no_action, tool_args=None)
+                assert store.active_pending("client", "conv") == []
+                assert runtime.mcp_client.call_count == 0
 
             prepared = await send(request)
             assert len(prepared.prepared_op_ids) == 1, prepared.tool_traces
@@ -767,6 +790,8 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(cancellation_ru
             pending, = store.active_pending("client", "conv")
             assert pending["op_id"] == op_id and pending["status"] == "displayed"
             assert pending["display_text"] in prepared.response
+            assert pending["args"]["reason"] == reason
+            assert store.business_snapshot() == before
 
             denied = await send("Please wait before cancelling.")
             assert any(t["result"].get("error_code") == "confirmation_required"
@@ -779,7 +804,7 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(cancellation_ru
                 "client", "conv", next_turn, [{"op_id": op_id, "approved": True}], "test",
             )
             model.approved = True
-            await send("Yes, please go ahead.")
+            await send("确认取消订单" if language == "zh" else "Yes, please go ahead.")
             assert store.active_pending("client", "conv") == []
             assert store.business_snapshot() == before
             assert not any(event["event_type"] == "cancel_executed"

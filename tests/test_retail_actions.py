@@ -107,6 +107,18 @@ def test_other_users_order_is_rejected(tmp_path, seed):
     assert not result["success"]
 
 
+def test_cancel_non_pending_is_rejected_before_preview(tmp_path, seed):
+    store = _store(tmp_path)
+    order, user = _order(seed, "delivered")
+    _bind(store, seed, user["user_id"])
+    before = store.business_snapshot()
+    result = store.write_action("u", "c", "cancel_pending_order",
+                                {"order_id": order["order_id"], "reason": "no longer needed"}, "")
+    assert not result["success"]
+    assert store.active_pending("u", "c") == []
+    assert store.business_snapshot() == before
+
+
 def _variant(seed, item):
     variants = seed["products"][item["product_id"]]["variants"]
     return next((v for v in variants.values() if v["available"] and v["item_id"] != item["item_id"]), None)
