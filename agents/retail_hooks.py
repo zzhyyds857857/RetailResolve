@@ -163,7 +163,9 @@ _FEEDBACK = {
     "unsupported_handoff_claim": "It says a human handoff was recorded, but none is recorded in this conversation.",
     "unsupported_identity_claim": "It says the identity is verified, but no identity is verified in this conversation.",
     "unverified_external_status": "It asserts refund arrival, warehouse receipt or email delivery, which cannot be "
-        "verified here; say these are not verified.",
+        "verified here; say these are not verified. When a refund entry is recorded, report its amount and "
+        "label the payment method separately. Use a separate sentence for unverified arrival. Avoid saying the "
+        "amount was returned to an account or inferring the payment processor status from the local record.",
 }
 REVISABLE = frozenset(_FEEDBACK)
 

@@ -207,6 +207,47 @@ def test_wording_resource_floor_and_redaction():
     assert live.safe_text("secret-key a@example.com paypal_123", ("secret-key",)) == "[redacted] [email] [payment-id]"
 
 
+@pytest.mark.parametrize(("bound", "identity", "turn", "tool", "args", "error"), [
+    ("owner", ("client", "session"), 5, "get_user_details", {}, None),
+    (None, ("client", "session"), 5, "get_user_details", {}, "mcp_scope_or_duplicate_write"),
+    ("other", ("client", "session"), 5, "get_user_details", {}, "mcp_scope_or_duplicate_write"),
+    ("owner", ("other", "session"), 5, "get_user_details", {}, "mcp_identity_or_turn_mismatch"),
+    ("owner", ("client", "other"), 5, "get_user_details", {}, "mcp_identity_or_turn_mismatch"),
+    ("owner", ("client", "session"), 4, "get_user_details", {}, "mcp_identity_or_turn_mismatch"),
+    ("owner", ("client", "session"), 5, "get_user_details", {"user_id": "owner"}, "mcp_scope_or_duplicate_write"),
+    ("owner", ("client", "session"), 5, "get_user_details", {"user_id": "other"}, "mcp_scope_or_duplicate_write"),
+    ("owner", ("client", "session"), 5, "return_delivered_order_items",
+     {"order_id": "order"}, "mcp_scope_or_duplicate_write"),
+])
+def test_bound_user_details_scope(tmp_path, bound, identity, turn, tool, args, error):
+    forwarded = []
+
+    async def call_tool(name, request, arguments):
+        forwarded.append((name, request, arguments))
+        return {"success": True}
+
+    def bound_user_id(user, conv):
+        assert (user, conv) == ("client", "session")
+        return bound
+
+    runtime = SimpleNamespace(mcp_client=SimpleNamespace(call_tool=call_tool),
+                              store=SimpleNamespace(bound_user_id=bound_user_id))
+    gate = live.Gate(tmp_path, "fixture-key", 1, Decimal("3.40"))
+    gate.begin(5)
+    spec = SimpleNamespace(tool="return_delivered_order_items", kind="return", confirm=8,
+                           previews={7: {"order_id": "order"}})
+    live.protect_mcp(runtime, gate, ("client", "session"), spec, "owner",
+                     {"users": {"owner": {"email": "owner@example.com"}}}, {})
+    req = SimpleNamespace(user_id=identity[0], conv_id=identity[1], turn=turn)
+    if error:
+        with pytest.raises(live.StopPilot, match=error):
+            asyncio.run(runtime.mcp_client.call_tool(tool, req, args))
+        assert not forwarded
+    else:
+        assert asyncio.run(runtime.mcp_client.call_tool(tool, req, args)) == {"success": True}
+        assert forwarded == [("get_user_details", req, {})]
+
+
 class Script:
     """The SDK serializes this fixture through the same entry point and ledger as live."""
 
@@ -233,7 +274,7 @@ class Script:
         if turn == spec.confirm:
             queue = [skill, (spec.tool, spec.args)]
         if self.case == "L3":
-            queue = {1: [kb("PAIR-01")], 2: [kb("PAIR-02")], 5: [identity], 6: [order]}.get(turn, queue)
+            queue = {1: [kb("PAIR-01")], 2: [kb("PAIR-02")], 5: [identity, ("get_user_details", {})], 6: [order]}.get(turn, queue)
         elif turn == 1:
             queue = [identity, *queue]
         if self.case == "L2" and turn == 3:
@@ -270,6 +311,9 @@ class Script:
             pending = json.loads(body["messages"][-1]["content"])["pending_actions"]
             return response(self.count, json.dumps({"decisions": [
                 {"op_id": row["op_id"], "approved": turn == spec.confirm} for row in pending]}))
+        if stage == "plan" and self.case == "L1" and turn == 3:
+            return response(self.count, json.dumps({"clarify": {"reason": "target",
+                                                                "quote": spec.messages[turn - 1]}}))
         if stage == "plan" and turn in spec.previews:
             kind = "return" if self.case == "L3" else "cancel"
             return response(self.count, json.dumps({"add": [
@@ -340,4 +384,15 @@ def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, mo
     else:
         assert result["status"] == "AUTO_PASS" and result["accounting_complete"], result
     assert report["committed_operations"] == 1
+    if case == "L1":
+        exchanges = [json.loads(row) for row in (args.batch / case / "turns.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+        withdrawal = exchanges[2]
+        assert "已撤回待确认操作" in withdrawal["reply"]
+        assert "你指的是哪项请求" not in withdrawal["reply"]
+    if case == "L3":
+        trace = (args.batch / case / "tools.jsonl").read_text(encoding="utf-8").splitlines()
+        tools = [json.loads(line) for line in trace]
+        assert any(row["turn"] == 5 and row["tool"] == "get_user_details" and row["success"] for row in tools)
+        assert not any(row["action_status"] == "executed" and row["turn"] < spec.confirm for row in tools)
     assert "fixture-key" not in "".join(path.read_text() for path in (args.batch / case).glob("*.jsonl"))

@@ -38,7 +38,7 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
   uv run --locked python -m pytest -q 'tests/test_demo_zh.py::test_fixed_chinese_demo[cancel]'
 ```
 
-导出只在身份、预览、确认、SQLite、事件、Guard 与最终 SSE 的断言全部通过后发生。操作 ID、会话 ID 与时间戳由新运行生成。轻量演示无需 Redis、ChromaDB、本地检索模型或模型供应商凭证。历史 DeepSeek 试验见[验收与评测](../README.md#验收与评测)。实时模型交互需要单独的付费授权。
+导出只在身份、预览、确认、SQLite、事件、Guard 与最终 SSE 的断言全部通过后发生。操作 ID、会话 ID 与时间戳由新运行生成。轻量演示无需 Redis、ChromaDB、本地检索模型或模型供应商凭证。历史 DeepSeek 试验见[验收与评测](../README.md#验收状态)。实时模型交互需要单独的付费授权。
 
 ## 真实模型录制
 

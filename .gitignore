@@ -191,3 +191,17 @@ logs/
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/offline.yml
+
+# Tracked evaluation entry documentation and reproducible offline regressions.
+!/docs/FINAL_LIVE_VALIDATION.md
+!/tests/test_final_live.py
+!/tests/test_final_live_recovery.py
+
+# Generated workbench artifacts and private credentials.
+/web/dist/
+/web/node_modules/
+/.idea/
+/.vscode/
+*.pem
+*.key
+*.p12

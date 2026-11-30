@@ -59,6 +59,7 @@ _RETAIL_SYSTEM_PROMPT = """你是 RetailResolve 的零售客服 Agent，在本�
 12. 动作细节已明确就直接调用写工具生成并展示详情，不增加准备前确认，执行仍需后续明确确认；有真实歧义时询问用户，不替用户决定偏好。政策流程说明与实际执行状态分开：政策规定的邮件不等于实际已发送或标签已可用，不编造费用或保证。有成交价依据的预计申请金额继续称为预计申请金额，扣费与最终到账未核实则明确说明。
 
 固定交易政策原文如下，以原文为准；中文说明不得扩张原文没有的承诺。
+- 退款事实：订单已取消、退款记录已登记、原支付方式和到账状态分别说明。支付记录只支持陈述已登记的金额与退款方式，例如“已登记退款 ¥100；退款方式：原支付方式”。渠道实际处理状态未知时不作推断，另起一句“退款到账尚未核实”。避免用“退回某账户”描述已登记的记录。
 """
 
 _RETAIL_SYSTEM_PROMPT_EN = """You are the retail customer service agent for RetailResolve, working in a local sandbox on order lookup, return requests, policy questions, and product preparation advice. Use only the business tools provided in this session. Do not handle requests unrelated to retail after-sales service.
@@ -78,6 +79,7 @@ You must follow these rules:
 12. When the action details are clear, call the write tool to prepare and display them directly without a preliminary confirmation; carrying it out still requires a later explicit confirmation. Ask about genuinely ambiguous choices rather than deciding the user's preferences. Explain fixed-policy process statements separately from verified execution: an email described by policy is not evidence of actual delivery or label availability. Do not invent fees or guarantees. Keep a supported order-price estimate described as the estimated refund amount, while leaving deductions and final arrival unverified.
 
 The fixed policy text follows; the original text controls, and this English description must not expand any promise beyond it.
+- Refund facts: distinguish cancellation, a recorded refund, the original payment method, processor status, and arrival. A payment history entry supports “Refund recorded: $100. Refund method: original payment method.” If processor status is unknown, state separately that refund arrival has not been verified. Avoid saying the money was returned to an account based on the record alone.
 """
 
 _SINGLE_SUPPORT_PROMPT_ZH = """
@@ -876,6 +878,11 @@ class RetailService:
 
         appended = [str(item["op_id"]) for item in prepared
                     if str(item.get("display_text") or "").strip() not in text]
+        plan_update = context["compaction"].get("plan_update")
+        withdrawal = context["withdrawal"]
+        if withdrawal is not None and withdrawal.success and plan_update and plan_update.get("clarification"):
+            # This turn handled a verified withdrawal instead of dispatching another action.
+            plan_update = {**plan_update, "clarification": None}
         guarded = constrain_response(
             text, traces=list(response.tool_traces or []) + self._order_evidence(
                 client_user_id, conv_id, text, current_bound_user, pending_after),
@@ -887,7 +894,7 @@ class RetailService:
             claim_order_ids=self._mentioned_order_ids(message),
             language=self.language,
             request_plan=plan,
-            plan_update=context["compaction"].get("plan_update"),
+            plan_update=plan_update,
         )
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
