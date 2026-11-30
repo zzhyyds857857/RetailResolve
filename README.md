@@ -2,7 +2,7 @@
 
 # RetailResolve
 
-[English](README.en.md) · [中文演示](docs/DEMO_ZH.md) · [系统架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收与评测) · [文档导航](docs/README.md)
+[English](README.en.md) · [中文演示](docs/DEMO_ZH.md) · [系统架构](#系统架构) · [本地运行](#本地运行) · [验收与评测](#验收状态) · [文档导航](docs/README.md)
 
 RetailResolve 是一个用于虚构零售沙箱的客服 Agent 工作台。客服可以核验客户身份、查本人订单、准备交易变更，并在客户后续明确确认后，通过本地 MCP 执行。工作台展示回复、工具轨迹和 SQLite 中的业务记录，便于核对每一步发生了什么。
 
@@ -75,29 +75,28 @@ API 用 `uv run --locked python -m api.main` 启动，默认端口为 `8000`。�
 
 在「录制回放」可手动选择「脚本模型演示 · 取消待处理订单（中文离线演示）」。三轮固定脚本通过真实本地 MCP 和隔离 SQLite，可用于复现两阶段确认和检查回归。简体中文默认优先播放已通过 SHA-256 校验的真实录制，真实录制不可用时回退到这一脚本录制。回放只读取事件。 [脚本 JSONL](web/replays/00-cancel-order-zh.jsonl) · [脚本演示 GIF](assets/demo-zh.gif) · [零费用复现](docs/DEMO_ZH.md#零费用复现)
 
-## 验收与评测
+## 验收状态
 
-### 最终阶段与冻结
+2026-11-29 的独立 DeepSeek 补评结果为 **L1 PASS、L2 PARTIAL、L3 FAIL**。L1 验证了取消预览、两个独立目标、定向撤回、确认和重复确认保护。L2 完成取消与退款登记，终稿仍有退款去向歧义。L3 完成真实排障检索和 Technical 到 Billing 的交接，在已绑定身份后的只读工具处被旧评测门禁拦截，退货未执行。三场景共 67 次有效模型响应、两次合法合成交易、零重复交易及零未授权写入。
 
-工程开发和付费评测阶段在提交 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888) 冻结。三次中文正式试跑共收到 **40 次模型响应**，本地账本结算 **¥0.07333192**，三次原始自动评分均为 `FAIL`。独立人工复核记录了第二次 C01 的一次沙箱取消及退款登记，以及独立 C03 的一次部分退货登记，不改判自动结果，不合并计算成功率。这些记录不证明实际退款到账，也不属于上方演示或历史 τ² 成绩。 [结果与局限](evaluation/RESULTS.md#中文真实模型试跑) · [脱敏证据索引](docs/EVIDENCE_INDEX.md#最终阶段中文试跑证据)
+收尾候选已按产品工具契约修正 L3 门禁，并收紧退款表达和撤回回复。最终候选的真实验收状态、历次历史结果及可复核证据见 [测试总报告](docs/TEST_REPORT.md) 和 [功能覆盖矩阵](docs/TEST_MATRIX.md)。回放、离线脚本、真实模型测试和支付到账分别核验。
 
-### 最终离线验收
+### 可选能力与运行边界
 
-历史业务冻结提交 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) 的 WSL 全量 pytest 为 **329 通过、1 跳过、0 失败**。跳过项依赖 Windows 专属内存接口。通过范围覆盖 Technical 工具与上下文隔离、零售路由、七类交易写入、Task 11 和中文固定演示。162 对路由对照为确定性脚本测试。这份成绩只归属于该历史提交，不是最终阶段冻结版本的新测试结果。 [离线验收](docs/FINAL_ACCEPTANCE.md)
+- RAG 可选 Dense 或 Hybrid 检索。Hybrid 融合向量结果与 BM25，并按配置启用 Qwen 重排。有限售后知识使用有来源的公开合成语料。详见 [知识库 V2](knowledge/retail_v2/README.md)。
+- Memory 使用 Redis 保存会话数据、Chroma 保存向量记忆和画像。Profile、Task Facts、上下文压缩按配置启用。跨会话延续与画像质量的验证范围见覆盖矩阵。
+- 如需本地在线会话，复制示例为本地 `.env` 后配置 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL`、`LLM_MODEL` 和预算。DeepSeek 兼容地址为 `https://api.deepseek.com/anthropic`，可选模型为 `deepseek-flash`。密钥只保存在自己的本地环境。启用需要服务的能力前，可执行 `docker compose up -d redis chromadb`，核对 `REDIS_URL`、`CHROMA_HOST` 和 `CHROMA_PORT`。服务默认绑定到本机。基础回放不需要这些服务或密钥。
+- 在 WSL 的锁定环境中可执行 `uv run --locked python -B -m pytest -q -rs`。固定场景、种子路径和可选资源的要求见 [运行手册](docs/TEST_RUNBOOK.md) 与 [正式验收协议](docs/FINAL_LIVE_VALIDATION.md)。
 
-上述历史验收的文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`，不是当前 `main` 的版本说明。
+### 目录速查
 
-### 第一批可选配置验收
-
-Memory、Task Facts、Profile 已在提交 [`b6ee7dbf7ff93e50e230f57a941854664deb2542`](https://github.com/zzhyyds857857/RetailResolve/commit/b6ee7dbf7ff93e50e230f57a941854664deb2542) 完成可信本地沙箱验收。G0/G4 使用同版代码和隔离数据，运行真实 Redis、HTTP Chroma、缓存 MiniLM、SQLite 和 stdio MCP。模型请求使用 SDK 模拟 HTTP，真实 DeepSeek 请求 0 次，实际费用 ¥0。Knowledge、Semantic Routing 和 Support 的完整验收仍受原始资产缺失阻塞。 [验收结果及边界](evaluation/RESULTS.md#第一批可选配置验收) · [证据索引](docs/EVIDENCE_INDEX.md#第一批可选配置冻结证据)
-
-### 可选公开知识库 V2
-
-V2 提供可逐字节复建的中文零售知识、商品目录与有限耳机沙箱说明。需要时通过显式配置选用。 [构建、来源和复现](knowledge/retail_v2/README.md)
-
-### 历史验证与评测
-
-历史评测、分支候选和各批次原始日志分别绑定到被测版本。 [证据索引](docs/EVIDENCE_INDEX.md) · [历史测试报告](docs/TEST_REPORT.md)
+| 路径 | 内容 |
+| --- | --- |
+| `api/`、`web/` | FastAPI、Web 工作台及公开回放 |
+| `agents/`、`core/` | Agent 循环、角色路由、LangGraph、Request Plan 和上下文 |
+| `mcp_tools/`、`skills/` | 零售工具、SQLite 状态、检索与按需操作指引 |
+| `memory/`、`knowledge/` | 会话记忆、画像、任务事实和公开知识语料 |
+| `evaluation/`、`tests/`、`docs/` | 固定评测入口、回归和证据索引 |
 
 ## 相关文档
 

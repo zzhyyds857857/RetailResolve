@@ -4,6 +4,34 @@
 
 此矩阵登记代码入口、历史证据覆盖和阶段三验收项。五个核心 PR 合入时的 `main` 文件树与 #5 候选一致。文档 PR 合入后的 SHA 由阶段三运行记录填写。上半部分保留阶段一、二登记的历史证据和计划。本次正式结果及生效配置列于文末。统一结果与各批次版本见 [测试总报告](TEST_REPORT.md)。
 
+## 当前功能与有效证据
+
+等级按已验证的行为列出。真实模型证据来自 PR #50 同 Tree 的 11 月 29 日补评，后续候选的离线及线上状态以 [报告](TEST_REPORT.md) 为准。
+
+| 功能 | 当前实现 | 等级 | 证据与边界 |
+| --- | --- | --- | --- |
+| Agent Loop、LangGraph | agents/agent_loop.py、agents/retail_workflow.py | REAL_MODEL_VERIFIED | L1 五轮实际推进；重启与故障恢复有离线测试。 |
+| 单 Agent／多 Agent | agents/retail_runtime.py | PARTIAL | 多 Agent 有真实结果；单 Agent 有离线确认、读取及工具路径证据。 |
+| 意图、角色、跨 Agent 交接 | core/intent_recognizer.py、agents/agent_orchestrator.py | REAL_MODEL_EXERCISED | 真实 L3 Technical → Billing；未独立度量分类稳定性。Escalation 为本地模拟。 |
+| Request Plan、动态 Skill | agents/retail_plan.py、core/retail_skills.py | REAL_MODEL_VERIFIED | L1 A 撤回、B 完成并关联事件，加载取消 Skill 后生成合法预览。 |
+| MCP 执行与生命周期 | mcp_tools/retail_client.py、agents/agent_loop.py | REAL_MODEL_VERIFIED | 补评 14 次实际转发、两次合法取消；断管和 Web 清理有离线证据。 |
+| 商品、订单、账户读取 | agents/retail_tools.py、mcp_tools/retail_store.py | PARTIAL | 商品、本人订单及身份绑定有真实证据；L3 空参账户读取被旧门禁拦截，候选专项核验。 |
+| 身份、归属、最小权限 | mcp_tools/retail_store.py、agents/retail_tools.py | PARTIAL | 真实正向读写与跨账户、Technical 权限离线拒绝。 |
+| 预览、确认、撤回、幂等 | agents/retail_agent.py、mcp_tools/retail_store.py | REAL_MODEL_VERIFIED | 真实 L1 定向撤回后保留其他目标，唯一提交，重复确认零新增交易。 |
+| 取消、退款登记、到账表达 | mcp_tools/retail_domain.py、agents/retail_response_guard.py | PARTIAL | 两次真实合法取消与合成退款登记，L2 语义 PARTIAL。到账没有外部证据。 |
+| 退货、换货 | mcp_tools/retail_domain.py | PARTIAL | 历史 C03 有真实退货登记记录，当前 L3 闭环未通过；换货有离线工具回归。 |
+| 改商品、订单地址、支付方式、账户地址 | mcp_tools/retail_domain.py、agents/retail_tools.py | OFFLINE_VERIFIED | 独立真实本地工具与合成 SQLite，无本轮真实模型证据。 |
+| Unknown Result、Fail-Closed | agents/retail_hooks.py、agents/retail_agent.py | OFFLINE_VERIFIED | 故障注入验证未知结果无自动重试、无效 Plan 阻断写入。 |
+| Response Guard、Publish Revision | agents/retail_response_guard.py、agents/retail_hooks.py | REAL_MODEL_VERIFIED | 真实 L2 触发并发布修订，退款文案仍部分通过。 |
+| 文档加载、索引、Dense、BM25 | mcp_tools/knowledge_base.py、mcp_tools/hybrid_retrieval.py | OFFLINE_VERIFIED | 固定语料、组件和降级测试；未做真实模型对照排名。 |
+| Hybrid、Rerank | mcp_tools/tool_manager.py | REAL_MODEL_EXERCISED | 真实工具结果含 hybrid 与 rerank_score；未度量普遍排序质量。 |
+| RAG 引用、反馈、无证据处理 | mcp_tools/retail_knowledge_v2.py、agents/retail_support.py | PARTIAL | PAIR01/02 真实引用与 PAIR-01 持久化反馈；无证据和检索失败依靠离线保护用例。 |
+| Redis、Chroma、历史读取与检索 | memory/conversation_memory.py | REAL_MODEL_EXERCISED | L3 F2 实际运行；历史和长期召回质量、过期与隔离专项依靠离线证据。 |
+| Profile、Task Facts、上下文压缩 | memory/conversation_memory.py、memory/task_facts.py、core/context_engine.py | REAL_MODEL_EXERCISED | 真实画像上下文标记和事实抽取；压缩、会话隔离及恢复已有离线证据。 |
+| Web、API、CLI | api/web_console.py、api/main.py、web/ | OFFLINE_VERIFIED | 本地工作台回放、API 和 MCP 生命周期；生产部署及并发性能为 NOT_TESTED。 |
+| 评测与可观测性 | evaluation/harness/final_live.py、monitor/live_events.py | REAL_MODEL_VERIFIED | 实际请求、usage、账本、SQLite 跨证据核对；供应商实扣 UNKNOWN。 |
+| 当前完整官方 τ2 | evaluation/tau_bridge.py | NOT_TESTED | 保留上游历史成绩，当前候选未运行完整官方评测。 |
+
 ## 实际配置口径
 
 | 配置或样本 | 已核对的开关与限制 |
