@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import errno
 import json
+import logging
 import os
 import socket
 import ssl
@@ -16,6 +17,14 @@ from evaluation.harness import final_live as live
 from evaluation.harness import final_live_d0 as d0
 from evaluation.harness import final_live_recovery as recovery
 from evaluation.retail_ledger import RetailLedger
+
+
+@pytest.fixture(autouse=True)
+def restore_cli_logging_threshold():
+    # In-process CLI tests share the logging manager with later Web tests.
+    previous = logging.root.manager.disable
+    yield
+    logging.disable(previous)
 
 
 def response(*, output="OK", usage=True):
