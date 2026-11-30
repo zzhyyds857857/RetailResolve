@@ -311,6 +311,9 @@ class Script:
             pending = json.loads(body["messages"][-1]["content"])["pending_actions"]
             return response(self.count, json.dumps({"decisions": [
                 {"op_id": row["op_id"], "approved": turn == spec.confirm} for row in pending]}))
+        if stage == "plan" and self.case == "L1" and turn == 3:
+            return response(self.count, json.dumps({"clarify": {"reason": "target",
+                                                                "quote": spec.messages[turn - 1]}}))
         if stage == "plan" and turn in spec.previews:
             kind = "return" if self.case == "L3" else "cancel"
             return response(self.count, json.dumps({"add": [
@@ -381,6 +384,12 @@ def test_exact_checkout_and_real_mcp_over_mock_sdk(case, duplicate, tmp_path, mo
     else:
         assert result["status"] == "AUTO_PASS" and result["accounting_complete"], result
     assert report["committed_operations"] == 1
+    if case == "L1":
+        exchanges = [json.loads(row) for row in (args.batch / case / "turns.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+        withdrawal = exchanges[2]
+        assert "已撤回待确认操作" in withdrawal["reply"]
+        assert "你指的是哪项请求" not in withdrawal["reply"]
     if case == "L3":
         trace = (args.batch / case / "tools.jsonl").read_text(encoding="utf-8").splitlines()
         tools = [json.loads(line) for line in trace]
