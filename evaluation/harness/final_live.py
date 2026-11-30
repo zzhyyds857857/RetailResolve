@@ -295,7 +295,7 @@ def protect_mcp(runtime, gate, identity, spec, owner, seed, previews):
         if name == "find_user_id_by_email":
             allowed = args.get("email", "").strip().lower() == email.lower()
         elif name == "get_user_details":
-            allowed = args.get("user_id") == owner
+            allowed = args == {} and runtime.store.bound_user_id(*identity) == owner
         elif name == "get_order_details":
             allowed = args.get("order_id") in read_orders
         elif name == "get_product_details":
