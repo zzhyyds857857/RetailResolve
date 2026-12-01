@@ -1,8 +1,23 @@
 # RetailResolve 测试操作与后续执行方案
 
-> 本页保留历史阶段的操作与计划，不是当前执行计划或付费授权。旧的 `PARTIAL`、`NOT_RUN` 对应当时的版本和配置。见[历史离线验收](FINAL_ACCEPTANCE.md)、[当前评测入口](../evaluation/README.md)及[最终阶段证据](EVIDENCE_INDEX.md#最终阶段中文试跑证据)。
+> 本页首先提供最终离线回归的复现方法，后续章节保留各历史阶段的命令和判据。 [历史离线验收](FINAL_ACCEPTANCE.md) · [评测入口](../evaluation/README.md) · [证据索引](EVIDENCE_INDEX.md)
 
 本文记录各阶段操作入口，已执行的正式离线批次见末节。五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`。文档 PR 合入后，以与 `origin/main` 一致且工作区干净的本地 `main` 作为阶段三正式验收版本。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
+
+## 复现最终离线回归
+
+从真实 Git 检出运行，保留 `.git`。使用仓库锁定的 Python 3.12 环境及已校验的公开 τ² 资产。初次获取资产时可为第一条 Python 命令加 `--download`。
+
+```bash
+uv sync --locked
+uv run --locked --offline python -B -m evaluation.prepare_assets
+retail_test_assets=evaluation/data/tau_retail/upstream_data/tau2/domains/retail
+mkdir -p "$retail_test_assets"
+cp data/retail-assets/{db.json,policy.md,tasks.json} "$retail_test_assets/"
+uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovider
+```
+
+固定真实评测夹具、独立 τ² worker 和 Windows 专用用例按各自条件启用。批次与跳过详情见 [测试总报告](TEST_REPORT.md#最终候选离线验收)。
 
 ## 阶段三 · 全功能离线验收
 
