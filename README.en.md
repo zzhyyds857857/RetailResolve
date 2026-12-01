@@ -77,11 +77,11 @@ In Replay, choose **Scripted demo · Cancel a pending order (Chinese, offline)**
 
 ## Validation
 
-Development and paid evaluation for this stage are frozen at [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888). The three formal Chinese pilots received **40 model responses** and settled **CNY 0.07333192** in the local ledger. All three original automated results were `FAIL`. A separate manual review documented one sandbox cancellation with a refund record in the second C01 run and one partial-return registration in the standalone C03 run. It did not override the scores or establish that funds reached a payment account. These pilots are distinct from the recording above, offline regression tests, and historical τ² results. [Pilot results and limitations](evaluation/RESULTS.md#中文真实模型试跑) · [Redacted evidence index](docs/EVIDENCE_INDEX.md#最终阶段中文试跑证据)
+The December 1, 2026 DeepSeek run recorded **L3 FAIL, L2 NOT_RUN, and L1 NOT_RUN**. L3 exercised hybrid retrieval and reranking, the Technical-to-Billing handoff, identity binding, and a successful empty-argument account read. The model then looked up another order belonging to the same customer. The fixed scenario's guard blocked the lookup before MCP forwarding, and the synthetic business database stayed at its seed state. The run recorded 30 valid model responses, five successful MCP forwards, and zero transactions.
 
-The earlier business freeze at [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e) recorded **329 passed, 1 skipped, and 0 failed** in the full WSL pytest suite. The skipped test requires a Windows memory API. Coverage includes Technical tool and context isolation, retail routing, seven transaction writes, Task 11, and the fixed Chinese demo. The 162 paired routing records are deterministic scripted tests. These are historical results for that commit, not new test results for the final-stage freeze. [Offline acceptance](docs/FINAL_ACCEPTANCE.md)
+The final candidate's full offline pytest run recorded **573 passed, 27 skipped, and zero failed**.
 
-The documentation for that earlier acceptance was merged at `28804420ebc6b17d206d98d637ad201133654368`; it is not the current `main` revision. [Historical evidence index](docs/EVIDENCE_INDEX.md)
+The earlier real-model run retains **L1 PASS, L2 PARTIAL, and L3 FAIL**. Refund records are sandbox entries. External payment processing and receipt of funds remain unverified. [Test report](docs/TEST_REPORT.md#最终收尾与真实结果) · [Coverage matrix](docs/TEST_MATRIX.md)
 
 ## Documentation
 

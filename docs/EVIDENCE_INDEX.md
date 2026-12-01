@@ -1,6 +1,8 @@
 # RetailResolve 验收证据索引
 
-最终阶段的工程开发与付费评测冻结在 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888)，Git Tree 为 `de3824f96373d1fb8283cc6af2a790da1e6caed0`。更早的业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，其验收文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`。 [历史离线验收](FINAL_ACCEPTANCE.md)
+2026-12-01 最终补测与离线回归的版本、数据口径和保留边界见 [测试总报告](TEST_REPORT.md#最终收尾与真实结果)。
+
+历史中文正式试跑阶段冻结在 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888)，Git Tree 为 `de3824f96373d1fb8283cc6af2a790da1e6caed0`。更早的业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，其验收文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`。 [历史离线验收](FINAL_ACCEPTANCE.md)
 
 ## 历史离线工程验收
 
