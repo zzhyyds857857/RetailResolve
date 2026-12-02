@@ -33,6 +33,8 @@ test -f .env || cp .env.example .env
 
 在本机编辑 `.env`，填写 `ANTHROPIC_API_KEY`、`LLM_MODEL` 与兼容提供方所需的 `ANTHROPIC_BASE_URL`。DeepSeek 示例模型为 `deepseek-flash`，Anthropic 兼容地址为 `https://api.deepseek.com/anthropic`。核对使用当天的供应商费率。公开示例中的种子和政策路径可直接指向已准备资产。Web 起服务后选择「实时对话」，可按会话选择单／多 Agent 和语言。Web 固定为轻量配置。 [配置矩阵](CONFIGURATION.md) · [DeepSeek 兼容说明](https://api-docs.deepseek.com/guides/anthropic_api/)
 
+Web 的每会话本地预算默认 0.5 元。需要调整时，在启动前设置进程环境变量 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`。Web 用 harness 的固定历史费率估算费用，调整普通 API／CLI 的费率变量只会更新普通入口的估算。实际费用请查供应商账单。 [费用估算与结算策略](CONFIGURATION.md#费用估算与结算策略)
+
 ## 普通 API 与 CLI
 
 普通 API 和 CLI 通过 `RETAIL_MODE=true` 进入零售流程。使用示例中的显式数据路径，填写正值 `RETAIL_INPUT_CNY_PER_MTOK`、`RETAIL_OUTPUT_CNY_PER_MTOK` 和适用的 `RETAIL_BUDGET_CNY`。本地账本在发送前预留，供应商实际计费独立核对。
