@@ -14,7 +14,7 @@
 | `RETAIL_SEMANTIC_ROUTING` | `false`，可启用 | `true`，只在中文多 Agent 构造分类器 | 固定关闭 |
 | `RETAIL_SUPPORT_ENABLED` | `false`，可启用 | `false`，启用时需中文零售及知识检索 | 固定关闭 |
 | `RETAIL_MODEL_THINKING` | 空，沿用供应商默认 | 空 | 固定传入禁用 |
-| 预算及费率 | `RETAIL_BUDGET_CNY=1`，两项每百万 Token 费率需填写 | 本地预算 5 元，`RETAIL_INPUT_CNY_PER_MTOK` 与 `RETAIL_OUTPUT_CNY_PER_MTOK` 必须为正值 | `ORDERWEAVE_WEB_SESSION_BUDGET_CNY` 缺省 0.5 元。按 harness 的费率和模型结算策略配置 |
+| 预算及费率 | `RETAIL_BUDGET_CNY=1`，两项每百万 Token 费率需填写 | 本地预算 5 元，`RETAIL_INPUT_CNY_PER_MTOK` 与 `RETAIL_OUTPUT_CNY_PER_MTOK` 必须为正值 | `ORDERWEAVE_WEB_SESSION_BUDGET_CNY` 缺省 0.5 元。费率固定，见[费用估算与结算策略](#费用估算与结算策略) |
 | MCP 超时 | 可设置 `RETAIL_MCP_TIMEOUT_SECONDS` | 30 秒 | 固定 60 秒 |
 
 Web 的资产、模型凭据和入口选项可配置，零售能力开关不覆盖其固定 profile。最终真实 L3 使用独立 F2 profile，包含 Support、Hybrid、Qwen、Memory、Profile 和 Task Facts。真实 L2/L1 的 F0 及官方 harness 的各种 profile 按各自装配逻辑解释。 [评测配置](../evaluation/harness/config.py) · [实际覆盖](TEST_MATRIX.md)
@@ -26,6 +26,15 @@ Web 的资产、模型凭据和入口选项可配置，零售能力开关不覆�
 - 示例种子及政策位于 `data/retail-assets/`，使用 `RETAIL_SEED_PATH` 和 `RETAIL_POLICY_PATH`。零售解析器两项缺省指向历史 `evaluation/data/retail_sandbox/`。Web 缺省走 harness 的 `HARNESS_SEED_PATH`、`HARNESS_POLICY_PATH` 和 τ² 目录。建议保留示例的显式路径。
 - API/CLI 的 `RETAIL_DB_PATH`、`RETAIL_CHECKPOINT_PATH`、`RETAIL_BUDGET_LEDGER` 和 `RETAIL_EVENT_LOG` 用于隔离业务和账本。Web 在 `ORDERWEAVE_WEB_SESSIONS` 下按会话创建，默认 `data/web-sessions`。并行会话容量默认 4（`ORDERWEAVE_WEB_MAX_SESSIONS`）。
 - `ORDERWEAVE_RETAIL_SKILLS_DIR` 可替换零售按需 Skill 目录。`ORDERWEAVE_SKILLS_DIR` 属于旧加载器或 inline 兼容路径。 `RETAIL_CONTEXT_BUDGET_TOKENS` 缺省 32,000，是拼装输入的预算。
+
+## 费用估算与结算策略
+
+- **Web 实时会话**从进程环境读取 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`，每个会话默认 0.5 元。Web 在模块加载时读取这项配置，需在启动命令的环境中预先设置。`build_session_runtime` 为每个会话创建独立账本，并从 harness 传入固定费率，输入 2 元、输出 8 元，单位均为每百万 Token。普通 API／CLI 的预算和费率变量只作用于普通入口。 [Web 入口](../api/web_console.py) · [Harness 配置](../evaluation/harness/config.py)
+- **普通零售 API／CLI**从 `RETAIL_INPUT_CNY_PER_MTOK` 和 `RETAIL_OUTPUT_CNY_PER_MTOK` 读取正数费率，单位同上。`RETAIL_BUDGET_CNY` 的代码默认值为 5 元，示例 `.env` 设置为 1 元。普通入口始终使用通用的 `legacy` 策略，即使也选择了 `deepseek-flash`。 [API／CLI 入口](../api/main.py) · [运行时配置](../agents/retail_runtime.py)
+
+账本在请求发出前按估计输入上界和请求允许的最大输出量预留预算。收到有效用量后，通用 `legacy` 策略把普通输入、缓存读取和缓存写入合并，按同一输入费率结算，再计入输出。Web 的模型名精确为 `deepseek-flash` 时，harness 选择 `deepseek_flash_cache_20261024`。这项策略使用固定历史费率，普通输入及缓存写入为 2 元、缓存读取为 0.04 元、输出为 8 元，单位均为每百万 Token。它以请求预留时间按 UTC+8 判定，周一至周五的 09:00–12:00、14:00–18:00 按全价，其余时段按半价，起始时间计入、结束时间排除，且没有法定节假日日历。Web 的其他模型使用 `legacy`，仍按 Web 固定费率估算。响应缺少有效用量时，本地账本按预留金额记账。 [账本实现](../evaluation/retail_ledger.py)
+
+Web 固定费率来自代码中的历史价格，账本据此做本地预算和用量估算。如果供应商费率或适用规则有变化，Web 账本可能低估或高估费用。0.5 元的默认预算只约束 Web 的本地预留与记账，实际费用以供应商当期账单为准。
 
 ## 检索与画像可选项
 
