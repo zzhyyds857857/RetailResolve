@@ -1,8 +1,12 @@
-# RetailResolve 测试操作与后续执行方案
+# RetailResolve 测试运行手册
 
 > 本页首先提供最终离线回归的复现方法，后续章节保留各历史阶段的命令和判据。 [历史离线验收](FINAL_ACCEPTANCE.md) · [评测入口](../evaluation/README.md) · [证据索引](EVIDENCE_INDEX.md)
 
-本文记录各阶段操作入口，已执行的正式离线批次见末节。五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`。文档 PR 合入后，以与 `origin/main` 一致且工作区干净的本地 `main` 作为阶段三正式验收版本。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
+前两节用于复现当前冻结验收的公开部分。以下阶段三至七为历史作业手册，五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`，阶段三正式批次执行版本为 `c98e167`。其中出现的本地 uv 包装脚本、冻结批次脚本与输出依赖维护者私有归档。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
+
+## GitHub CI
+
+公开 CI 使用现有工作流的六个资产无关测试模块。工作流先同步锁定依赖，再离线执行。与最终完整 pytest、Mock 集成及官方 τ² 的范围差异见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
 
 ## 复现最终离线回归
 
@@ -21,12 +25,13 @@ uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovid
 
 ## 阶段三 · 全功能离线验收
 
+以下进入历史手册。执行记录、候选与实际结果以当时归档为准。
 ### 环境与隔离
 
 - 使用已有 WSL Ubuntu 24.04 的 `.venv-wsl` 和项目 uv 包装脚本。Windows 原生专用测试另开运行口径。复用既有依赖，记录锁定环境；若缺失先记录阻塞。测试种子资产与业务运行目录分开。
 - 每个批次新建 Git 忽略目录，每个会话有独立 SQLite、checkpoint、账本、stdout/stderr 和事件轨迹。走生产图和 MCP 裁决时，只替换供应商客户端为脚本替身。测试阶段禁用真实模型和远程追踪。pytest 的 dotenv 屏蔽属于 pytest 夹具，独立探针也要显式注入脚本客户端并核查所有子组件。
 - 本地公开种子、政策、任务、许可证先验摘要。pytest 的任务、种子和政策通常解析到 `evaluation/data/tau_retail/upstream_data/`，运行资产可在 `data/retail-assets/`。记录实际路径并比对，避免从真实业务库复制数据。资产完整性以固定提交校验为准。 [资产工具源码](../evaluation/prepare_assets.py)
-- 先盘点 Redis、Chroma、MiniLM 缓存、静态构建与外部知识/分类工件。独立命名空间和集合验证实际启用的 Memory。Knowledge、Semantic Routing、Support 当前文件声明关闭，保留关闭行和组件证据。若实际配置仍关闭，在矩阵登记不纳入。可选模块需要服务或资产而缺失时登记阻塞或经范围确认后剔除相应配置。本机历史说明存于 Git 忽略的 `LOCAL-SETUP.md`。
+- 先盘点 Redis、Chroma、MiniLM 缓存、静态构建与外部知识/分类工件。独立命名空间和集合验证实际启用的 Memory。当时记录的 Knowledge、Semantic Routing、Support 文件声明为关闭，保留关闭行和组件证据。若实际配置仍关闭，在矩阵登记不纳入。可选模块需要服务或资产而缺失时登记阻塞或经范围确认后剔除相应配置。本机历史说明存于 Git 忽略的 `LOCAL-SETUP.md`。
 
 PowerShell 从仓库根执行，先核验 lock 和本地资产，再跑全量。保留 stdout/stderr、退出码、pytest 的跳过理由和所有重试原始输出。下列离线命令使用现有环境。
 
@@ -117,6 +122,7 @@ PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 RETAIL_MCP_TIMEOUT_SECONDS=90 \
 
 ## 阶段七 · 证据归档和清理
 
+本节保留历史拟定流程。2026-12-02 的实际整理和清理已经完成，新路径以维护者私有索引为准。
 1. **先完成报告和原始证据备份。** 在进程停止且文件一致时归档，保留完整结构、run-id、版本、单文件大小与 SHA-256 清单、工具输出和独立备份位置。SQLite 运行目录中的 WAL/SHM 可能承载未 checkpoint 的记录，先使用一致性备份或保留配套副本并做只读恢复核对。原始带提示、账本或轨迹文件留在 Git 忽略的受访问控制目录，公开文档只保留脱敏索引。
 2. **再生成逐文件清单。** 每行写相对路径、类型、字节数、所属阶段/run-id、最终证据与否、重建命令或依据、建议保留/删除、理由、备份位置和验证状态。区分活动服务需要的文件与旧输出，无法确认归属的一律保留。比如 `web/dist/`、`.cache/npm/` 和独立字节码是待核对候选，`.cache/uv-wsl/` 当前用于离线复现，预检目录的 Git 副本和 worker 安装资产先保护。
 3. **提交清单并等待删除批准。** 默认保护 `.env`、Git 历史和预检源码、种子、虚拟环境、模型权重、Docker 数据卷及所有人工维护文件。历史冻跑、失败、补测、中止、真实烟测和未来真实轨迹在归档验证前都是原始证据。按明确批准的路径逐项操作，确认解析后的路径位于目标目录内，不使用全仓库强制清理。

@@ -2,52 +2,101 @@
 
 # RetailResolve
 
-[简体中文](README.md) · [Chinese demos](docs/DEMO_ZH.md) · [Architecture](#architecture) · [Run locally](#run-locally) · [Validation](#validation) · [Documentation](docs/README.md)
+[简体中文](README.md) · [Demo](#demo) · [Retail capabilities](#retail-capabilities) · [Architecture](#architecture) · [Run locally](#run-locally) · [Validation](#validation) · [Documentation](docs/README.md)
 
-RetailResolve is a customer-service agent workbench for a fictional retail sandbox. It can verify a customer, look up their orders, prepare a change, and execute it through local MCP after explicit confirmation in a later turn. The console shows the reply, tool trace, and SQLite business records so readers can check what happened at each step.
+RetailResolve is a **fictional retail after-sales sandbox**. It connects multiple customer goals across turns to orders, pending actions, and business events. The model interprets changes of mind, checks identity and order evidence, and coordinates roles. A local stdio MCP server executes confirmed transactions, and the reply is checked against SQLite facts. The workbench shows model decisions, tool calls, and business changes together.
 
-![Actual DeepSeek replay showing the Chinese conversation, MCP trace, and SQLite changes](assets/real-model-demo-zh.gif)
+## Demo
 
-This three-turn Chinese multi-agent sandbox demo used DeepSeek's `deepseek-flash`, with **16 model responses** and **5 local MCP calls**. The first turn verifies the customer and previews the cancellation. The second cancels the order **once after explicit confirmation**. The third checks the order again and distinguishes a sandbox refund record from receipt of funds. Verification covers this one fixed scenario. [Public replay JSONL](web/replays/06-real-cancel-order-zh.jsonl) · [Recording metadata and SHA-256](web/replays/06-real-cancel-order-zh.meta.json) · [Demo guide](docs/DEMO_ZH.md#真实模型录制)
+![Real-model replay of a three-turn cancellation](assets/real-model-demo-zh.gif)
+
+This Chinese multi-agent recording ran on `3ab1dab85a80453ef293c95d802c76e451f2cb3b`. Across three turns, DeepSeek `deepseek-flash` verifies identity, displays a preview, processes one synthetic cancellation after a later confirmation, and reports that receipt of funds is unverified. The recording has **16 valid model responses and 5 MCP calls**, tracked as a separate demo. [Public replay](web/replays/06-real-cancel-order-zh.jsonl) · [Recording revision and checksum](web/replays/06-real-cancel-order-zh.meta.json) · [Demo guide](docs/DEMO_ZH.md#真实模型录制)
+
+### Deterministic offline demo
+
+The workbench also includes a scripted replay. Built-in playback requires neither credentials nor external seed data. Rerunning the scripted case uses synthetic assets and local MCP. [Offline JSONL](web/replays/00-cancel-order-zh.jsonl) · [Reproduction](docs/DEMO_ZH.md#零费用复现)
+
+## Retail capabilities
+
+Read operations cover identity lookup by email or name and ZIP, the bound customer's account and orders, public product and variant details, arithmetic, and applicable policy. Optional Technical support covers a fixed earbuds corpus and records troubleshooting feedback. Escalation records a simulated handoff in the sandbox.
+
+| Seven writes | Main constraints |
+| --- | --- |
+| Cancel an order | The customer's order must be exactly `pending`, with an allowed reason |
+| Modify order items | `pending`, with an eligible replacement, price difference, and the customer's payment method checked |
+| Modify shipping address | Exactly `pending`, with all required address fields. Item-modified orders are rejected |
+| Modify payment | Exactly `pending`, with one original payment record, a different owned method, and adequate gift-card balance where applicable |
+| Request a return | `delivered`, eligible order items, and the original payment method or an existing gift card owned by the customer |
+| Request an exchange | `delivered`, a different available variant of the same product, and a checked price difference |
+| Modify account address | A bound customer account and validated address. This is separate from order shipping address |
+
+Each write requires a preview and a later explicit confirmation. A recorded refund is an entry in the sandbox ledger. External processing and receipt require independent evidence. [Business rules and workflows](docs/BUSINESS_FLOW.md) · [Tool contract](agents/retail_tools.py)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U["Web / API / CLI"] --> W["LangGraph session workflow"]
-    W --> A["Single agent or retail multi-agent"]
-    A --> M["Local stdio MCP"]
-    M --> S["SQLite transactions"]
-    S --> G["Response Guard"]
-    G --> U
+    Replay["Web replay"] --> Recorded["Recorded events"]
+    Web["Web live"] --> Fixed["Fixed profile"]
+    Api["API and CLI"] --> Config["Retail environment"]
+    Fixed --> R["RetailRuntime"]
+    Config --> R
+    R --> S["RetailService and LangGraph"]
+    S --> Context["Context, Request Plan, Skill"]
+    Context --> Agent["Single Agent or multi-Agent roles"]
+    Agent --> Loop["AgentLoop and permission hooks"]
+    Loop --> MCP["stdio MCP Client and Server"]
+    MCP --> SQL["SQLite business state and confirmations"]
+    Loop -.-> Rag["Optional RAG"]
+    Context -.-> Mem["Optional Memory and Profile"]
+    S --> Guard["Response Guard and Publish Revision"]
+    SQL --> Guard
+    Guard --> Output["Published reply and events"]
 ```
 
-A single retail agent can handle the full workflow. In multi-agent mode, LangGraph selects a primary role for the current task, with separate tool permissions for supporting roles. Request Plan tracks individual tasks and uses business evidence to associate them with orders. The legacy general customer-service mode retains its original scoring and collaboration logic. The role and tool boundaries below apply to retail mode.
+Web live sessions use a fixed lightweight retail profile. The standard API and CLI configure optional retrieval and Memory through their runtime settings. The standard API and CLI select the legacy general-support path when retail mode is disabled. [System architecture](docs/ARCHITECTURE.md) · [Configuration by entry point](docs/CONFIGURATION.md)
 
-| Retail role | Responsibility |
+## Core design
+
+| Design | Purpose and implementation |
 | --- | --- |
-| General | Intake, identity verification, the customer's order lookup, policy questions, and clarification |
-| Technical | Public catalog lookup and calculation, plus applicable knowledge retrieval when limited earbud support is enabled |
-| Billing | Transactions, returns, exchanges, and order changes using tools subject to server-side confirmation |
-| Escalation | Records a simulated handoff in the sandbox for eligible requests |
-
-Retail intent routing applies the same role policy after local semantic acceptance, fallback, or semantic routing being disabled. Clear standalone catalog queries can go to Technical. The relevant business role handles policy, order, and mixed requests. Pending confirmation, handoff, limited earbud support, and monitor degradation also inform routing. Technical's tool scope and model input are restricted in primary and supporting roles. The model receives the current question and allowed public or support evidence. Private order history, summaries, memory, and handoff content are isolated.
+| Agent Loop and LangGraph | The loop exchanges model and tool results. LangGraph handles turn state, confirmation interrupts, and recovery. [Agent design](docs/AGENT_DESIGN.md) |
+| Role collaboration and Request Plan | General, Technical, Billing, and Escalation have distinct responsibilities. Goal IDs and verified order events keep separate requests associated. [Routing and planning](docs/AGENT_DESIGN.md#langgraph-与角色协作) |
+| Dynamic Skill and context | Skills supply applicable operation rules on demand. Compiled context preserves tool exchanges and isolates private data from Technical. [Context](docs/CONTEXT_MEMORY.md) |
+| MCP, confirmation, and idempotency | Local MCP checks identity, ownership, action state, and confirmation. Withdrawal invalidates an operation. An unknown write result stops automatic resending. [Tool security](docs/TOOL_SECURITY.md) |
+| RAG, Memory, Profile, and Task Facts | Dense, BM25, Hybrid, and Qwen reranking supply applicable evidence. Conversation memory, profiles, and stated facts have separate scopes. [RAG](docs/RAG_DESIGN.md) · [Context and Memory](docs/CONTEXT_MEMORY.md) |
+| Response Guard and Publish Revision | Published claims are checked against tool results, visible previews, and business events. Configured triggers can request one budgeted revision. [Publication checks](docs/TOOL_SECURITY.md#response-guard-与-publish-revision) |
+| Observability and Eval | The workbench streams steps, calls and SQLite snapshots. The evaluation harness separates scenario slots, usage, state, and scoring. [Evaluation methods](evaluation/README.md) |
 
 ### Two-phase writes
 
-1. On-demand Skills supply policy and operating instructions. SkillGate requires the corresponding Skill before protected write tools can run.
-2. The MCP server checks session identity and order ownership, prepares the full change, and waits for explicit confirmation in a later turn.
-3. The server checks authorization and arguments again, then applies transactional and idempotency safeguards. Withdrawal invalidates pending authorization. An uncertain write stops tool calls for the current turn and leaves reconciliation to persistent business evidence.
+The runtime verifies identity and targets, then displays a server-generated preview. MCP checks the state and authorization again when a later user message confirms. The published reply can be checked against the order and operation event. Other diagrams cover targeted withdrawal, Technical-to-Billing handoff, and uncertain write results. [Business workflows](docs/BUSINESS_FLOW.md)
 
-Response Guard checks replies against tool results and business events. Order status, refund records, and handoffs are sandbox facts. Actual settlement, email delivery, and human pickup require independent verification. [Skill and tool audit](docs/RETAIL_SKILL_AUDIT.md)
+## Origin and changes
+
+The imported OrderWeave already had LangGraph, stdio MCP, single/multi-agent paths, seven writes, two-phase confirmation, a web console, and a τ² harness. RetailResolve fixed stale withdrawal authorization, unsafe reattempts after unknown results, Web MCP teardown, and gaps in response evidence. It strengthened target association, Technical isolation, monitoring, and recovery, and added reproducible Chinese Knowledge V2, limited Support, a real-model replay, and pinned Chinese evaluation scenarios. [Comparison and evidence](docs/PROJECT_EVOLUTION.md)
 
 ## Technology stack
 
-Python 3.12, FastAPI, LangGraph, local stdio MCP, SQLite, React, TypeScript, and Vite. Redis and ChromaDB are optional services. [Compose configuration](compose.yml)
+Python 3.12, uv, FastAPI, LangGraph, Anthropic SDK, stdio MCP, and SQLite form the core. The Web app uses React, TypeScript, and Vite. Optional retrieval and Memory use Redis, Chroma, MiniLM ONNX, BM25, and Qwen Embedding/Reranker. Evaluation uses pytest, SDK mock transport, and optional isolated τ² workers. [Locked dependencies](pyproject.toml) · [Web manifest](web/package.json)
+
+| Directory | Responsibility |
+| --- | --- |
+| `agents/`, `core/` | Turns, roles, routing, planning, context, and Skills |
+| `mcp_tools/`, `skills/` | Retail tools, SQLite transactions, retrieval, and operation guides |
+| `memory/`, `knowledge/`, `monitor/` | Memory, facts, public evidence, and events |
+| `api/`, `web/` | Standard API, CLI, workbench, and replays |
+| `evaluation/`, `tests/`, `docs/` | Evaluation entry points, verification, and technical documentation |
 
 ## Run locally
 
-Build the frontend in Windows PowerShell.
+### Workbench controls
+
+Switch between recorded and live sessions. In replay, select a turn to inspect model events, tool calls, publication checks, and SQLite field changes. Newly created live sessions use the selected single- or multi-agent mode.
+
+### Play a replay without credentials
+
+Build the locked frontend from Windows PowerShell:
 
 ```powershell
 git clone https://github.com/zzhyyds857857/RetailResolve.git
@@ -56,37 +105,52 @@ npm.cmd --prefix web ci
 npm.cmd --prefix web run build
 ```
 
-Open the same checkout from WSL2 Ubuntu, install the locked Python dependencies, and start the backend.
+From WSL2 Ubuntu in the same checkout with Python 3.12:
 
 ```bash
 uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Visit `http://127.0.0.1:8010`. The built-in recording plays without model credentials, external seed data, Redis, ChromaDB, or a local retrieval model. Reruns use pinned τ² assets. Run `uv run --locked python -m evaluation.prepare_assets` to verify them and add `--download` for initial retrieval. [Offline demo reproduction](docs/DEMO_ZH.md#零费用复现)
+Open `http://127.0.0.1:8010` and select a recorded replay. [Windows and WSL setup](docs/GETTING_STARTED.md#无密钥播放-web-回放)
 
-Start the API with `uv run --locked python -m api.main`, which defaults to port `8000`. Add `--cli` for the terminal client. Live model sessions use explicit provider, model, and budget configuration. [Environment example](.env.example)
+### Start a live session, API, or CLI
 
-### Workbench controls
+Prepare pinned τ² synthetic assets and the sample configuration:
 
-The session source selects Live or Replay. In Live mode, switching between single agent and multi-agent starts a fresh session. Replay retains the recorded language, architecture, and events. Use playback, pause, restart, and speed controls, then select a turn to inspect its trace and SQLite snapshot. The business pane shows preparation, confirmation, execution, and field-level changes.
+```bash
+uv run --locked python -m evaluation.prepare_assets --download
+test -f .env || cp .env.example .env
+```
 
-### Deterministic offline demo
+Set the local model, credentials, and endpoint as described in the [run guide](docs/GETTING_STARTED.md#基础实时会话). Use Live mode for a Web conversation. For the standard retail API or CLI, set `RETAIL_MODE=true`, the pinned assets, an explicit budget, and both per-million-token rates:
 
-In Replay, choose **Scripted demo · Cancel a pending order (Chinese, offline)**. The three fixed turns use real local MCP and isolated SQLite and can be rerun to verify two-phase confirmation. The Simplified Chinese interface defaults to the verified real-model recording when it passes SHA-256 verification and falls back to the fixed scripted demo when it is unavailable. Playback reads saved events. [Scripted JSONL](web/replays/00-cancel-order-zh.jsonl) · [Scripted demo GIF](assets/demo-zh.gif) · [Zero-cost reproduction](docs/DEMO_ZH.md#零费用复现)
+```bash
+# API
+uv run --locked python -m api.main
+
+# CLI
+uv run --locked python -m api.main --cli
+```
+
+### Optional features
+
+| Feature | Web live sessions | Standard retail API and CLI |
+| --- | --- | --- |
+| LangGraph, compiled context, on-demand Skills, Request Plan, publish revision | Fixed on | Enabled by the example and configurable |
+| Memory, Profile, Task Facts, Knowledge, Semantic Routing, Support | Fixed off | Disabled by the example and available with explicit settings and assets |
+| Recorded replay | Available without provider credentials | Play through the workbench |
+
+The full optional RAG/Memory configuration needs Redis, HTTP Chroma, MiniLM, and pinned Qwen workers. Compose publishes Redis `6380:6379` and Chroma `8002:8000` without specifying a loopback binding. Use an isolated local network or explicitly restrict the listeners. [Optional setup](docs/GETTING_STARTED.md#启用可选-rag-和-memory) · [Ports and exposure](docs/CONFIGURATION.md#监听端口与服务暴露)
 
 ## Validation
 
-The December 1, 2026 DeepSeek run recorded **L3 FAIL, L2 NOT_RUN, and L1 NOT_RUN**. L3 exercised hybrid retrieval and reranking, the Technical-to-Billing handoff, identity binding, and a successful empty-argument account read. The model then looked up another order belonging to the same customer. The fixed scenario's guard blocked the lookup before MCP forwarding, and the synthetic business database stayed at its seed state. The run recorded 30 valid model responses, five successful MCP forwards, and zero transactions.
+The product is frozen at `fe70075f321d687335f6a0fbc11d2db87c9bd788`, Git Tree `dec032586ca2b02195ffc08c1af228f7b028a8fa`. Full offline pytest on candidate `24f605e` recorded **573 passed, 27 skipped, 0 failed**. GitHub CI runs a six-module asset-free subset. The final real-model batch on `860145b` recorded **L3 FAIL, L2 NOT_RUN, L1 NOT_RUN**. L3 verified Hybrid retrieval, reranking, troubleshooting handoff, and the empty-argument account read. An extra order lookup fell outside the fixed scenario, so the run stopped before MCP forwarding. The earlier batch recorded **L1 PASS, L2 PARTIAL, L3 FAIL**. [Results and revisions](docs/TEST_REPORT.md) · [Coverage matrix](docs/TEST_MATRIX.md) · [CI definition](.github/workflows/offline.yml)
 
-The final candidate's full offline pytest run recorded **573 passed, 27 skipped, and zero failed**.
-
-The earlier real-model run retains **L1 PASS, L2 PARTIAL, and L3 FAIL**. Refund records are sandbox entries. External payment processing and receipt of funds remain unverified. [Test report](docs/TEST_REPORT.md#最终收尾与真实结果) · [Coverage matrix](docs/TEST_MATRIX.md)
+The final return flow, final L2/L1, full official τ², real payments and fulfillment, and production load remain unverified. The project is designed for a trusted local sandbox. [Evaluation boundaries](evaluation/README.md)
 
 ## Documentation
 
-[Documentation index](docs/README.md) · [Chinese demo](docs/DEMO_ZH.md) · [Test runbook](docs/TEST_RUNBOOK.md)
+[Documentation index](docs/README.md) · [Evidence index](docs/EVIDENCE_INDEX.md) · [Test runbook](docs/TEST_RUNBOOK.md)
 
-## Origin and changes
-
-RetailResolve builds on OrderWeave, imported at `d9fee3964ba4598a6da715c0c5ca1efb65de374c`. [OrderWeave](https://github.com/zaughterCoding/OrderWeave) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+RetailResolve is based on [OrderWeave](https://github.com/zaughterCoding/OrderWeave), imported at `d9fee3964ba4598a6da715c0c5ca1efb65de374c`. [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

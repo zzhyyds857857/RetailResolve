@@ -5,8 +5,8 @@
 ## 无模型检查与离线汇总
 
 ```powershell
-# 与 CI 一致的无外部数据、零模型子集（需准备锁定依赖）
-uv run --locked --offline python -B -m pytest -q tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py
+# 与当前 CI 一致的资产无关子集。先执行 uv sync --locked
+uv run --locked --offline python -B -m pytest -q -rs tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py tests/test_final_live.py tests/test_final_live_recovery.py tests/test_retail_plan.py
 
 # 对自行准备的私有记录汇总，不发送模型请求
 uv run python -m evaluation.score_results --kind intent --input data/my-run/intents.jsonl --planned 120
@@ -16,6 +16,14 @@ uv run python -m evaluation.score_results --kind task --input data/my-run/tasks.
 ```
 
 这些分母只是历史口径示例。评测自己的数据时使用实际预先冻结的分母；不能为了得到相同数字而删除失败。一个计划槽位必须有一行，id唯一。缺行、多行或重复id会被拒绝。
+
+| 验证方式 | 范围 |
+| --- | --- |
+| GitHub CI | 六个公开测试模块，依赖安装后零模型执行。 [工作流](../.github/workflows/offline.yml) |
+| 完整本地 pytest | 收集全部测试，固定公开资产、历史夹具、独立 τ² worker 和平台条件决定跳过。 [复现](../docs/TEST_RUNBOOK.md#复现最终离线回归) |
+| 固定业务场景、Mock 集成 | 合成输入、脚本或 SDK MockTransport 驱动模型，MCP 与 SQLite 可走真实本地路径。 [示例](../tests/test_final_live.py) |
+| 真实模型运行 | 供应商模型、实际 usage、冻结场景和本地账本。按批次、执行 SHA 与停止原因解释。 [实测](../docs/TEST_REPORT.md#最终收尾与真实结果) |
+| 官方 τ² 组件 | 独立模拟用户和评分 worker，可分别记录 DB／NL 与联合 reward。当前完整官方 τ² 未验证 |
 
 ## 输入记录
 
@@ -41,9 +49,9 @@ JSONL每行一个对象。下面是字段规范，不附完整样本或gold。
 
 ## 一条命令的评测 harness
 
-`evaluation/harness/` 以生产运行时构造被测系统，复用官方 τ² UserSimulator 与 DB／NL 评分。每个会话在独立子进程中运行，使用独立业务库、checkpoint 与费用账本；同一 run-id 重复执行只补跑缺结果的会话。
+`evaluation/harness/` 以项目运行时构造被测系统，复用官方 τ² UserSimulator 与 DB／NL 评分。每个会话在独立子进程中运行，使用独立业务库、checkpoint 与费用账本。同一 run-id 再执行会从已有结果中识别待跑会话。
 
-准备：
+历史研究入口及前置条件如下。公开仓库不包含该历史环境或原始运行目录，完整官方任务执行涉及模型费用。
 
 1. 独立 τ 环境：`uv venv .venv-tau --python 3.12`，再按固定提交安装 `tau2`（`git+https://github.com/sierra-research/tau2-bench@fc0055dc4e0a316c3f83133267fbd6faaa770992`）。
 2. τ 数据目录需含 `tau2/domains/retail/{db.json,policy.md,tasks.json}`，用 `HARNESS_TAU_DATA` 指定；可用 `prepare_assets --download` 获取这三个文件后按此结构放置。
@@ -71,9 +79,9 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 
 ## 历史结果的可复现边界
 
-仓库提供方法、组件和汇总公式，但不分发自建回归数据、知识资料、分类参考工件、官方任务副本或原始运行证据。因此不能仅克隆仓库就复现0.9917或92.31%。维护者的历史完整离线检查与当前公开测试子集也不是同一个分母。新数据上的泛化和最新修复后的真实效果需要重新测量。
+仓库提供方法、组件、汇总公式及公开固定夹具，也跟踪 [Knowledge V2](../knowledge/retail_v2/README.md) 和 [V1 分类工件](semantic_routing/README.md)。官方完整任务副本、私有批次输入和原始运行证据在仓库外。因此不能仅克隆仓库就复现0.9917或92.31%。维护者的历史完整离线检查与当前公开测试子集也不是同一个分母。新数据上的泛化和最新修复后的真实效果需要重新测量。
 
-真实模型与Judge调用可能产生费用；本文件及默认测试不会自动启动付费评测。外部订单准备见[中文README](../README.md#本地运行)，它只下载明确指定的运行资产，不下载评测题目。
+真实模型与 Judge 调用可能产生费用。默认测试不会自动启动付费评测。公开资产工具只获取固定上游的零售种子、政策、任务文件和许可证。完整官方环境需独立准备。 [运行指南](../docs/GETTING_STARTED.md#基础实时会话)
 
 ## 中文 C01/C03 有限试跑
 
@@ -168,4 +176,4 @@ export RETAIL_QWEN_MODEL_DIR=/path/to/models
 
 V2 Support 使用同一 46 段冻结语料和独立集合身份，排障证据属于 `RRV2.SUP.*`。留空语料选择时，旧工作流继续检查 29+6 段语料和旧 Support manifest。仅明确商品及问题可以建立 V2 排障范围，省略式续接来自服务端已发布工作记录。排障及手段咨询不授予交易资格。支持建议和可见回复在同一次 SQLite 发布提交中持久化。
 
-验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。历史 C02 定向撤回仍为 **NOT_TESTED**。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)
+验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。该 R6 历史批次的 C02 定向撤回为 **NOT_TESTED**。当前修复和覆盖见[矩阵](../docs/TEST_MATRIX.md#当前功能与有效证据)。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)
