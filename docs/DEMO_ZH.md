@@ -22,7 +22,7 @@ Web 工作台在简体中文界面优先播放[通过校验的真实模型录制
 
 ## 零费用复现
 
-验证环境为 Windows Node.js 22 和浏览器、WSL2 Ubuntu CPython 3.12。Web 构建和运行入口见[本地运行](../README.md#本地运行)。内置回放可以直接观看。重新执行演示时，先用 `evaluation.prepare_assets` 准备或校验项目固定资产，再从仓库根目录在 WSL 执行：
+验证环境为 Windows Node.js 22 和浏览器、WSL2 Ubuntu CPython 3.12。公开真实录制与最终三轮轻量评测分开统计。Web 构建和运行入口见[本地运行](../README.md#本地运行)。内置回放可以直接观看。重新执行演示时，先用 `evaluation.prepare_assets` 准备或校验项目固定资产，再从仓库根目录在 WSL 执行：
 
 ```bash
 export HARNESS_SEED_PATH="$PWD/data/retail-assets/db.json"

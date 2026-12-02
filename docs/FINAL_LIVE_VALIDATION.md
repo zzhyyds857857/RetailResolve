@@ -126,6 +126,6 @@ D0 和 L1/L2/L3 均使用名为 RR_FINAL_RECOVERY_DEEPSEEK_KEY 的专用凭据�
 
 候选命令入口为 python -B -m evaluation.harness.final_live_d0。使用 --reviewed-sha、--reviewed-tree、--history、--reconciliations，先配合 --check-recovery 检查材料。实际启动须分别提供人工确认的 --approve-paid、--price-checked-on、--price-table 和 --prompt-recovery-key。无法完成无认证 TLS 校验、无法确认正式 WSL 解释器或同日价格时，不申请执行。
 
-D0 只加载 Anthropic SDK 与 HTTPX，在本地保留一次性预留和结果。固定输入 Reply exactly OK.，max_tokens=8、Thinking disabled、同一模型与端点。最多一次 SDK 传输尝试。开始前用同一 CA 验证无认证 TLS。仅把符合固定预期的文本 OK 写入证据，其他回复保留判定和脱敏元数据。完整通过要求有效 usage、可复核的本地记录和供应商对账。响应通过但账单未核实会阻挡 L1。D0 本轮仅验证模拟入口。
+D0 只加载 Anthropic SDK 与 HTTPX，在本地保留一次性预留和结果。固定输入 Reply exactly OK.，max_tokens=8、Thinking disabled、同一模型与端点。最多一次 SDK 传输尝试。开始前用同一 CA 验证无认证 TLS。仅把符合固定预期的文本 OK 写入证据，其他回复保留判定和脱敏元数据。完整通过要求有效 usage、可复核的本地记录和供应商对账。响应通过但账单未核实会阻挡 L1。该历史准入阶段仅验证 D0 模拟入口。后续 D0 在第一轮轻量批次实际 PASS，2026-12-01 最终批次沿用原结果。 [真实批次](TEST_REPORT.md#最终收尾与真实结果)
 
 [DeepSeek Anthropic 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) · [DeepSeek 人民币价表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)

@@ -26,7 +26,7 @@ python -m evaluation.build_retail_knowledge_v2 --assets data/retail-assets --che
 
 ## 选择 V2
 
-在中文零售 CLI/API 的实验环境中设置以下开关。保留默认轻量配置。先按项目说明准备真实 HTTP Chroma 和项目兼容的 MiniLM 缓存。
+在中文零售 CLI/API 的实验环境中设置以下开关。Web 实时会话使用固定轻量配置，关闭 Knowledge 与 Support。先按项目说明准备真实 HTTP Chroma 和项目兼容的 MiniLM 缓存。
 
 ```dotenv
 RETAIL_ENABLE_KNOWLEDGE=true

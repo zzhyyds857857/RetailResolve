@@ -2,11 +2,11 @@
 
 > 当前结论列于下表，后续章节保留各历史阶段的覆盖、配置和原始判定。 [历史离线验收](FINAL_ACCEPTANCE.md) · [真实模型试跑历史](../evaluation/RESULTS.md#中文真实模型试跑)
 
-此矩阵登记代码入口、历史证据覆盖和阶段三验收项。五个核心 PR 合入时的 `main` 文件树与 #5 候选一致。文档 PR 合入后的 SHA 由阶段三运行记录填写。上半部分保留阶段一、二登记的历史证据和计划。本次正式结果及生效配置列于文末。统一结果与各批次版本见 [测试总报告](TEST_REPORT.md)。
+前两节登记冻结产品 `fe70075f` 的可用能力和实测覆盖。自「核心业务与安全」起保留 2026-11-15 后阶段一至三的历史核验矩阵，阶段三正式执行版本为 `c98e167`。默认能力与入口差异见[配置矩阵](CONFIGURATION.md)，原始判定见[测试总报告](TEST_REPORT.md)。
 
 ## 当前功能与有效证据
 
-等级按已验证的行为和版本标注。12 月 1 日真实 DeepSeek 运行绑定 `860145b`，运行至 L3 第 5 轮。11 月 29 日真实补评绑定 PR #50 同 Tree 的 `c1a99f8`。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示没有适用证据。各批次原始判定见 [测试总报告](TEST_REPORT.md#最终收尾与真实结果)。
+等级按已验证的行为和版本标注。2026-12-01 真实 DeepSeek 运行绑定 `860145b`，运行至 L3 第 5 轮。2026-11-29 真实补评绑定 PR #50 同 Tree 的 `c1a99f8`。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示没有适用证据。各批次原始判定见 [测试总报告](TEST_REPORT.md#最终收尾与真实结果)。
 
 | 功能 | 实现入口 | 等级 | 证据与边界 |
 | --- | --- | --- | --- |
@@ -39,16 +39,17 @@
 
 | 配置或样本 | 已核对的开关与限制 |
 | --- | --- |
-| 12 月 1 日 L3 F2 | 中文 multi、LangGraph、compiled、on_demand，开启 Request Plan、Publish Revision、Memory、Profile、Task Facts、Knowledge、Support，关闭 Semantic Routing 与 Thinking。使用 Hybrid、Qwen 重排、MiniLM、真实 stdio MCP 和 SQLite。L2、L1 未启动。 |
-| 本地 `.env` 的安全白名单字段 | 零售模式，multi、zh、LangGraph、compiled、on_demand。Task Facts、Request Plan、Publish Revision、Memory 开，Knowledge、Semantic Routing、Support 关，thinking=disabled。文件声明已核对，运行态及服务可用性待阶段三核验。 |
+| 12 月 1 日 L3 F2 | 中文 multi、LangGraph、compiled、on_demand，开启 Request Plan、Publish Revision、Memory、Profile、Task Facts、Knowledge、Support，关闭 Semantic Routing 与 Thinking。使用 Qwen Embedding／Rerank、Hybrid、Memory 的 MiniLM、真实 stdio MCP 和 SQLite。L2、L1 未启动。 |
+| 阶段三准备时的私有配置快照 | 零售模式，multi、zh、LangGraph、compiled、on_demand。Task Facts、Request Plan、Publish Revision、Memory 开，Knowledge、Semantic Routing、Support 关，thinking=disabled。这一行仅记录当时文件声明。 |
 | 公开 `.env.example` | 核心模式为 multi、LangGraph、compiled、on_demand，Request Plan 与 Publish Revision 开，Task Facts、Memory、Knowledge、Semantic Routing、Support 关。 |
 | 普通 pytest | `tests/conftest.py` 禁用 dotenv 和实际语义编码器。各夹具分别控制功能，`test_retail_confirmation.py` 的写入运行时为 en、single/multi、LangGraph、window、inline，可选模块与 Request Plan 关闭。运行过程中核验实际夹具开关。 |
 | 冻结 AE | 运行时槽位为 en、single、LangGraph、compiled、inline、脚本模型、真实 stdio MCP/SQLite。仅 AE-04 运行时开启 Request Plan。AE-13 单独测组件。可选模型发布修订关闭，基础最终 Response Guard 生效。最终审查 MCP 超时 90 秒。 |
-| Web 实时会话 | `api/web_console.py` 允许选择单/多 Agent 和语言，固定 LangGraph、compiled、on_demand，发布修订与清单开，Task Facts、Memory、Knowledge、Semantic Routing 关，MCP 超时 60 秒。部分生命周期夹具主动关闭 Plan。 |
-| 官方 harness 候选 | `plan-multi` 为 en、multi、LangGraph、compiled、on_demand，发布修订与清单开。Task Facts、Memory、Knowledge、Semantic Routing 关，MCP 超时 60 秒。正式 profile 与实测配置待阶段四冻结。 |
+| Web 实时会话 | `api/web_console.py` 允许选择单/多 Agent 和语言，固定 LangGraph、compiled、on_demand，发布修订与清单开，Task Facts、Memory、Profile、Knowledge、Semantic Routing、Support 关，MCP 超时 60 秒。部分生命周期夹具主动关闭 Plan。 |
+| 官方 harness 候选 | `plan-multi` 为 en、multi、LangGraph、compiled、on_demand，发布修订与清单开。Task Facts、Memory、Knowledge、Semantic Routing 关，MCP 超时 60 秒。这是阶段三候选入口的 profile 记录。当前完整官方 τ² 未执行。 |
 
 ## 核心业务与安全
 
+本节起是历史阶段一至三矩阵，列末的补验项是当时计划。
 表中测试文件位于 `tests/`。单测包括直接调用 Store 的隔离 SQLite 事务测试。集成需注明脚本模型与真实组件。AE 路径前缀为 `data/evaluation/agent-baseline/request-plan-review-after-sl0g2wml/`，个别模块的历史证据另见总报告。业务通过判据由 SQLite 终态、准备/展示、跨轮批准及执行事件共同支撑。
 
 | 功能 | 源码 | 测试 / 类型 | 有效配置、已有结果与证据 | 阶段三补验 |
