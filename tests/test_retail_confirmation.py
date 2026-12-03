@@ -464,7 +464,7 @@ def test_withdrawal_and_write_transactions_report_the_winner(cancellation_runtim
                 assert status == "cancelled"
                 assert events.count("cancel_executed") == 1 and "cancel_cancelled" not in events
                 assert not result.success
-                assert "was carried out as confirmed" in result.response
+                assert args["order_id"] in result.response and "was cancelled" in result.response
                 assert "was withdrawn" not in result.response and "nothing was changed" not in result.response
         finally:
             await runtime.close()
@@ -615,7 +615,8 @@ def test_confirmed_write_is_not_retried_after_transport_failure(cancellation_run
                 assert confirmed.success and confirmed.tool_traces[0]["result"]["op_id"] == op_id
                 assert runtime.mcp_client.call_count == 4 and executed_ids() == [op_id]
             else:
-                assert result.success and "was carried out as confirmed" in result.response
+                completion = "was cancelled" if tool == "cancel_pending_order" else "was carried out as confirmed"
+                assert result.success and completion in result.response
                 assert "unknown_action_result" not in result.response_guard["findings"]
                 if fault in {"lost_response", "lost_address_response"}:
                     assert "event_overrides_tool_error" in result.response_guard["findings"]
