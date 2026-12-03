@@ -539,7 +539,7 @@ class RetailService:
         target_ids = withdrawal_targets(message, pending_before)
         withdrawal = None
         if target_ids is not None:
-            withdrawal = self._withdraw_pending(client_user_id, conv_id, target_ids)
+            withdrawal = self._withdraw_pending(client_user_id, conv_id, target_ids, pending_before)
             if self.plan_client is not None and target_ids:
                 from agents.retail_plan import reconcile_withdrawals
 
@@ -788,12 +788,17 @@ class RetailService:
                            **({"plan_update": plan_update} if plan_update else {})},
         }
 
-    def _withdraw_pending(self, client_user_id, conv_id, op_ids):
+    def _withdraw_pending(self, client_user_id, conv_id, op_ids, pending_before=()):
         english = self.language == "en"
         withdrawn = self.store.cancel_pending(client_user_id, conv_id, "user_withdrawal", op_ids=op_ids)
         complete = bool(op_ids) and withdrawn == len(op_ids)
         if complete:
+            order_ids = ", ".join(dict.fromkeys(
+                row["order_id"] for row in pending_before if row["op_id"] in op_ids and row.get("order_id")
+            ))
             text = "The pending request was withdrawn." if english else "已撤回待确认操作。"
+            if order_ids:
+                text += f" Affected order(s): {order_ids}." if english else f"涉及订单 {order_ids}。"
         elif not op_ids:
             text = ("Please specify which pending request to withdraw."
                     if english else "请指明要撤回的待确认操作。")

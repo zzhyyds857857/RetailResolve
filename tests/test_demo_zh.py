@@ -168,6 +168,7 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
         if withdraw:
             withdrawn, snap = send(WITHDRAW)
             assert withdrawn["success"] and not withdrawn["tools_used"]
+            assert ORDER in withdrawn["response"] and "撤回" in withdrawn["response"]
             assert snap["state"]["pending_actions"][op_id]["status"] == "cancelled"
             tools.append(cancel)
             role_text = "之前的取消申请已撤回，请重新确认需求。"
@@ -181,6 +182,8 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
         role_text = "订单已按确认取消。退款到账尚未核实。"
         executed, snap = send(confirmation)
         assert executed["success"] and executed["tools_used"] == ["cancel_pending_order"]
+        assert all(part in executed["response"] for part in (ORDER, "已取消", "544.29", "PayPal", "尚未核实"))
+        assert "paypal_6151711" not in executed["response"]
         decisions = list(snap["state"]["confirmation_decisions"].values())
         assert any(row["op_id"] == op_id and row["turn"] == 2 and row["approved"] for row in decisions)
         assert snap["state"]["pending_actions"][op_id]["status"] == "consumed"

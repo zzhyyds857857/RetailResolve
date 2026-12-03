@@ -160,6 +160,15 @@ _ORDER_FIRST_CANCEL = re.compile(
 )
 
 
+_CANCEL_PREVIEW_SCOPE = re.compile(
+    r"(?:^|[。.!！;；])\s*(?P<order_clause>订单\s*[#＃]?W\d+\s*"
+    r"(?:也?不再需要(?:了)?|(?:是)?(?:我)?(?:误买|买错)(?:的|了)?))"
+    r"\s*[。.,，]\s*(?:也)?请(?:也)?(?:只|仅)(?:展示|显示|提供)"
+    r"(?:这笔的?|该订单的?)?\s*取消(?:详情|明细|预览)(?=\s*(?:[。.!！;；]|$))",
+    re.I,
+)
+
+
 _ORDER_FIRST_RETURN = re.compile(
     r"(?:^|[，。；,.;])\s*订单\s*[#＃]?W\d+\s*(?:只退|退掉)(?!款)", re.I,
 )
@@ -168,7 +177,9 @@ _ORDER_FIRST_RETURN = re.compile(
 def _quoted_order(quote: str, kind: str) -> str:
     action = _REQUEST_ACTIONS.get(kind)
     orders = _order_ids(quote)
-    order_first = (kind == "cancel" and _ORDER_FIRST_CANCEL.search(quote)) or (
+    order_first = (kind == "cancel" and (
+        _ORDER_FIRST_CANCEL.search(quote) or _CANCEL_PREVIEW_SCOPE.search(quote)
+    )) or (
         kind == "return" and _ORDER_FIRST_RETURN.search(quote) and not _NEGATED_SCOPE.search(quote)
     )
     if (order_first and len(orders) == 1
@@ -184,6 +195,10 @@ def _quoted_order(quote: str, kind: str) -> str:
 
 def _quote_scope(quote: str, message: str) -> str:
     fragment = quote.strip(" .!?;，。！？；,")
+    # Keep a verified order clause and its immediately following preview request together.
+    for preview in _CANCEL_PREVIEW_SCOPE.finditer(message):
+        if _order_ids(fragment) == _order_ids(preview["order_clause"]) and quoted(fragment, preview.group()):
+            return preview.group()
     parts = re.split(f"({_CLAUSE.pattern})", message, flags=_CLAUSE.flags)
     clauses = [text + (delimiter if delimiter in ("?", "？") else "")
                for text, delimiter in zip(parts[::2], parts[1::2] + [""])]
@@ -608,7 +623,7 @@ def reminder(plan: Dict[str, Any], english: bool, turn: int, pending: List[Dict[
             else:
                 state = "order not identified in the checklist" if english else "清单中尚未确定对应订单"
         elif goal["status"] == "awaiting_confirmation" and (goal["kind"], goal.get("order_id") or "") not in shown_now:
-            state = "details shown earlier, awaiting your confirmation" if english else "此前已展示详情，等待您确认"
+            state = "details shown earlier, awaiting your confirmation" if english else "此前已展示详情，仍待确认"
         else:
             continue
         lines.append(f"- {_label(goal, english)}: {state}")

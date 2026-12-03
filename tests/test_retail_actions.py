@@ -65,6 +65,16 @@ def test_confirmed_execution_happens_once(tmp_path, seed):
     store.begin_turn("u", "c")
     done = store.write_action("u", "c", "return_delivered_order_items", args, YES)
     assert done["success"] and done["status"] == "return requested"
+    from agents.retail_response_guard import constrain_response
+
+    event = next(e for e in store.list_events("u", "c") if e["event_type"] == "return_requested")
+    for language, label in (("en", "original payment method"), ("zh", "原支付方式")):
+        reply = constrain_response(
+            "Refund definitely arrived.", traces=[], events=[event], pending_before=[], pending_after=[],
+            turn=store.current_turn("u", "c"), bound_user_id=user["user_id"], language=language,
+        ).text
+        assert label in reply and args["payment_method_id"] not in reply
+        assert ("have not been verified" if language == "en" else "尚未核实") in reply
     repeat = store.write_action("u", "c", "return_delivered_order_items", args, YES)
     assert repeat.get("action_status") != "executed" and not repeat.get("success")
 

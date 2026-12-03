@@ -27,6 +27,11 @@ _LABELS = {
     "modify_user_address": ("Account address change", "修改账户地址"),
     "transfer_to_human_agents": ("Simulated handoff", "模拟人工交接"),
 }
+_PAYMENT_LABELS = {
+    "paypal": ("PayPal", "PayPal"),
+    "credit_card": ("credit card", "信用卡"),
+    "gift_card": ("gift card", "礼品卡"),
+}
 _QUESTIONS = re.compile(r"[？?]|(?:是否|有没有|能否|吗)(?:[，。！；\s]|$)|^(?:can|could|has|have|is|are|did)\b", re.I)
 _UNOBSERVED = re.compile(
     r"仓库.{0,8}(?:已收货|已收到|未收货|没有收到|尚未收到)|"
@@ -380,16 +385,22 @@ def constrain_response(
                       "item_ids": payload["item_ids"],
                       "payment_method_id": payload["payment_method_id"]})
         # 金额、商品与去向直接取事务事件，不使用模型措辞或其他订单的结果。
+        destination = _PAYMENT_LABELS.get(payload.get("payment_source"), ("", ""))[0 if english else 1]
+        if payload.get("original_payment_method"):
+            original = "original payment method" if english else "原支付方式"
+            destination = f"{original} ({destination})" if destination else original
+        if not destination:
+            destination = "recorded payment method" if english else "已登记的支付方式"
         detail = (
             f"Order: {order_id}\nOperation ID: {op_id}\n"
             f"Items: {_items(payload['item_ids'])}\n"
             f"Estimated refund amount: {_money(payload['amount_cents'], english)} "
-            f"(based on the order price)\nRefund destination: {payload['payment_method_id']}"
+            f"(based on the order price)\nRefund destination: {destination}"
             if english else
             f"订单号：{order_id}\n操作编号：{op_id}\n"
             f"退货商品（item_id × 数量）：{_items(payload['item_ids'])}\n"
             f"预计申请金额：{_money(payload['amount_cents'], english)}（按订单成交价计算）\n"
-            f"退款去向：{payload['payment_method_id']}"
+            f"退款去向：{destination}"
         )
         blocks.append(
             ("The return request was submitted. Order status: return requested.\n" if english
@@ -412,6 +423,27 @@ def constrain_response(
         kind = event["payload"].get("kind", "")
         facts.append({"kind": "executed", "action": kind, "order_id": event.get("order_id"), "op_id": event["op_id"],
                       "source": "event", "event_id": event["event_id"]})
+        if kind == "cancel" and event.get("order_id"):
+            order_id, op_id = event["order_id"], event["op_id"]
+            cancellation = (f"Order {order_id} was cancelled (operation {op_id})." if english
+                            else f"订单 {order_id} 已取消（操作号 {op_id}）。")
+            details = []
+            for refund in event["payload"].get("refunds", []):
+                amount = Decimal(str(refund["amount"]))
+                label = _PAYMENT_LABELS.get(refund.get("payment_source"), ("", ""))[0 if english else 1]
+                channel = "original payment method" if english else "原支付方式"
+                if label:
+                    channel += f" ({label})"
+                details.append(
+                    f"Refund recorded: ${amount:.2f}. Refund method: {channel}." if english
+                    else f"已登记退款 {amount:.2f} 美元。退款方式：{channel}。"
+                )
+                facts.append({"kind": "refund_recorded", "order_id": order_id, "op_id": op_id,
+                              "event_id": event["event_id"], "source": "event", **refund})
+            arrival = "Refund arrival has not been verified." if english else "退款到账尚未核实。"
+            blocks.append(" ".join([cancellation, *details, arrival]) if english
+                          else "".join([cancellation, *details, arrival]))
+            continue
         label = next((v for k, v in _LABELS.items() if WRITE_KINDS.get(k) == kind), (kind, kind))
         target = f" for order {event['order_id']}" if english and event.get("order_id") else (
             f"（订单 {event['order_id']}）" if event.get("order_id") else "")

@@ -2036,9 +2036,23 @@ class RetailStore:
                     (op_id, client_user_id, conv_id, user_id, kind, pending["order_id"],
                      pending["args_json"], _now()))
                 payload = {"kind": kind, "args": args, "confirmation_scope": scope}
-                if kind == "return":
-                    payload.update(item_ids=args["item_ids"], payment_method_id=args["payment_method_id"],
-                                   amount_cents=pending["amount_cents"])
+                if kind in {"cancel", "return"}:
+                    methods = user.get("payment_methods") or {}
+                    if kind == "cancel":
+                        payload["refunds"] = [
+                            {**entry, "payment_source": (methods.get(entry["payment_method_id"]) or {}).get("source")}
+                            for entry in new_order["payment_history"][len(order["payment_history"]):]
+                        ]
+                    else:
+                        destination = args["payment_method_id"]
+                        original = next((entry["payment_method_id"] for entry in order["payment_history"]
+                                         if entry.get("transaction_type") == "payment"), None)
+                        payload.update(
+                            item_ids=args["item_ids"], payment_method_id=destination,
+                            amount_cents=pending["amount_cents"],
+                            payment_source=(methods.get(destination) or {}).get("source"),
+                            original_payment_method=destination == original,
+                        )
                 self._event(connection, client_user_id, conv_id, user_id, self.executed_event(kind), payload,
                             order_id=pending["order_id"], op_id=op_id)
                 self._rebase_displayed(connection, client_user_id, conv_id, user_id, op_id,

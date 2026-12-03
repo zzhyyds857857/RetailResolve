@@ -641,3 +641,23 @@ def test_order_first_partial_return_requires_current_target_evidence(message, al
     ops = {"add": [{"kind": "return", "quote": message.rstrip("？"), "order_id": "#W1000001"}]}
     plan = apply_ops(empty_plan(), ops, message, "", 1, 0)["plan"]
     assert authorizes_write(plan, "return", "#W1000001") is allowed
+
+
+@pytest.mark.parametrize(
+    ("message", "quote", "order_id", "allowed"),
+    [
+        ("订单 #W1006327 不再需要了。请只展示取消详情。", "订单 #W1006327 不再需要了", "#W1006327", True),
+        ("订单 #W7836908 是我误买的。也请只展示这笔的取消详情。", "订单 #W7836908 是我误买的", "#W7836908", True),
+        ("订单 #W1006327 不再需要了。请只展示取消详情。", "订单 #W1006327 不再需要了", "#W7836908", False),
+        ("订单 #W1006327 不再需要了吗？请只展示取消详情。", "订单 #W1006327 不再需要了吗", "#W1006327", False),
+        ("订单 #W1006327 不再需要了。请不要展示取消详情。", "订单 #W1006327 不再需要了", "#W1006327", False),
+        ("订单 #W1006327 不再需要了。订单 #W7836908 请只展示取消详情。",
+         "订单 #W1006327 不再需要了", "#W1006327", False),
+    ],
+)
+def test_plan_binds_preview_only_to_the_adjacent_explicit_order(message, quote, order_id, allowed):
+    from agents.retail_plan import apply_ops, authorizes_write, empty_plan
+
+    operation = {"kind": "cancel", "order_id": order_id, "quote": quote}
+    update = apply_ops(empty_plan(), {"add": [operation]}, message, "", 1, 0)
+    assert authorizes_write(update["plan"], "cancel", order_id) is allowed
