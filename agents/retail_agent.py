@@ -770,7 +770,12 @@ class RetailService:
                 if extra and (is_primary is None or is_primary(request)):
                     # 主执行角色看到的附加块随本轮用户消息写入日志，使其下一轮前缀与本轮一致。
                     turn_extra[:] = extra
-                return engine.view(client_user_id, conv_id, user_content, tools.keys(), extra=extra)
+                historical_states = []
+                messages = engine.view(client_user_id, conv_id, user_content, tools.keys(), extra=extra,
+                                       historical_states=historical_states)
+                request.compact_context = lambda payload, project, ceiling: engine.compact_request(
+                    payload, state, historical_states, project, ceiling)
+                return messages
 
             request.context_view = view
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,46 @@ logger = logging.getLogger(__name__)
 # 无实测数据时的保守换算（英文与 JSON 混合约 3 字符／token）；之后用供应商实际 usage 校准。
 DEFAULT_CHARS_PER_TOKEN = 3.0
 STATE_MARK = "[Session state"
+_SAME_STATE_VALUE = object()
 _ELIDED_STATE = "[Earlier session state snapshot omitted; the latest snapshot is authoritative.]"
+
+
+def _historical_state_difference(previous: Any, current: Any) -> Any:
+    """Keep historical values unless the current snapshot supplies the same value."""
+    if isinstance(previous, dict) and isinstance(current, dict):
+        remaining = {}
+        for key, value in previous.items():
+            difference = _historical_state_difference(value, current[key]) if key in current else value
+            if difference is not _SAME_STATE_VALUE:
+                remaining[key] = difference
+        return remaining if remaining else _SAME_STATE_VALUE
+    if type(previous) is type(current) and json.dumps(previous, sort_keys=True) == json.dumps(current, sort_keys=True):
+        return _SAME_STATE_VALUE
+    return previous
+
+
+def _without_memory_echoes(memory: str, messages: List[Dict[str, Any]]) -> str:
+    """Remove whole transcript copies from a historical memory snapshot."""
+    header = "[最近对话]\n\n"
+    prefix, separator, history = memory.partition(header)
+    if not separator or (prefix and not prefix.endswith("\n\n")):
+        return memory
+
+    echoes = set()
+    for message in messages:
+        role, content = message["role"], message["content"]
+        if role in ("user", "assistant") and isinstance(content, list):
+            echoes.update(f"{role}: {block['text']}" for block in content
+                          if block.get("type") == "text" and block.get("text")
+                          and not block["text"].startswith(STATE_MARK))
+    recent = "\n\n" + history + "\n\n"
+    reduced = recent
+    for echo in sorted(echoes, key=lambda text: (-len(text), text)):
+        pattern = r"(?<=\n\n)" + re.escape(echo) + r"\n\n(?=(?:user|assistant|system|tool): |$)"
+        reduced = re.sub(pattern, "", reduced)
+    if reduced == recent:
+        return memory
+    return prefix + header + "[Repeated dialogue is available in the conversation transcript.]\n\n" + reduced.strip()
 
 
 def _chars(value: Any) -> int:
@@ -47,6 +87,7 @@ class ContextEngine:
         budget_tokens: int = 32000,
         keep_recent_turns: int = 2,
         summarizer: Optional[Callable[[str, int], Any]] = None,
+        preserve_history: bool = False,
     ):
         self.store = store
         self.language = language
@@ -54,22 +95,25 @@ class ContextEngine:
         self.keep_recent_turns = max(1, int(keep_recent_turns))
         # summarizer(transcript_text, upto_turn) -> 摘要文本（可为协程）；为空时只做工具结果省略。
         self.summarizer = summarizer
+        self.preserve_history = preserve_history
 
     # ── 本轮输入 ──────────────────────────────────────────────────────────────
 
+    def _state_label(self, turn: int) -> str:
+        return (f"{STATE_MARK} at turn {turn}; system-provided, not user input, not authorization]"
+                if self.language == "en" else
+                f"{STATE_MARK} 第 {turn} 轮；系统提供，不是用户输入，也不构成授权]")
+
     def state_block(self, turn: int, state: Dict[str, Any]) -> str:
-        """本轮开始时的会话状态快照；由系统生成，不是用户输入，也不能作为确认。"""
-        label = (f"{STATE_MARK} at turn {turn}; system-provided, not user input, not authorization]"
-                 if self.language == "en" else
-                 f"{STATE_MARK} 第 {turn} 轮；系统提供，不是用户输入，也不构成授权]")
-        return label + "\n" + json.dumps(state, ensure_ascii=False, default=str)
+        return self._state_label(turn) + "\n" + json.dumps(state, ensure_ascii=False, default=str)
 
     def user_blocks(self, turn: int, state: Dict[str, Any], message: str) -> List[Dict[str, Any]]:
         return [{"type": "text", "text": self.state_block(turn, state)}, {"type": "text", "text": message}]
 
     # ── 渲染 ────────────────────────────────────────────────────────────────
 
-    def _render(self, rows: List[Dict[str, Any]], cstate: Dict[str, Any], tool_names: Iterable[str]) -> List[Dict[str, Any]]:
+    def _render(self, rows: List[Dict[str, Any]], cstate: Dict[str, Any], tool_names: Iterable[str],
+                historical_states: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         names = set(tool_names)
         summary = cstate.get("summary") or {}
         # 前多少轮已经被摘要覆盖
@@ -88,6 +132,10 @@ class ContextEngine:
                     blocks = [{"type": "text", "text": _ELIDED_STATE}
                               if b.get("type") == "text" and str(b.get("text", "")).startswith(STATE_MARK) else b
                               for b in blocks]
+                if historical_states is not None and len(blocks) > 1:
+                    prefix = self._state_label(row["turn"]) + "\n"
+                    if blocks[0].get("type") == "text" and blocks[0].get("text", "").startswith(prefix):
+                        historical_states.append(blocks[0])
                 messages.append({"role": "user", "content": blocks})
             elif row["kind"] == "tool_call":
                 result_row = rows[index + 1] if index + 1 < len(rows) and rows[index + 1]["kind"] == "tool_result" else None
@@ -133,14 +181,63 @@ class ContextEngine:
         return "[Tool result] " + " | ".join(str(r.get("content", "")) for r in results)
 
     def history(self, client: str, conv: str, tool_names: Iterable[str]) -> List[Dict[str, Any]]:
-        return self._render(self.store.conversation_log(client, conv), self.store.context_state(client, conv), tool_names)
+        cstate = {} if self.preserve_history else self.store.context_state(client, conv)
+        return self._render(self.store.conversation_log(client, conv), cstate, tool_names)
 
     def view(self, client: str, conv: str, current: List[Dict[str, Any]], tool_names: Iterable[str],
-             extra: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+             extra: Optional[List[Dict[str, Any]]] = None,
+             historical_states: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """某角色本次调用的起始消息：历史＋本轮用户消息（extra 为仅本次调用可见的临时块）。"""
-        messages = self.history(client, conv, tool_names)
+        cstate = {} if self.preserve_history else self.store.context_state(client, conv)
+        messages = self._render(self.store.conversation_log(client, conv), cstate, tool_names, historical_states)
         messages.append({"role": "user", "content": list(current) + list(extra or [])})
         return _merge(messages)
+
+    def compact_request(self, request: Dict[str, Any], current: Dict[str, Any],
+                        historical_states: List[Dict[str, Any]], project: Callable[[Any], int],
+                        ceiling: int) -> Optional[Dict[str, Any]]:
+        """Reduce a projected oversize request using trusted snapshots from this view."""
+        before = project(request)
+        if before <= ceiling or not historical_states:
+            return None
+
+        replacements = {}
+        for block in historical_states:
+            label, _, payload = block["text"].partition("\n")
+            try:
+                old_state = json.loads(payload)
+            except ValueError:
+                continue
+            if not isinstance(old_state, dict):
+                continue
+            distinct = _historical_state_difference(old_state, current)
+            if isinstance(distinct, dict) and isinstance(distinct.get("memory"), str):
+                distinct["memory"] = _without_memory_echoes(distinct["memory"], request["messages"])
+            if distinct is _SAME_STATE_VALUE or all(key == "turn" for key in distinct):
+                text = _ELIDED_STATE
+            else:
+                text = (label + "\n[Fields matching the latest system snapshot omitted.]\n"
+                        + json.dumps(distinct, ensure_ascii=False, separators=(",", ":")))
+            if len(text.encode()) < len(block["text"].encode()):
+                replacements[id(block)] = {**block, "text": text}
+
+        changed = 0
+        messages = []
+        for message in request["messages"]:
+            content = message["content"]
+            if isinstance(content, list):
+                changed += sum(id(block) in replacements for block in content)
+                content = [replacements.get(id(block), block) for block in content]
+            messages.append({**message, "content": content})
+        if not changed:
+            return None
+
+        after = project({**request, "messages": messages})
+        if after >= before:
+            return None
+        request["messages"] = messages
+        return {"reason": "serialized_input_ceiling", "snapshots": changed,
+                "input_before": before, "input_after": after, "ceiling": ceiling}
 
     # ── 预算与压缩 ──────────────────────────────────────────────────────────
 
@@ -150,6 +247,10 @@ class ContextEngine:
 
     async def prepare(self, client: str, conv: str, turn: int) -> Dict[str, Any]:
         """本轮开始前检查历史预算；超出时持久化压缩。返回压缩记录（无压缩为空）。"""
+        if self.preserve_history:
+            # With a serialized-request bound, pressure is handled without summarizing
+            # or dropping tool receipts from the stored transcript.
+            return {}
         rows = self.store.conversation_log(client, conv)
         cstate = self.store.context_state(client, conv)
         everything = {"*"}
