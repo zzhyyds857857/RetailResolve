@@ -163,7 +163,7 @@ _ORDER_FIRST_CANCEL = re.compile(
 _CANCEL_PREVIEW_SCOPE = re.compile(
     r"(?:^|[。.!！;；])\s*(?P<order_clause>订单\s*[#＃]?W\d+\s*"
     r"(?:也?不再需要(?:了)?|(?:是)?(?:我)?(?:误买|买错)(?:的|了)?))"
-    r"\s*[。.,，]\s*(?:也)?请(?:也)?(?:只|仅)(?:展示|显示|提供)"
+    r"\s*[。.,，]\s*(?:也)?请(?:也)?(?:先|只|仅)(?:展示|显示|提供)"
     r"(?:这笔的?|该订单的?)?\s*取消(?:详情|明细|预览)(?=\s*(?:[。.!！;；]|$))",
     re.I,
 )
@@ -375,6 +375,8 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
                                      if _TARGET_CLARIFIER.search(clause)} - {""}
                         order_id = next(iter(clarified)) if len(clarified) == 1 else ""
                         quoted_order = order_id
+                    elif kind == "cancel" and len(cited_orders) > 1 and not quoted_order:
+                        reason = "ambiguous_target"
                     elif reference_only or (cited_orders == {order_id} and not quoted_order):
                         order_id = quoted_order
                     elif quoted_order and order_id and quoted_order != order_id:
