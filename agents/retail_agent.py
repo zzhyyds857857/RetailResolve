@@ -36,7 +36,7 @@ from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, retail_tool_scope, retai
 from agents.retail_hooks import single_agent_hooks
 from agents.retail_response_guard import constrain_response
 from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
-from mcp_tools.retail_store import RetailStore, SupportStateError, withdrawal_targets
+from mcp_tools.retail_store import RetailStore, SupportStateError, closed_cancel_confirmation, withdrawal_targets
 from monitor import live_events
 from monitor.retail_metrics import observe_request
 
@@ -551,13 +551,18 @@ class RetailService:
                     self.store.save_request_plan(client_user_id, conv_id, updated, processed)
             pending_before = self.store.active_pending(client_user_id, conv_id)
         bound_user_id = self.store.bound_user_id(client_user_id, conv_id)
+        closed_confirmation = (
+            closed_cancel_confirmation(message, events_before)
+            if bound_user_id and not pending_before and withdrawal is None else None
+        )
         pending_brief = self._pending_brief(pending_before)
         # 确认判定、事实抽取与请求清单互不依赖，并行执行以免增加轮延迟。
         _, facts_update, plan_update = await asyncio.gather(
             self._judge_confirmations(message, client_user_id, conv_id, turn,
                                       [] if withdrawal is not None else pending_before),
             self._update_facts(message, client_user_id, conv_id, turn),
-            self._update_plan(message, client_user_id, conv_id, turn, first_event_id))
+            self._update_plan(message, client_user_id, conv_id, turn, first_event_id)
+            if closed_confirmation is None else asyncio.sleep(0, result={}))
         # 根据已有业务事件和待确认记录刷新请求清单
         plan = self._refresh_plan(client_user_id, conv_id, pending_before) if self.plan_client is not None else None
 
@@ -777,6 +782,7 @@ class RetailService:
             "memory_error": memory_error,
             "pending_before": pending_before,
             "withdrawal": withdrawal,
+            "closed_confirmation": closed_confirmation,
             "support_record": support_record,
             "support_state_error": support_state_error,
             "support_blocked": support_blocked,
@@ -820,6 +826,16 @@ class RetailService:
     async def _execute_turn(self, context):
         if context["withdrawal"] is not None:
             return context["withdrawal"]
+        if event := context.get("closed_confirmation"):
+            english = self.language == "en"
+            order = event["order_id"]
+            if event["event_type"] == "cancel_cancelled":
+                text = (f"The preview for order {order} was withdrawn and cannot be confirmed." if english else
+                        f"订单 {order} 的预览已撤回，无法按原预览确认。")
+            else:
+                text = (f"The cancellation for order {order} was already processed." if english else
+                        f"订单 {order} 的取消操作已处理，无需再次确认。")
+            return AgentResponse(agent_type=AgentType.RETAIL, content=text, success=True, latency_ms=0.0)
         request = context["request"]
         support_blocked = context["support_blocked"]
         if support_blocked:
@@ -888,10 +904,13 @@ class RetailService:
         if withdrawal is not None and withdrawal.success and plan_update and plan_update.get("clarification"):
             # This turn handled a verified withdrawal instead of dispatching another action.
             plan_update = {**plan_update, "clarification": None}
+        closed_confirmation = context.get("closed_confirmation")
+        guard_events = ([closed_confirmation] if closed_confirmation and
+                        closed_confirmation["event_type"] == "cancel_executed" else new_events)
         guarded = constrain_response(
             text, traces=list(response.tool_traces or []) + self._order_evidence(
                 client_user_id, conv_id, text, current_bound_user, pending_after),
-            events=new_events,
+            events=guard_events,
             pending_before=pending_before, pending_after=pending_after, turn=turn,
             bound_user_id=current_bound_user,
             session_events=session_events,

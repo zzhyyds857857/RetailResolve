@@ -125,7 +125,8 @@ class RetailWorkflow:
             return "cancel_return"
         if state["route"] == "human":
             return "leave_return"
-        if self._call.get()["context"]["support_blocked"]:
+        context = self._call.get()["context"]
+        if context["support_blocked"] or context.get("closed_confirmation"):
             return "run_agent"
         return "select_role" if self._uses_roles() else "run_agent"
 

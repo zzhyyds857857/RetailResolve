@@ -528,6 +528,39 @@ _WITHDRAW_ZH = re.compile(
 )
 
 
+_NO_NEW_REQUEST = re.compile(
+    r"\s*(?:(?:请)?(?:勿|不要|别|不必|无需)(?:再)?(?:新建|创建|另起)(?:任何|新的?)?(?:申请|请求)"
+    r"|(?:please )?(?:do not|don't) (?:create|start) (?:a )?new request)\s*[。.!！]?\s*", re.I,
+)
+_CLOSED_CANCEL_CONFIRMATION = re.compile(
+    r"\s*(?:(?:我)?(?:确认|同意)[，,\s]*(?:按(?:刚才)?(?:已撤回|已展示|刚展示)?的?(?:预览|详情))?"
+    r"\s*取消订单\s*#?W\d{7}|(?:I )?confirm(?: the displayed details to)? cancel(?:ling)? order\s*#?W\d{7})\s*",
+    re.I,
+)
+
+
+def closed_cancel_confirmation(message, events):
+    """Resolve an explicit confirmation against one previously displayed session operation."""
+    clauses = [clause.strip() for clause in re.split(r"[。.!！;；]", message) if clause.strip()]
+    if len(clauses) == 2 and _NO_NEW_REQUEST.fullmatch(clauses[-1]):
+        clauses.pop()
+    if len(clauses) != 1 or not _CLOSED_CANCEL_CONFIRMATION.fullmatch(clauses[0]):
+        return None
+    order = _order_ids_in(clauses[0])[0]
+    history = [event for event in events if event.get("order_id") == order and
+               event.get("event_type") in {"cancel_displayed", "cancel_cancelled", "cancel_executed"}]
+    if not history:
+        return None
+    event = history[-1]
+    if event["event_type"] == "cancel_displayed" or not any(
+        row["event_type"] == "cancel_displayed" and row["op_id"] == event["op_id"] for row in history[:-1]
+    ):
+        return None
+    if event["event_type"] == "cancel_cancelled" and event["payload"].get("reason") != "user_withdrawal":
+        return None
+    return event
+
+
 def withdrawal_targets(message: str, pending: List[Dict[str, Any]]) -> Optional[List[str]]:
     """Return None for other messages, or the matching operation IDs for a withdrawal."""
     text = _normalize_text(message).lower().replace("’", "'")
@@ -1912,6 +1945,12 @@ class RetailStore:
             return {"success": False, "error": str(ex)}
         if displayed is not None and allow_execute and int(displayed["displayed_turn"] or turn) < turn:
             return self._execute_action(client_user_id, conv_id, kind, dict(displayed), user_message, turn)
+        if kind == "cancel" and any(
+            _NO_NEW_REQUEST.fullmatch(clause) for clause in re.split(r"[。.!！;；]", user_message)
+        ):
+            return {"success": False, "error_code": "new_request_declined",
+                    "error": self._t("您已要求不新建申请，因此未生成新的取消预览。",
+                                     "You asked to avoid a new request, so no new cancellation preview was created.")}
         return self._prepare_action(client_user_id, conv_id, kind, args, turn)
 
     def _prepare_action(self, client_user_id: str, conv_id: str, kind: str, args: Dict[str, Any],

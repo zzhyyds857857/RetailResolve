@@ -257,3 +257,42 @@ def test_preview_display_rolls_back_if_publication_fails(tmp_path, seed, monkeyp
     assert publish() == []
     assert store.active_pending("u", "c")[0]["status"] == "displayed"
     assert store.visible_history("u", "c")[-1]["content"] == prepared["display_text"]
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_closed_cancel_confirmation_requires_display_and_preserves_new_requests(tmp_path, seed, withdrawn):
+    from mcp_tools.retail_store import closed_cancel_confirmation
+
+    store = _store(tmp_path)
+    order, user = _order(seed, "pending")
+    order_id = order["order_id"]
+    args = {"order_id": order_id, "reason": "ordered by mistake"}
+    _bind(store, seed, user["user_id"])
+    preview = _prepare_and_display(store, "cancel_pending_order", args)
+    confirm = f"确认，按已展示详情取消订单 {order_id}。"
+    assert closed_cancel_confirmation(confirm, store.list_events("u", "c")) is None
+    store.begin_turn("u", "c")
+    if withdrawn:
+        assert store.cancel_pending("u", "c", "user_withdrawal", op_ids=[preview["op_id"]]) == 1
+        confirm = f"我确认按刚才已撤回的预览取消订单 {order_id}。请勿新建申请。"
+    else:
+        assert store.write_action("u", "c", "cancel_pending_order", args, YES)["action_status"] == "executed"
+
+    history = store.list_events("u", "c")
+    receipt = closed_cancel_confirmation(confirm, history)
+    assert receipt["op_id"] == preview["op_id"]
+    assert receipt["event_type"] == ("cancel_cancelled" if withdrawn else "cancel_executed")
+    assert closed_cancel_confirmation(confirm, store.list_events("u", "another")) is None
+    assert closed_cancel_confirmation(confirm.replace(order_id, "#W9999999"), history) is None
+    assert closed_cancel_confirmation(confirm+"另请取消另一单。", history) is None
+    assert closed_cancel_confirmation(confirm.replace("确认", "不确认"), history) is None
+    if withdrawn:
+        store.begin_turn("u", "c")
+        changed_args = {**args, "reason": "no longer needed"}
+        blocked = store.write_action("u", "c", "cancel_pending_order", changed_args, confirm)
+        assert blocked["error_code"] == "new_request_declined"
+        assert not store.active_pending("u", "c")
+        fresh = f"我现在重新申请取消订单 {order_id}，请先展示取消详情。"
+        assert closed_cancel_confirmation(fresh, history) is None
+        pending = store.write_action("u", "c", "cancel_pending_order", args, fresh)
+        assert pending["action_status"] == "pending_confirmation" and pending["op_id"] != preview["op_id"]

@@ -1037,3 +1037,29 @@ def test_guard_preserves_verified_compound_reply_for_different_operation_kinds()
     )
     assert guarded.text == draft
     assert guarded.record["findings"] == []
+
+
+def test_support_return_order_lookup_requires_target_or_user_locating_request():
+    from agents.agent_orchestrator import Request
+    from agents.retail_multi_agent import RetailBillingAgent, RetailGeneralAgent, RetailTechnicalAgent
+
+    tools = {name: object() for name in ("get_user_details", "get_order_details", "find_user_id_by_email",
+                                        "get_product_details")}
+    request = Request(message="我的邮箱是test@example.com。", user_id="local", conv_id="session",
+                      retail_support={"return_flow": {"status": "active"}})
+    for role in (RetailBillingAgent, RetailGeneralAgent):
+        agent = role(None, "test", language="zh", support_enabled=True)
+        agent.set_shared_tools(tools)
+        assert set(agent._tools_for_request(request)) == {"find_user_id_by_email", "get_product_details"}
+        assert "请用户提供订单号" in agent._build_system_prompt(request)
+        request.history = [{"role": "assistant", "content": "我不知道订单号"}]
+        assert "get_order_details" not in agent._tools_for_request(request)
+        request.history = [{"role": "user", "content": "我不知道订单号，请帮我找订单。"}]
+        assert "get_order_details" in agent._tools_for_request(request)
+        request.history = []
+        request.message = "请核对订单 #W1234567。"
+        assert "get_order_details" in agent._tools_for_request(request)
+        request.message = "我的邮箱是test@example.com。"
+    technical = RetailTechnicalAgent(None, "test", language="zh", support_enabled=True)
+    technical.set_shared_tools(tools)
+    assert set(technical._tools_for_request(request)) == {"get_product_details"}
