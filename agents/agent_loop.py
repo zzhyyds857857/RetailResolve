@@ -180,6 +180,13 @@ async def _run_tool_loop(
                                      "input_schema": s.input_schema} for s in tools.values()]
             for hook in hooks:
                 hook.pre_model(ctx, request)
+            compact = getattr(req, "compact_context", None)
+            ceiling = getattr(agent._client, "input_projection_ceiling", None)
+            if compact is not None and ceiling is not None:
+                compaction = compact(request, agent._client.project_input, ceiling)
+                if compaction:
+                    ctx.spans.append({"kind": "context_compaction", **compaction})
+                    live_events.emit("context", "request_compaction", **compaction)
             _dump_request(request, agent_name)
             t0 = time.monotonic()
             resp = await agent._client.messages.create(**request)

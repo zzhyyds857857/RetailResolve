@@ -1040,9 +1040,13 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     if config.context_mode == "compiled":
         from core.context_engine import ContextEngine, make_llm_summarizer
 
+        projection_ceiling = getattr(client, "input_projection_ceiling", None)
+        preserve_history = type(projection_ceiling) is int and projection_ceiling > 0
+        summarizer = None if preserve_history else make_llm_summarizer(
+            client.for_stage("compact", count_turn=True), config.model)
         context_engine = ContextEngine(
             store, language=language, budget_tokens=config.context_budget_tokens,
-            summarizer=make_llm_summarizer(client.for_stage("compact", count_turn=True), config.model),
+            summarizer=summarizer, preserve_history=preserve_history,
         )
 
     # 负责协调把很多不同的组件组合到了一起
