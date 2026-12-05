@@ -45,6 +45,42 @@ def test_refund_inquiry_roles_require_direct_account_receipt_answer(role_name, l
         assert "Uncertainty about timing or processor status alone does not answer whether it was credited" in prompt
 
 
+def test_refund_publication_keeps_multiple_amounts_paired_with_payment_methods():
+    from agents.retail_response_guard import constrain_response
+
+    first_method, second_method = "gift_card_1111111", "paypal_2222222"
+    payment_history = [
+        {"transaction_type": "payment", "amount": 100, "payment_method_id": first_method},
+        {"transaction_type": "refund", "amount": 12.25, "payment_method_id": first_method},
+        {"transaction_type": "refund", "amount": 7.50, "payment_method_id": second_method},
+    ]
+    order = {"order_id": "#W1000000", "user_id": "owner", "status": "cancelled",
+             "payment_history": payment_history}
+    receipt = {"success": True, "order": order, "refund_payment_methods": {
+        first_method: {"source": "gift_card"}, second_method: {"source": "paypal"},
+    }}
+    trace = {"tool_name": "get_order_details", "input": {"order_id": order["order_id"]},
+             "result_success": True, "result": receipt}
+
+    def check(text, trace=trace):
+        return constrain_response(
+            text, traces=[trace], events=[], pending_before=[], pending_after=[], turn=2,
+            bound_user_id=order["user_id"], claim_order_ids={order["order_id"]}, language="en",
+            user_message=f"Check the refund amount and method for order {order['order_id']}.",
+        )
+
+    correct = "Refund amount: 7.50 USD. Refund method: PayPal."
+    assert check(correct).text == correct
+    wrong = check("Refund amount: 12.25 USD. Refund method: PayPal.")
+    assert "unverified_refund_method" in wrong.record["findings"]
+    assert "12.25 USD.\nRefund method: gift card." in wrong.text
+    assert "7.50 USD.\nRefund method: PayPal." in wrong.text
+    checked_fallback = check(wrong.text)
+    assert checked_fallback.text == wrong.text and checked_fallback.record["findings"] == []
+    unidentified = check(correct, {**trace, "result": {**receipt, "order": {**order, "user_id": "another"}}})
+    assert "7.50" not in unidentified.text and "PayPal" not in unidentified.text
+
+
 def response(number, text=None, tool=None, usage=True):
     block = ({"type": "tool_use", "id": f"toolu_{number}", "name": tool[0], "input": tool[1]} if tool else
              {"type": "text", "text": text or "已核对。"})

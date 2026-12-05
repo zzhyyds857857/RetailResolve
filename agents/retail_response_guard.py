@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from agents.retail_refund_arrival import RefundArrival, refund_arrival_clauses
+from agents.retail_refund_arrival import RefundArrival, publication_arrival_clauses
+from agents.retail_refund_facts import check_refund_reply, refund_inquiry
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 
 
@@ -51,7 +52,7 @@ _HANDOFF = re.compile(
 _IDENTITY = re.compile(r"身份.{0,5}(?:已核实|已验证|核对成功)|已.{0,4}(?:核实|验证).{0,4}身份|identity.{0,10}(?:verified|confirmed)", re.I)
 _ORDER_ID = re.compile(r"#?W\d+", re.I)
 _STATUS = re.compile(r"(?:订单状态|order status)\s*(?:[:：]|为|是)\s*([^\n，。.,;；]+)", re.I)
-_AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
+_AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
 
 
 _ORDER_REF = r"(?<![A-Za-z0-9_#])#?W\d+(?![A-Za-z0-9_])"
@@ -354,6 +355,7 @@ def constrain_response(
     claim_order_ids: set[str] | None = None,
     request_plan: dict[str, Any] | None = None,
     plan_update: dict[str, Any] | None = None,
+    user_message: str = "",
 ) -> GuardedResponse:
     """输入仅限服务层选出的同会话本轮事实；开放语义仍需独立复核。"""
     started = time.perf_counter()
@@ -535,10 +537,13 @@ def constrain_response(
         if display:
             text = text.replace(display, "")
     kept: list[str] = []
+    refund_context = refund_inquiry(user_message) or bool(re.search(r"\brefund(?:ed|s)?\b", text, re.I))
     for clause in _semantic_units(text):
         issue = ""
         replacement = ""
-        for start, end, status in reversed(list(refund_arrival_clauses(clause))):
+        arrival_spans = {(start, end): status for start, end, status in
+                         publication_arrival_clauses(clause, refund_context=refund_context)}
+        for (start, end), status in sorted(arrival_spans.items(), reverse=True):
             if status >= RefundArrival.REVIEW:
                 findings.append("unverified_external_status")
                 safe = "Refund arrival has not been verified" if english else "退款到账尚未核实"
@@ -573,8 +578,9 @@ def constrain_response(
             kept.append(clause)
     text = "".join(kept).strip()
 
-    # 只核对明确带标签的金额／状态和订单标识，不凭数字出现就认定退款事实。
+    # Accept only successful, same-owner observations for the addressed order.
     orders: dict[str, dict[str, Any]] = {}
+    order_results: dict[str, dict[str, Any]] = {}
     for index, trace in enumerate(traces):
         if trace.get("tool_name") != "get_order_details" or not _ok(trace):
             continue
@@ -586,12 +592,19 @@ def constrain_response(
             findings.append("tool_order_mismatch")
             continue
         orders[str(order["order_id"])] = order
+        order_results[str(order["order_id"])] = trace["result"]
         facts.append({"kind": "order_read", "order_id": order["order_id"],
                       "source": trace.get("source", "tool_trace"), "trace_index": index, "status": order["status"]})
     known_ids = set(orders) | {p["order_id"] for p in pending_after + pending_before}
     known_ids |= {e["order_id"] for e in submitted}
     # 复述用户自己给出的订单号（例如拒绝访问他人订单时）不泄露信息；其状态与金额仍按订单记录核对。
     known_ids |= set(user_order_ids or ())
+    if not blocks:
+        text = check_refund_reply(
+            text, message=user_message, results=order_results, user_targets=claim_order_ids or set(),
+            reply_targets={_order_id(m.group()) for m in _ORDER_ID.finditer(text)},
+            english=english, findings=findings,
+        )
     units = _semantic_units(text)
     invalid_ids = {"#" + m.group().lstrip("#").upper()
                    for unit in units for m in _fact_matches(_ORDER_ID, unit)} - known_ids
@@ -690,7 +703,7 @@ def constrain_response(
         plan_reminder = bool(evidence or remaining)
         text = "\n\n".join(part for part in (text, evidence, remaining, question if question not in text else "") if part)
     return GuardedResponse(text=text, record={
-        "version": "u09.4", "changed": text != candidate,
+        "version": "u09.5", "changed": text != candidate,
         "mode": "controlled" if blocks else "checked",
         "findings": sorted(set(findings)), "facts": facts,
         "candidate_text": candidate,

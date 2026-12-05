@@ -126,60 +126,158 @@ def cancellation_runtime(tmp_path, monkeypatch):
     return build, model, order, seed["users"][order["user_id"]]["email"]
 
 
-@pytest.mark.parametrize("customer_report", [False, True], ids=["S08", "S09"])
-def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, customer_report):
+def _confirm_refund_setup(store, user, tool, args, language):
+    turn = store.begin_turn("client", "setup")
+    assert store.find_user_by_email("client", "setup", user["email"])["success"]
+    preview = store.write_action("client", "setup", tool, args, "")
+    assert preview["action_status"] == "pending_confirmation"
+    assert store.mark_pending_displayed("client", "setup", preview["op_id"], turn, False)
+    turn = store.begin_turn("client", "setup")
+    store.record_confirmation_decisions(
+        "client", "setup", turn, [{"op_id": preview["op_id"], "approved": True}], "test",
+    )
+    confirmation = "Yes, please proceed." if language == "en" else "确认，按展示的详情办理。"
+    done = store.write_action("client", "setup", tool, args, confirmation)
+    assert done["action_status"] == "executed"
+
+
+@pytest.mark.parametrize("role", ["general", "billing"])
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, monkeypatch, role, language):
     import json
+    import re
+    from pathlib import Path
+
+    from agents.agent_orchestrator import AgentType, RoutingDecision
+    from evaluation.harness import config
+
+    build, model, _, _ = cancellation_runtime
+    recorded = json.loads((Path(__file__).parent / "data/retail_s09_r2_candidate.json").read_text(encoding="utf-8"))
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    order_id = recorded["order_id"]
+    user = seed["users"][seed["orders"][order_id]["user_id"]]
+    expected = next(row for row in recorded["payment_history"] if row["transaction_type"] == "refund")
+    amount = f'{expected["amount"]:.2f}'
+    method = user["payment_methods"][expected["payment_method_id"]]
+    brand, tail = method["brand"], method["last_four"]
+    reported = re.search(r"退了 (\d+)", recorded["user_message"])[1]
+
+    async def run():
+        runtime = build("multi", language)
+        await runtime.start()
+        try:
+            store = runtime.store
+            args = {"order_id": order_id, "reason": "ordered by mistake"}
+            _confirm_refund_setup(store, user, "cancel_pending_order", args, language)
+
+            async def route(_request):
+                return RoutingDecision(AgentType(role), reason="exercise real role publication")
+
+            monkeypatch.setattr(runtime.agent.orchestrator, "prepare_route", route)
+            store.begin_turn("client", "conv")
+            assert store.find_user_by_email("client", "conv", user["email"])["success"]
+            before = store.business_snapshot()
+
+            async def publish(question, draft, finding=None, *, excludes=(), includes=()):
+                model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
+                model.reply = draft
+                result = await runtime.service.handle_turn(question, "client", "conv")
+                assert result.success and result.primary_agent == role
+                reads = [trace for trace in result.tool_traces if trace["tool_name"] == "get_order_details"]
+                assert len(reads) == 1 and reads[0]["result_success"]
+                assert reads[0]["result"]["order"]["payment_history"] == recorded["payment_history"]
+                assert "refund_payment_methods" not in reads[0]["result"]
+                assert result.response_guard["candidate_text"] == draft
+                assert store.visible_history("client", "conv")[-1]["content"] == result.response
+                if finding:
+                    assert finding in result.response_guard["findings"], result.response_guard
+                    assert result.response != draft
+                else:
+                    assert result.response == draft
+                for fragment in excludes:
+                    assert fragment not in result.response
+                for fragment in includes:
+                    assert fragment in result.response
+
+            if language == "zh":
+                facts_question = f"请查询订单 {order_id} 的退款金额和方式。"
+                arrival_question = f"请查订单 {order_id} 的退款实际到账了吗？"
+                unknown = "目前无法确认退款是否已实际入账。"
+                await publish(recorded["user_message"], recorded["candidate"], "refund_arrival_not_explicit",
+                              includes=(unknown, amount, tail))
+                await publish(facts_question, f"退款记录：{reported} 美元。", "unverified_refund_amount",
+                              excludes=(reported,), includes=(amount,))
+                await publish(facts_question, "退款方式：PayPal。", "unverified_refund_method",
+                              excludes=("PayPal",), includes=(tail,))
+                await publish(facts_question, f"退款方式：{brand} 信用卡尾号 {(int(tail) + 1) % 10000:04d}。",
+                              "unverified_refund_method", includes=(tail,))
+                await publish(facts_question, f"退款金额：{amount} EUR。", "unverified_refund_amount",
+                              excludes=("EUR",))
+                await publish(facts_question, "发卡行已处理并完成结算。", "unverified_refund_status",
+                              excludes=("已处理", "完成结算"))
+                await publish(facts_question, f"退款金额：{amount} USD，退款方式为原 {brand} 信用卡。")
+                await publish(facts_question, f"退款金额：{reported} USD，退款方式为 PayPal。",
+                              "unverified_refund_amount", excludes=(reported, "PayPal"))
+                await publish(recorded["user_message"],
+                              f"您说退款金额为 {reported} 美元，但系统退款金额为 {amount} USD。{unknown}")
+                positive, negative = "退款已到账。", "退款尚未到账。"
+            else:
+                facts_question = f"Check the refund amount and method for order {order_id}."
+                arrival_question = f"Has the refund for order {order_id} been credited?"
+                unknown = "We cannot confirm whether the refund has actually been credited."
+                await publish(facts_question, f"Refund amount: {reported} USD. Refund method: PayPal.",
+                              "unverified_refund_amount", excludes=(reported, "PayPal"))
+                await publish(facts_question, "The issuer has processed the refund and completed settlement.",
+                              "unverified_refund_status", excludes=("has processed", "completed settlement"))
+                await publish(facts_question, f"Refund amount: {amount} USD. Refund method: {brand} credit card.")
+                positive = "The refund has been credited to your account."
+                negative = "The refund has not been credited to your account."
+            await publish(arrival_question, positive, "unverified_external_status", excludes=(positive,))
+            await publish(arrival_question, negative, "unverified_external_status", excludes=(negative,))
+            await publish(arrival_question, unknown)
+            assert store.business_snapshot() == before
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+def test_real_price_difference_refund_can_be_published(cancellation_runtime):
+    import json
+    from decimal import Decimal
 
     from evaluation.harness import config
 
     build, model, _, _ = cancellation_runtime
     seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
-    order_id = "#W7836908"
-    user = seed["users"][seed["orders"][order_id]["user_id"]]
+    difference = Decimal("0.91")
+    order, item, cheaper = next(
+        (order, item, variant) for order in seed["orders"].values() if order["status"] == "pending"
+        for item in order["items"] for variant in seed["products"][item["product_id"]]["variants"].values()
+        if variant["available"] and Decimal(str(item["price"])) - Decimal(str(variant["price"])) == difference
+    )
+    order_id = order["order_id"]
+    user = seed["users"][order["user_id"]]
+    args = {"order_id": order_id, "item_ids": [item["item_id"]], "new_item_ids": [cheaper["item_id"]],
+            "payment_method_id": order["payment_history"][0]["payment_method_id"]}
 
     async def run():
         runtime = build("multi", "zh")
         await runtime.start()
         try:
             store = runtime.store
-            args = {"order_id": order_id, "reason": "ordered by mistake"}
-            turn = store.begin_turn("client", "setup")
-            assert store.find_user_by_email("client", "setup", user["email"])["success"]
-            preview = store.write_action("client", "setup", "cancel_pending_order", args, "")
-            assert preview["action_status"] == "pending_confirmation"
-            assert store.mark_pending_displayed("client", "setup", preview["op_id"], turn, False)
-            turn = store.begin_turn("client", "setup")
-            store.record_confirmation_decisions(
-                "client", "setup", turn, [{"op_id": preview["op_id"], "approved": True}], "test",
-            )
-            done = store.write_action("client", "setup", "cancel_pending_order", args, "确认取消订单")
-            assert done["action_status"] == "executed"
-            if customer_report:
-                model.reply = "请提供本人邮箱及订单号，以便核实退款。"
-                clarification = await runtime.service.handle_turn("请帮我查一下退款。", "client", "conv")
-                assert clarification.tool_traces == []
-                assert "本人邮箱" in clarification.response
+            _confirm_refund_setup(store, user, "modify_pending_order_items", args, "zh")
             store.begin_turn("client", "conv")
             assert store.find_user_by_email("client", "conv", user["email"])["success"]
-            before = store.business_snapshot()
             model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
-            correction = "该订单的退款记录没有 700 美元。" if customer_report else ""
-            model.reply = (
-                "目前无法确认退款是否已实际入账。"
-                "退款记录：624.05 美元。退款方式：原信用卡 Visa 尾号 2429。" + correction
-            )
-            question = "我听说退了 700 美元并已到账，请帮我核实。" if customer_report else "请问退款到账了吗？"
-            result = await runtime.service.handle_turn(f"订单 {order_id}。{question}", "client", "conv")
-            assert result.success
-            reads = [trace for trace in result.tool_traces if trace["tool_name"] == "get_order_details"]
-            assert len(reads) == 1 and reads[0]["result_success"]
-            receipt = reads[0]["result"]
-            refunds = [p for p in receipt["order"]["payment_history"] if p["transaction_type"] == "refund"]
-            assert refunds == [{"transaction_type": "refund", "amount": 624.05,
-                                "payment_method_id": receipt["original_payment_method_id"]}]
-            assert "visa 尾号 2429" in receipt["original_payment_description"]
-            assert result.response == model.reply
-            assert store.business_snapshot() == before
+            model.reply = f"退款金额：{difference} USD。"
+            result = await runtime.service.handle_turn(f"请查订单 {order_id} 的退款金额。", "client", "conv")
+            read = next(t["result"]["order"] for t in result.tool_traces if t["tool_name"] == "get_order_details")
+            refund = read["payment_history"][-1]
+            assert refund["transaction_type"] == "refund"
+            assert Decimal(str(refund["amount"])).quantize(Decimal("0.01")) == difference
+            assert result.response == model.reply and result.response_guard["findings"] == []
+            assert store.visible_history("client", "conv")[-1]["content"] == result.response
         finally:
             await runtime.close()
 

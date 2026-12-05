@@ -726,11 +726,14 @@ class RetailService:
                 session = self.store.list_events(client_user_id, conv_id)
                 bound_now = self.store.bound_user_id(client_user_id, conv_id)
                 checked = constrain_response(
-                    text, traces=list(traces) + self._order_evidence(client_user_id, conv_id, text, bound_now, pending_now),
+                    text, traces=list(traces) + self._order_evidence(
+                        client_user_id, conv_id, text, bound_now, pending_now, traces),
                     events=[e for e in session if int(e["event_id"]) > first_event_id],
                     pending_before=pending_before, pending_after=pending_now, turn=turn, bound_user_id=bound_now,
                     language=self.language, session_events=session,
                     user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
+                    claim_order_ids=self._mentioned_order_ids(message),
+                    user_message=message,
                     check_business_claims=False)
                 return list(checked.record.get("findings") or [])
 
@@ -914,7 +917,7 @@ class RetailService:
                         closed_confirmation["event_type"] == "cancel_executed" else new_events)
         guarded = constrain_response(
             text, traces=list(response.tool_traces or []) + self._order_evidence(
-                client_user_id, conv_id, text, current_bound_user, pending_after),
+                client_user_id, conv_id, text, current_bound_user, pending_after, response.tool_traces),
             events=guard_events,
             pending_before=pending_before, pending_after=pending_after, turn=turn,
             bound_user_id=current_bound_user,
@@ -924,6 +927,7 @@ class RetailService:
             language=self.language,
             request_plan=plan,
             plan_update=plan_update,
+            user_message=message,
         )
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
@@ -1167,7 +1171,7 @@ class RetailService:
                 texts += [b.get("text", "") for b in row["content"] if b.get("type") == "text"]
         return self._mentioned_order_ids("\n".join(text for text in texts if text))
 
-    def _order_evidence(self, client_user_id, conv_id, text, bound_user_id, pending):
+    def _order_evidence(self, client_user_id, conv_id, text, bound_user_id, pending, tool_traces=()):
         """回复中提到的本人订单以业务库当前记录作为核对证据。
 
         完整历史下模型会引用前几轮已读取的订单而不再重复查询；守卫若只认本轮工具结果，
@@ -1177,9 +1181,12 @@ class RetailService:
             return []
         ids = self._mentioned_order_ids(text)
         ids |= {str(p.get("order_id")) for p in pending or [] if p.get("order_id")}
+        ids |= {str(trace["input"]["order_id"]) for trace in tool_traces or ()
+                if trace.get("tool_name") == "get_order_details" and trace.get("result_success") is True
+                and (trace.get("input") or {}).get("order_id")}
         evidence = []
         for order_id in sorted(i for i in ids if i):
-            result = self.store.get_order_details(client_user_id, conv_id, order_id)
+            result = self.store.get_order_details(client_user_id, conv_id, order_id, include_refund_methods=True)
             if result.get("success"):
                 evidence.append({"tool_name": "get_order_details", "input": {"order_id": order_id},
                                  "success": True, "result_success": True, "result": result,

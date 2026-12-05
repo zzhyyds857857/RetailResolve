@@ -1550,6 +1550,8 @@ class RetailStore:
         client_user_id: str,
         conv_id: str,
         order_id: str,
+        *,
+        include_refund_methods: bool = False,
     ) -> Dict[str, Any]:
         normalized = normalize_order_id(order_id)
         try:
@@ -1579,6 +1581,16 @@ class RetailStore:
             "",
         )
         original = (user.get("payment_methods") or {}).get(original_id, {})
+        refund_methods = {}
+        if include_refund_methods:
+            methods = user.get("payment_methods") or {}
+            for entry in history:
+                method_id = entry.get("payment_method_id")
+                method = methods.get(method_id)
+                if entry.get("transaction_type") == "refund" and method:
+                    refund_methods[method_id] = {
+                        key: method[key] for key in ("source", "brand", "last_four") if key in method
+                    }
         return {
             "success": True,
             "order": order,
@@ -1589,6 +1601,7 @@ class RetailStore:
             )
             if original_id
             else "",
+            **({"refund_payment_methods": refund_methods} if include_refund_methods else {}),
         }
 
     def get_product_details(
