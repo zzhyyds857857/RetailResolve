@@ -21,6 +21,30 @@ from evaluation.retail_support_v2_agent import STEP_QUERY
 from evaluation.retail_ledger import RetailLedger
 
 
+@pytest.mark.parametrize(("role_name", "language"), [
+    ("general", "zh"), ("billing", "zh"), ("general", "en"), ("billing", "en"),
+])
+def test_refund_inquiry_roles_require_direct_account_receipt_answer(role_name, language):
+    from agents.agent_orchestrator import Request
+    from agents.retail_multi_agent import RetailBillingAgent, RetailGeneralAgent
+
+    role = {"general": RetailGeneralAgent, "billing": RetailBillingAgent}[role_name]
+    agent = role(None, "scripted", language=language)
+    prompt = agent._build_system_prompt(Request("Refund status?", "client", "conversation"))
+    if language == "zh":
+        assert "以已核实的本人订单中的退款记录为准" in prompt
+        assert "支付历史中的退款条目只证明该笔退款已登记" in prompt
+        assert "只有直接证据支持时，才说明退款正在处理、渠道已处理、结算已完成或用户账户已入账" in prompt
+        assert "在结论中单独说明“目前无法确认退款是否已实际入账”" in prompt
+        assert "仅交代到账时间或渠道处理状态未知，仍未回答是否入账" in prompt
+    else:
+        assert "recorded refund amount and payment method to correct any conflicting customer report" in prompt
+        assert "A refund entry establishes registration only" in prompt
+        assert "receipt in the customer's account only with direct evidence" in prompt
+        assert "I cannot confirm whether the refund has been credited to your account." in prompt
+        assert "Uncertainty about timing or processor status alone does not answer whether it was credited" in prompt
+
+
 def response(number, text=None, tool=None, usage=True):
     block = ({"type": "tool_use", "id": f"toolu_{number}", "name": tool[0], "input": tool[1]} if tool else
              {"type": "text", "text": text or "已核对。"})

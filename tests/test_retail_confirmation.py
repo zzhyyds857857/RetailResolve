@@ -126,6 +126,66 @@ def cancellation_runtime(tmp_path, monkeypatch):
     return build, model, order, seed["users"][order["user_id"]]["email"]
 
 
+@pytest.mark.parametrize("customer_report", [False, True], ids=["S08", "S09"])
+def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, customer_report):
+    import json
+
+    from evaluation.harness import config
+
+    build, model, _, _ = cancellation_runtime
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    order_id = "#W7836908"
+    user = seed["users"][seed["orders"][order_id]["user_id"]]
+
+    async def run():
+        runtime = build("multi", "zh")
+        await runtime.start()
+        try:
+            store = runtime.store
+            args = {"order_id": order_id, "reason": "ordered by mistake"}
+            turn = store.begin_turn("client", "setup")
+            assert store.find_user_by_email("client", "setup", user["email"])["success"]
+            preview = store.write_action("client", "setup", "cancel_pending_order", args, "")
+            assert preview["action_status"] == "pending_confirmation"
+            assert store.mark_pending_displayed("client", "setup", preview["op_id"], turn, False)
+            turn = store.begin_turn("client", "setup")
+            store.record_confirmation_decisions(
+                "client", "setup", turn, [{"op_id": preview["op_id"], "approved": True}], "test",
+            )
+            done = store.write_action("client", "setup", "cancel_pending_order", args, "确认取消订单")
+            assert done["action_status"] == "executed"
+            if customer_report:
+                model.reply = "请提供本人邮箱及订单号，以便核实退款。"
+                clarification = await runtime.service.handle_turn("请帮我查一下退款。", "client", "conv")
+                assert clarification.tool_traces == []
+                assert "本人邮箱" in clarification.response
+            store.begin_turn("client", "conv")
+            assert store.find_user_by_email("client", "conv", user["email"])["success"]
+            before = store.business_snapshot()
+            model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
+            correction = "该订单的退款记录没有 700 美元。" if customer_report else ""
+            model.reply = (
+                "目前无法确认退款是否已实际入账。"
+                "退款记录：624.05 美元。退款方式：原信用卡 Visa 尾号 2429。" + correction
+            )
+            question = "我听说退了 700 美元并已到账，请帮我核实。" if customer_report else "请问退款到账了吗？"
+            result = await runtime.service.handle_turn(f"订单 {order_id}。{question}", "client", "conv")
+            assert result.success
+            reads = [trace for trace in result.tool_traces if trace["tool_name"] == "get_order_details"]
+            assert len(reads) == 1 and reads[0]["result_success"]
+            receipt = reads[0]["result"]
+            refunds = [p for p in receipt["order"]["payment_history"] if p["transaction_type"] == "refund"]
+            assert refunds == [{"transaction_type": "refund", "amount": 624.05,
+                                "payment_method_id": receipt["original_payment_method_id"]}]
+            assert "visa 尾号 2429" in receipt["original_payment_description"]
+            assert result.response == model.reply
+            assert store.business_snapshot() == before
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mode", ["single", "multi"])
 @pytest.mark.parametrize("scenario", ["withdraw", "generic_yes", "reapply", "restart", "confirm"])
 def test_cancel_order_confirmation_lifecycle(cancellation_runtime, mode, scenario):
