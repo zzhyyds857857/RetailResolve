@@ -1,6 +1,6 @@
 # 系统架构
 
-RetailResolve 是一套本地虚构零售售后沙箱。模型负责理解、规划和调用工具，订单与会话事实落在 SQLite。这里以冻结版本 `fe70075f` 描述当前实现。启用条件见[配置矩阵](CONFIGURATION.md)。
+RetailResolve 是一套本地虚构零售售后沙箱。模型负责理解、规划和调用工具，订单与会话事实落在 SQLite。文档以 PR #59 合并后的[业务基线](TEST_REPORT.md#最终业务基线)描述当前实现。启用条件见[配置矩阵](CONFIGURATION.md)。
 
 ```mermaid
 flowchart LR
@@ -41,6 +41,7 @@ flowchart LR
 - [RetailService](../agents/retail_agent.py) 负责回合开始、确认与任务状态、上下文准备、守卫和发布。[RetailWorkflow](../agents/retail_workflow.py) 组织节点、等待与恢复。被打断的回合通过已保存证据核对。
 - SQLite 业务库记录绑定身份、待办、确认决定、操作和公开历史。LangGraph checkpoint 编排下一步。二者承担不同职责，业务事务以 SQLite 为准。
 - stdio MCP 子进程使用同一沙箱业务数据库。模型的工具参数经过运行时和服务端核验。只读商品资料、客户私有数据和写工具分别受角色及身份约束。 [工具与事务](TOOL_SECURITY.md)
+- 已识别的退款事实查询在服务端汇合到确定性发布。目标来自绑定用户的可信订单，登记金额和渠道来自业务库。 [退款事实发布](TOOL_SECURITY.md#退款事实发布)
 - Redis 和 Chroma 为可选 Memory/知识路径提供存储。Profile 与 Task Facts 的更新和可见范围各有独立规则。 [上下文和记忆](CONTEXT_MEMORY.md) · [检索](RAG_DESIGN.md)
 - 工具、模型、节点、预算与发布共有运行事件，Web 通过 SSE 呈现。普通 API 提供 `/health`、`/monitor`、`/trace/tools`、`/trace/tool/{request_id}` 与 `/metrics`，实际内容随运行时和事件可用性而变。回合的服务端发布边界是持久化回复，浏览器收讫需要单独证明。 [事件实现](../monitor/live_events.py) · [零售监控](../monitor/retail_metrics.py)
 

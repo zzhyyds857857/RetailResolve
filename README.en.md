@@ -61,11 +61,13 @@ Web live sessions use a fixed lightweight retail profile. The standard API and C
 | Design | Purpose and implementation |
 | --- | --- |
 | Agent Loop and LangGraph | The loop exchanges model and tool results. LangGraph handles turn state, confirmation interrupts, and recovery. [Agent design](docs/AGENT_DESIGN.md) |
-| Role collaboration and Request Plan | General, Technical, Billing, and Escalation have distinct responsibilities. Goal IDs and verified order events keep separate requests associated. [Routing and planning](docs/AGENT_DESIGN.md#langgraph-与角色协作) |
+| Role collaboration and Request Plan | General handles ordinary inquiries, Technical handles limited troubleshooting, Billing handles after-sales transactions, and Escalation records simulated handoffs. Request Plan tracks separate goals using order ownership and business events. [Routing and planning](docs/AGENT_DESIGN.md#langgraph-与角色协作) |
 | Dynamic Skill and context | Skills supply applicable operation rules on demand. Compiled context preserves tool exchanges and isolates private data from Technical. [Context](docs/CONTEXT_MEMORY.md) |
 | MCP, confirmation, and idempotency | Local MCP checks identity, ownership, action state, and confirmation. Withdrawal invalidates an operation. An unknown write result stops automatic resending. [Tool security](docs/TOOL_SECURITY.md) |
-| RAG, Memory, Profile, and Task Facts | Dense, BM25, Hybrid, and Qwen reranking supply applicable evidence. Conversation memory, profiles, and stated facts have separate scopes. [RAG](docs/RAG_DESIGN.md) · [Context and Memory](docs/CONTEXT_MEMORY.md) |
+| RAG, Memory, Profile, and Task Facts | Optional hybrid retrieval merges dense and BM25 candidates with RRF and can use Qwen reranking. Redis working memory, profiles, and stated facts have separate scopes. [RAG](docs/RAG_DESIGN.md) · [Context and Memory](docs/CONTEXT_MEMORY.md) |
 | Response Guard and Publish Revision | Published claims are checked against tool results, visible previews, and business events. Configured triggers can request one budgeted revision. [Publication checks](docs/TOOL_SECURITY.md#response-guard-与-publish-revision) |
+| Deterministic context compaction | With compiled context and a client-supplied input projection ceiling, oversized requests can omit repeated historical snapshot fields while preserving current state and business evidence. [Trigger and scope](docs/CONTEXT_MEMORY.md#请求压力下的确定性精简) |
+| Deterministic refund publication | The service uses the bound user’s verified order and SQLite refund records to publish the registered amount, verified payment method if available, and unconfirmed receipt status. [Refund publication](docs/TOOL_SECURITY.md#退款事实发布) |
 | Observability and Eval | The workbench streams steps, calls and SQLite snapshots. The evaluation harness separates scenario slots, usage, state, and scoring. [Evaluation methods](evaluation/README.md) |
 
 ### Two-phase writes
@@ -145,9 +147,17 @@ The full optional RAG/Memory configuration needs Redis, HTTP Chroma, MiniLM, and
 
 ## Validation
 
-The product is frozen at `fe70075f321d687335f6a0fbc11d2db87c9bd788`, Git Tree `dec032586ca2b02195ffc08c1af228f7b028a8fa`. Full offline pytest on candidate `24f605e` recorded **573 passed, 27 skipped, 0 failed**. GitHub CI runs a six-module asset-free subset. The final real-model batch on `860145b` recorded **L3 FAIL, L2 NOT_RUN, L1 NOT_RUN**. L3 verified Hybrid retrieval, reranking, troubleshooting handoff, and the empty-argument account read. An extra order lookup fell outside the fixed scenario, so the run stopped before MCP forwarding. The earlier batch recorded **L1 PASS, L2 PARTIAL, L3 FAIL**. [Results and revisions](docs/TEST_REPORT.md) · [Coverage matrix](docs/TEST_MATRIX.md) · [CI definition](.github/workflows/offline.yml)
+The accepted business code is `8f364f130771493f45f1e86dc4c3e6d6d46738c1`, Git Tree `8d71facfdeba2e6066e94925e0b66cc9a123d771`.
 
-The final return flow, final L2/L1, full official τ², real payments and fulfillment, and production load remain unverified. The project is designed for a trusted local sandbox. [Evaluation boundaries](evaluation/README.md)
+| Verification | Result |
+| --- | --- |
+| PR #59 full offline pytest | **616 passed, 27 skipped, 0 failed**. Targeted offline regression recorded 264 passed, 17 skipped, 0 failed. |
+| PR #59 post-merge GitHub Offline CI | Six-module, asset-free subset: **203 passed, 10 skipped**. [Run](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
+| Historical V3 custom Chinese repeatability evaluation | **26/36 strict passes (72.22%)**, with all three runs passing for 7/12 scenario types. |
+| Historical PR #58 targeted real-model evaluation | **11/15 strict passes**, with 15/15 sessions and 51/51 turns completed. S12, S05, and S06 each passed 3/3. |
+| PR #59 real-model refund smoke | **2/2**. Both colloquial questions kept the verified order and published its local refund record with receipt explicitly unconfirmed. |
+
+The sandbox uses synthetic retail data. Cancellations and return requests change local business state. Refund records establish local registration only. External processor acknowledgments, independent external refund IDs, and links to original payment transactions are unavailable. Deterministic publication applies to recognized refund fact queries, including the two added utterances and their punctuation variants. Production deployment, high concurrency, and external transactions remain untested. Each evaluation is reported against its own revision. [Test report](docs/TEST_REPORT.md#最终业务基线) · [Historical results](evaluation/RESULTS.md#自建中文真实模型重复性与专项评测) · [Evidence index](docs/EVIDENCE_INDEX.md)
 
 ## Documentation
 

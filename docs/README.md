@@ -24,10 +24,10 @@
 
 ## 最终收尾
 
-- [测试总报告](TEST_REPORT.md#最终收尾与真实结果) 记录最终真实补测、完整离线回归、执行版本与历史原始评分。
+- [最终业务基线](TEST_REPORT.md#最终业务基线) 记录当前完整离线回归及版本。[历史补测](TEST_REPORT.md#最终收尾与真实结果)保留原始判定。
 - [功能覆盖矩阵](TEST_MATRIX.md) 区分真实独立验证、运行过、离线验证、部分验证和未验证。
 - [测试运行手册](TEST_RUNBOOK.md) 区分当前复现入口与历史作业方案。
-- [评测方法](../evaluation/README.md) · [历史结果](../evaluation/RESULTS.md) · [公开证据索引](EVIDENCE_INDEX.md)。
+- [评测方法](../evaluation/README.md) · [历版评测与最终冒烟](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测) · [公开证据索引](EVIDENCE_INDEX.md)。
 
 ## 历史与工程证据
 

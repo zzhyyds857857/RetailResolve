@@ -61,11 +61,13 @@ Web 实时会话固定使用轻量零售配置。普通 API 和 CLI 使用环境
 | 设计 | 解决的问题与实现入口 |
 | --- | --- |
 | Agent Loop 与 LangGraph | Loop 处理模型和工具往返。LangGraph 编排回合、待确认中断和结果恢复。 [Agent 设计](docs/AGENT_DESIGN.md) |
-| 角色协作与 Request Plan | General、Technical、Billing、Escalation 分担任务。目标独立编号，用订单归属和业务事件推进。 [角色与计划](docs/AGENT_DESIGN.md#langgraph-与角色协作) |
+| 角色协作与 Request Plan | General 负责常规查询，Technical 负责有限排障，Billing 处理售后交易，Escalation 记录模拟交接。Request Plan 分目标跟踪，按订单归属及业务事件推进。 [角色与计划](docs/AGENT_DESIGN.md#langgraph-与角色协作) |
 | 动态 Skill 与上下文 | 按需加载操作规则并校验加载状态。compiled 上下文保留工具往返，并隔离 Technical 的私有数据。 [上下文](docs/CONTEXT_MEMORY.md) |
 | MCP、确认和幂等 | stdio MCP 核对身份、归属、操作指纹与确认。定向撤回使旧操作失效。未知结果阻止自动重发，后续使用持久记录核对。 [工具安全](docs/TOOL_SECURITY.md) |
-| RAG、Memory、Profile 与 Task Facts | Dense、BM25、Hybrid 及 Qwen 重排用于适用证据。会话历史、画像和用户事实按独立范围维护。 [检索](docs/RAG_DESIGN.md) · [记忆](docs/CONTEXT_MEMORY.md) |
+| RAG、Memory、Profile 与 Task Facts | 可选 Hybrid 以 RRF 融合向量检索与 BM25，可接 Qwen 重排。Redis 工作记忆、画像和用户事实各自管理会话范围。 [检索](docs/RAG_DESIGN.md) · [记忆](docs/CONTEXT_MEMORY.md) |
 | Response Guard 与 Publish Revision | 以工具结果、可见预览和业务事件校验回复。触发条件满足时可请求一次预算内修订。 [发布约束](docs/TOOL_SECURITY.md#response-guard-与-publish-revision) |
+| 确定性上下文精简 | compiled 模式且客户端提供输入预测上限时，超限请求可省略旧快照中的重复状态字段，保留业务证据及当前状态。 [触发条件](docs/CONTEXT_MEMORY.md#请求压力下的确定性精简) |
+| 确定性退款发布 | 读取绑定用户的可信订单和 SQLite 退款记录，生成登记金额、可核实渠道及到账未知说明。 [退款事实发布](docs/TOOL_SECURITY.md#退款事实发布) |
 | 可观察性与 Eval | 工作台以 SSE 展示节点、模型、工具和 SQLite 快照。评测 harness 以独立槽位核对用量、状态及判据。 [评测方法](evaluation/README.md) |
 
 ### 两阶段写操作
@@ -147,13 +149,17 @@ uv run --locked python -m api.main --cli
 
 ## 验收状态
 
-产品冻结于 `fe70075f321d687335f6a0fbc11d2db87c9bd788`，Tree 为 `dec032586ca2b02195ffc08c1af228f7b028a8fa`。完整离线评测在 `24f605e` 候选记录 **573 passed、27 skipped、0 failed**。现有 GitHub CI 运行六个模块的资产无关子集。最终真实补测在 `860145b` 记录 **L3 FAIL、L2 NOT_RUN、L1 NOT_RUN**。L3 有 Hybrid、重排、排障交接及空参账户读取的实证，因固定场景之外的订单查询在 MCP 转发前终止。此前真实补评为 **L1 PASS、L2 PARTIAL、L3 FAIL**。 [版本和结果](docs/TEST_REPORT.md) · [覆盖等级](docs/TEST_MATRIX.md) · [CI 定义](.github/workflows/offline.yml)
+业务代码基线为 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。
 
-真实退货闭环、最终 L2/L1、完整官方 τ²、实际支付与履约以及生产负载仍缺最终验证。项目以可信本地沙箱方式使用。 [验证口径](evaluation/README.md)
+| 验证范围 | 结果 |
+| --- | --- |
+| PR #59 完整离线 pytest | **616 passed、27 skipped、0 failed**。定向离线回归 264 passed、17 skipped、0 failed。 |
+| PR #59 合并后 GitHub Offline CI | 六模块资产无关子集 **203 passed、10 skipped**。[运行记录](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
+| 历史 V3 自建中文重复性评测 | **26/36 严格通过（72.22%）**，7/12 类场景三次均通过。 |
+| 历史 PR #58 定向真实模型 | **11/15 严格通过**，完成 15/15 会话及 51/51 轮。S12、S05、S06 各 3/3。 |
+| PR #59 真实模型退款冒烟 | **2/2**。两种口语追问均沿用已核验订单，发布本地退款登记并说明实际到账无法确认。 |
 
-### 历史验证与评测
-
-早期 OrderWeave τ²、分阶段离线回归、正式中文 C01/C03 和公开录制各有独立执行版本及分母。 [历史归档](evaluation/RESULTS.md) · [测试总报告](docs/TEST_REPORT.md)
+项目使用合成零售数据。取消和退货申请只改变本地业务状态。退款记录只支持本地登记核验，外部支付回执、独立外部退款流水号及原付款流水关联均未接入。确定性发布适用于已识别的退款事实查询。两个新增口语入口及其标点变化属于有限覆盖，生产部署、高并发和外部交易未实测。不同批次按各自版本报告。 [测试总报告](docs/TEST_REPORT.md#最终业务基线) · [历史成绩](evaluation/RESULTS.md#自建中文真实模型重复性与专项评测) · [证据索引](docs/EVIDENCE_INDEX.md)
 
 ## 相关文档
 
