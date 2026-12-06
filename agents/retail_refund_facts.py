@@ -45,6 +45,7 @@ _REFERENCE = re.compile(r"那(?:笔|个|张|一笔)?订单|那(?:单|笔)|这(?:
                         r"\b(?:that|this|the same|previous) (?:order|refund|one)\b", re.I)
 _SHORT_FOLLOWUP = re.compile(r"(?:刚才的?)?(?:那(?:笔订单|笔|单)|这(?:笔订单|笔|单))(?:呢|怎么样)?[？?。!]*"
                              r"|(?:and )?(?:that|the same|this) (?:order|refund|one)[?.!]*", re.I)
+_COLLOQUIAL_REFUND_RECEIPT = re.compile(r"(?:那笔退款到了吗|我的钱退回来了吗)[?。.!]*")
 _NEW_TARGET = re.compile(r"另(?:一|外)|其他订单|\b(?:another|different|other) order\b", re.I)
 _PARTS = re.compile(r"[。！？!?；;，,\n]|\s+\band\b\s+|另外|同时|顺便|并且", re.I)
 _CONTACT = re.compile(r"(?:我的邮箱(?:是|为)?|(?:my )?email(?: is)?\s*:?\s*)?[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}[。.!]?", re.I)
@@ -67,6 +68,8 @@ class RefundQuery:
 def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> RefundQuery | None:
     """Recognize supported lookup requests from customer text and server context only."""
     text = unicodedata.normalize("NFKC", message).strip()
+    if _COLLOQUIAL_REFUND_RECEIPT.fullmatch(text):
+        return RefundQuery(frozenset(), follow_up=True)
     prior = bool(previous.get("refund_query_pending") or previous.get("refund_focus"))
     parts = _PARTS.split(text)
     inquiries = [part for part in parts if (

@@ -87,12 +87,29 @@ def test_refund_projection_preserves_rows_and_rejects_invalid_amounts(english):
 @pytest.mark.parametrize("message", [
     "退款通常走什么流程？", "取消前预计能退多少？", "请取消订单 #W1000000，我能退多少？",
     "如果取消订单 #W1000000，能退款多少钱？",
+    "快递到了吗？", "请确认取消订单 #W1000000。", "请撤回订单 #W1000000 的取消申请。",
     "What is the refund policy?", "If I cancel order #W1000000, what is the estimated refund?",
 ])
 def test_policy_and_prospective_refund_are_not_record_lookups(message):
     from agents.retail_refund_facts import refund_query
 
     assert refund_query(message, previous={}) is None
+    assert refund_query(message, previous={"refund_focus": "#W1000000", "refund_query_order": "#W1000000"}) is None
+
+
+@pytest.mark.parametrize("message", ["那笔退款到了吗？", "我的钱退回来了吗？"])
+def test_colloquial_refund_receipt_requires_a_conflict_free_same_owner_target(message):
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import RefundQuery, refund_query
+
+    previous = {"refund_focus": "#W1000000", "refund_focus_owner": "owner"}
+    query = refund_query(message, previous=previous)
+    assert query == refund_query(message, previous={}) == RefundQuery(frozenset(), follow_up=True)
+    target = RetailService._refund_target
+    assert target(query, previous, "owner", [], None) == "#W1000000"
+    assert target(query, {}, "owner", [], None) is None
+    assert target(query, previous, "different_owner", [], None) is None
+    assert target(query, previous, "owner", [{"order_id": "#W1000001"}], None) is None
 
 
 def test_mixed_refund_query_keeps_confirmed_operation_and_server_preview():

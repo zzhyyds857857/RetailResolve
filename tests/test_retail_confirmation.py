@@ -229,9 +229,14 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
                            else f"Check the order status for {order_id}.")
             ordinary_read = "已核对订单。" if language == "zh" else "I checked the order."
             assert await publish(fact_lookup, ordinary_read, projected=False) == ordinary_read
-            assert store.last_response_guard("client", "conv")["refund_focus"] == order_id
+            prior = store.last_response_guard("client", "conv")
+            assert prior["refund_focus"] == order_id and "refund_query_order" not in prior
             followup = "那笔订单到账了吗？" if language == "zh" else "Has the refund for that order been credited?"
-            from_verified_read = await publish(followup, malicious, tool_target=other)
+            false_arrival = "退款资金已经划入您的信用卡账户。"
+            if language == "zh":
+                from_verified_read = await publish("那笔退款到了吗？", false_arrival, tool_target=other)
+            else:
+                from_verified_read = await publish(followup, malicious, tool_target=other)
             canonical = await publish(question(order_id), malicious, tool_target=other)
             assert from_verified_read == canonical
             assert order_id in canonical and other not in canonical and reported not in canonical
@@ -241,6 +246,12 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
                          else "We cannot confirm whether the refund has actually been credited.")
             assert canonical.startswith(no_status)
 
+            if language == "zh":
+                assert store.last_response_guard("client", "conv")["refund_query_order"] == order_id
+                events_before = store.list_events("client", "conv")
+                assert await publish("我的钱退回来了吗？", false_arrival, tool_target=other) == canonical
+                assert await publish("那笔退款金额是多少？", malicious, tool_target=other) == canonical
+                assert store.list_events("client", "conv") == events_before
             assert await publish(followup, malicious, tool_target=other) == canonical
 
             ambiguous = (f"请查 {order_id} 和 {other} 的退款。" if language == "zh"
@@ -248,6 +259,8 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
             unclear = await publish(ambiguous, malicious, tool_target=other)
             assert amount not in unclear and order_id not in unclear and other not in unclear
             assert ("订单号" if language == "zh" else "order ID") in unclear
+            if language == "zh":
+                assert await publish("我的钱退回来了吗？", false_arrival, tool_target=other) == unclear
 
             switched = await publish(question(other), recorded["candidate"], tool_target=order_id)
             assert other in switched and order_id not in switched and amount not in switched
