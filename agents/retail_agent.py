@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -34,9 +35,10 @@ from agents.retail_support import (
 )
 from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, retail_tool_scope, retail_tools
 from agents.retail_hooks import single_agent_hooks
+from agents.retail_refund_facts import order_ids as refund_order_ids, refund_query, render_refund
 from agents.retail_response_guard import constrain_response
 from evaluation.retail_budget import BudgetExceeded, TurnRequestLimitExceeded
-from mcp_tools.retail_store import RetailStore, SupportStateError, closed_cancel_confirmation, withdrawal_targets
+from mcp_tools.retail_store import RetailStore, RetailStoreError, SupportStateError, closed_cancel_confirmation, withdrawal_targets
 from monitor import live_events
 from monitor.retail_metrics import observe_request
 
@@ -453,7 +455,7 @@ class RetailService:
             return
         from agents.retail_confirmation import classify_confirmations
 
-        history = self.store.visible_history(client_user_id, conv_id)
+        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "confirmation_judge", pending=[p.get("op_id") for p in displayed]) as live:
             decisions = await classify_confirmations(self.confirmation_client, self.confirmation_model,
@@ -471,7 +473,7 @@ class RetailService:
         facts, processed = self.store.task_facts(client_user_id, conv_id)
         if processed >= turn:
             return {"skipped": "already_processed"}
-        history = self.store.visible_history(client_user_id, conv_id)
+        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "task_facts") as live:
             ops = await extract(self.fact_client, self.confirmation_model, facts, previous, message)
@@ -493,7 +495,7 @@ class RetailService:
         plan, processed = self.store.request_plan(client_user_id, conv_id)
         if processed >= turn:
             return {"error": "plan_turn_invalid"}
-        history = self.store.visible_history(client_user_id, conv_id)
+        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "request_plan") as live:
             ops = await extract(self.plan_client, self.confirmation_model, plan, previous, message)
@@ -536,6 +538,7 @@ class RetailService:
         turn = self.store.begin_turn(client_user_id, conv_id)
         memory_error = ""
         pending_before = self.store.active_pending(client_user_id, conv_id)
+        previous_refund, query = self._refund_context(message, client_user_id, conv_id, turn, pending_before)
         target_ids = withdrawal_targets(message, pending_before)
         withdrawal = None
         if target_ids is not None:
@@ -638,7 +641,7 @@ class RetailService:
         from core.retail_semantic_router import task_view, visible_history
 
         context_text = ""
-        history = self.store.visible_history(client_user_id, conv_id) or visible_history(support_record)
+        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False) or visible_history(support_record)
         if self.memory is not None:
             try:
                 memory_context = await self.memory.get_context(
@@ -719,7 +722,7 @@ class RetailService:
             request.retail_plan_check = check_plan_write
             if plan_update.get("error"):
                 live_events.emit("check", "request_plan_unavailable", turn=turn, reason=plan_update["error"])
-        if self.publish_revision:
+        if self.publish_revision and query is None:
             def publish_check(text, traces):
                 # Keep the existing revision trigger set. New checks run on the final reply only.
                 pending_now = self.store.active_pending(client_user_id, conv_id)
@@ -733,7 +736,6 @@ class RetailService:
                     language=self.language, session_events=session,
                     user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
                     claim_order_ids=self._mentioned_order_ids(message),
-                    user_message=message,
                     check_business_claims=False)
                 return list(checked.record.get("findings") or [])
 
@@ -789,6 +791,7 @@ class RetailService:
             "turn": turn,
             "memory_error": memory_error,
             "pending_before": pending_before,
+            "refund_context": (previous_refund, query),
             "withdrawal": withdrawal,
             "closed_confirmation": closed_confirmation,
             "support_record": support_record,
@@ -915,9 +918,29 @@ class RetailService:
         closed_confirmation = context.get("closed_confirmation")
         guard_events = ([closed_confirmation] if closed_confirmation and
                         closed_confirmation["event_type"] == "cancel_executed" else new_events)
+        prior_refund, query = context["refund_context"] if "refund_context" in context else self._refund_context(
+            message, client_user_id, conv_id, turn, pending_before)
+        refund_reply = None
+        traces = list(response.tool_traces or [])
+        if query is not None:
+            target = self._refund_target(query, prior_refund, current_bound_user, pending_after, plan)
+            result = None
+            if target and current_bound_user:
+                try:
+                    read = self.store.get_order_details(client_user_id, conv_id, target, include_refund_methods=True)
+                    order = read.get("order") or {}
+                    if read.get("success") and (order.get("order_id"), order.get("user_id")) == (
+                        target, current_bound_user
+                    ):
+                        result = read
+                except (sqlite3.Error, RetailStoreError, json.JSONDecodeError):
+                    logger.warning("Unable to read the scoped refund order", exc_info=True)
+            refund_reply = render_refund(bound=bool(current_bound_user), target=target,
+                                         result=result, english=self.language == "en",
+                                         include_order_status=query.include_order_status)
         guarded = constrain_response(
-            text, traces=list(response.tool_traces or []) + self._order_evidence(
-                client_user_id, conv_id, text, current_bound_user, pending_after, response.tool_traces),
+            text, traces=traces if refund_reply is not None else traces + self._order_evidence(
+                client_user_id, conv_id, text, current_bound_user, pending_after, traces),
             events=guard_events,
             pending_before=pending_before, pending_after=pending_after, turn=turn,
             bound_user_id=current_bound_user,
@@ -927,8 +950,17 @@ class RetailService:
             language=self.language,
             request_plan=plan,
             plan_update=plan_update,
-            user_message=message,
+            refund_reply=refund_reply,
         )
+        focus = refund_reply.order_id if refund_reply is not None else self._verified_order_focus(
+            message, current_bound_user, traces, guard_events)
+        if focus:
+            guarded.record.update(refund_focus=focus, refund_focus_owner=current_bound_user)
+        if refund_reply is not None:
+            if focus:
+                guarded.record["refund_query_order"] = focus
+            if refund_reply.needs_details:
+                guarded.record["refund_query_pending"] = True
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
         guarded.record["facts_read_ms"] = round(facts_read_ms, 3)
@@ -1011,13 +1043,13 @@ class RetailService:
                 support_state_error = str(ex)
                 logger.warning("支持记录保存失败: %s", ex)
         if support_state_error and not support_blocked:
+            detail = ("" if refund_reply is not None else
+                      f": {support_state_error}" if self.language == "en" else f"：{support_state_error}")
             note = (
-                f"\n\n[SUPPORT_STATE_ERROR] Support work record error: "
-                f"{support_state_error}. Existing business results were not "
+                f"\n\n[SUPPORT_STATE_ERROR] Support work record error{detail}. Existing business results were not "
                 "replayed."
                 if self.language == "en"
-                else f"\n\n[SUPPORT_STATE_ERROR] 支持工作记录出错："
-                f"{support_state_error}。已有业务结果不会被自动重放。"
+                else f"\n\n[SUPPORT_STATE_ERROR] 支持工作记录出错{detail}。已有业务结果不会被自动重放。"
             )
             text = f"{text}{note}"
 
@@ -1063,7 +1095,8 @@ class RetailService:
                 # result and publish the visible error without replaying any action.
                 support_state_error = str(ex)
                 support_stage, support_limit = "", False
-                text += f"\n\n[SUPPORT_STATE_ERROR] 支持工作记录出错：{ex}。已有业务结果不会被自动重放。"
+                detail = "" if refund_reply is not None else f"：{ex}"
+                text += f"\n\n[SUPPORT_STATE_ERROR] 支持工作记录出错{detail}。已有业务结果不会被自动重放。"
                 if rows is not None:
                     rows = self.context_engine.log_rows(
                         context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
@@ -1171,6 +1204,52 @@ class RetailService:
                 texts += [b.get("text", "") for b in row["content"] if b.get("type") == "text"]
         return self._mentioned_order_ids("\n".join(text for text in texts if text))
 
+    def _refund_context(self, message, client_user_id, conv_id, turn, pending):
+        previous = self.store.last_response_guard(client_user_id, conv_id)
+        if previous.get("turn") != turn - 1:
+            previous = {}
+        mentioned = refund_order_ids(message)
+        pending_targets = {item.get("order_id") for item in pending}
+        has_pending = bool(pending and (not mentioned or mentioned & pending_targets))
+        return previous, refund_query(message, previous=previous, has_pending=has_pending)
+
+    @staticmethod
+    def _refund_target(query, previous, owner, pending, plan):
+        if query.targets:
+            return next(iter(query.targets)) if len(query.targets) == 1 else None
+        if not (query.follow_up and owner and previous.get("refund_focus_owner") == owner):
+            return None
+        focus = previous.get("refund_focus")
+        competing = {item.get("order_id") for item in pending}
+        competing |= {goal.get("order_id") for goal in (plan or {}).get("goals", [])
+                      if goal.get("status") in ("open", "awaiting_confirmation")}
+        # The write-oriented plan can signal a conflict but cannot authorize a lookup.
+        return focus if focus and not (competing - {focus, None, ""}) else None
+
+    @staticmethod
+    def _verified_order_focus(message, owner, traces, events):
+        mentioned = refund_order_ids(message)
+        if not owner or len(mentioned) != 1:
+            return None
+        target = next(iter(mentioned))
+        for trace in traces:
+            if (trace.get("tool_name") != "get_order_details" or trace.get("result_success") is not True
+                    or trace.get("skipped") or trace.get("blocked_by_guard") or trace.get("success") is False):
+                continue
+            result = trace.get("result") or {}
+            order = result.get("order") or {}
+            addressed = (trace.get("input") or {}).get("order_id")
+            if result.get("success") is True and (order.get("order_id"), order.get("user_id")) == (
+                target, owner,
+            ) and refund_order_ids(addressed or "") == {target}:
+                return target
+        if any(event.get("order_id") == target and event.get("event_type") in (
+            "cancel_executed", "return_requested", "exchange_executed", "modify_items_executed",
+            "modify_address_executed", "modify_payment_executed",
+        ) for event in events):
+            return target
+        return None
+
     def _order_evidence(self, client_user_id, conv_id, text, bound_user_id, pending, tool_traces=()):
         """回复中提到的本人订单以业务库当前记录作为核对证据。
 
@@ -1186,7 +1265,7 @@ class RetailService:
                 and (trace.get("input") or {}).get("order_id")}
         evidence = []
         for order_id in sorted(i for i in ids if i):
-            result = self.store.get_order_details(client_user_id, conv_id, order_id, include_refund_methods=True)
+            result = self.store.get_order_details(client_user_id, conv_id, order_id)
             if result.get("success"):
                 evidence.append({"tool_name": "get_order_details", "input": {"order_id": order_id},
                                  "success": True, "result_success": True, "result": result,

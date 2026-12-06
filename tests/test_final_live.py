@@ -45,40 +45,87 @@ def test_refund_inquiry_roles_require_direct_account_receipt_answer(role_name, l
         assert "Uncertainty about timing or processor status alone does not answer whether it was credited" in prompt
 
 
-def test_refund_publication_keeps_multiple_amounts_paired_with_payment_methods():
+@pytest.mark.parametrize("english", [False, True])
+def test_refund_projection_preserves_rows_and_rejects_invalid_amounts(english):
+    from agents.retail_refund_facts import refund_facts, render_refund
     from agents.retail_response_guard import constrain_response
 
-    first_method, second_method = "gift_card_1111111", "paypal_2222222"
-    payment_history = [
-        {"transaction_type": "payment", "amount": 100, "payment_method_id": first_method},
-        {"transaction_type": "refund", "amount": 12.25, "payment_method_id": first_method},
-        {"transaction_type": "refund", "amount": 7.50, "payment_method_id": second_method},
+    order_id, method_id, second = "#W1000000", "credit_card_1111111", "paypal_2222222"
+    history = [
+        {"transaction_type": "payment", "amount": 100, "payment_method_id": method_id},
+        *[{"transaction_type": "refund", "amount": value, "payment_method_id": method_id}
+          for value in (12.25, 12.25, -0.001, "NaN", "Infinity", "1,23", None)],
+        {"transaction_type": "refund", "amount": 7.50, "payment_method_id": second},
+        {"transaction_type": "refund", "amount": 0.910000000000025, "payment_method_id": "missing"},
     ]
-    order = {"order_id": "#W1000000", "user_id": "owner", "status": "cancelled",
-             "payment_history": payment_history}
-    receipt = {"success": True, "order": order, "refund_payment_methods": {
-        first_method: {"source": "gift_card"}, second_method: {"source": "paypal"},
+    receipt = {"order": {"order_id": order_id, "payment_history": history}, "refund_payment_methods": {
+        method_id: {"source": "credit_card", "brand": "Mastercard", "last_four": "0123"},
+        second: {"source": "paypal"},
     }}
-    trace = {"tool_name": "get_order_details", "input": {"order_id": order["order_id"]},
-             "result_success": True, "result": receipt}
+    facts = refund_facts(receipt)
+    assert [fact.cents for fact in facts] == [1225, 1225, None, None, None, None, None, 750, 91]
+    projection = render_refund(bound=True, target=order_id, result=receipt, english=english)
+    draft = "Only one refund was recorded: 12.25 USD to PayPal. The refund has been credited."
+    final = constrain_response(draft, traces=[], events=[], pending_before=[], pending_after=[],
+                               turn=2, bound_user_id="owner", language="en" if english else "zh",
+                               refund_reply=projection)
+    assert final.text == projection.text and "refund_draft_replaced" in final.record["findings"]
+    assert final.text.count("12.25 USD") == 2
+    assert final.text.count("0123") == 7
+    assert final.text.index("12.25 USD") < final.text.index("7.50 USD") < final.text.index("0.91 USD")
+    assert "PayPal" in next(line for line in final.text.splitlines() if "7.50 USD" in line)
+    missing_channel = next(line for line in final.text.splitlines() if "0.91 USD" in line)
+    assert ("unverified" if english else "无法核实") in missing_channel
+    assert "0.00 USD" not in final.text and "NaN" not in final.text and "Infinity" not in final.text
+    assert ("9 local refund" if english else "9 笔本地退款") in final.text
+    missing = render_refund(bound=True, target=order_id, result={"order": {"payment_history": []}}, english=english)
+    unknown_order = render_refund(bound=True, target=order_id, result=None, english=english)
+    assert missing.order_id == order_id and unknown_order.order_id is None and unknown_order.needs_details
+    assert ("No local refund record" if english else "未查到本地退款登记记录") in missing.text
 
-    def check(text, trace=trace):
-        return constrain_response(
-            text, traces=[trace], events=[], pending_before=[], pending_after=[], turn=2,
-            bound_user_id=order["user_id"], claim_order_ids={order["order_id"]}, language="en",
-            user_message=f"Check the refund amount and method for order {order['order_id']}.",
-        )
 
-    correct = "Refund amount: 7.50 USD. Refund method: PayPal."
-    assert check(correct).text == correct
-    wrong = check("Refund amount: 12.25 USD. Refund method: PayPal.")
-    assert "unverified_refund_method" in wrong.record["findings"]
-    assert "12.25 USD.\nRefund method: gift card." in wrong.text
-    assert "7.50 USD.\nRefund method: PayPal." in wrong.text
-    checked_fallback = check(wrong.text)
-    assert checked_fallback.text == wrong.text and checked_fallback.record["findings"] == []
-    unidentified = check(correct, {**trace, "result": {**receipt, "order": {**order, "user_id": "another"}}})
-    assert "7.50" not in unidentified.text and "PayPal" not in unidentified.text
+@pytest.mark.parametrize("message", [
+    "退款通常走什么流程？", "取消前预计能退多少？", "请取消订单 #W1000000，我能退多少？",
+    "如果取消订单 #W1000000，能退款多少钱？",
+    "What is the refund policy?", "If I cancel order #W1000000, what is the estimated refund?",
+])
+def test_policy_and_prospective_refund_are_not_record_lookups(message):
+    from agents.retail_refund_facts import refund_query
+
+    assert refund_query(message, previous={}) is None
+
+
+def test_mixed_refund_query_keeps_confirmed_operation_and_server_preview():
+    from agents.retail_refund_facts import refund_query, render_refund
+    from agents.retail_response_guard import constrain_response
+
+    a, b = "#W1000000", "#W1000001"
+    assert refund_query(f"Check the refund for {a} and {b}.", previous={}).targets == {a, b}
+    assert refund_query(f"查退款，订单是 {a}，{b}。", previous={}).targets == {a, b}
+    mixed = f"Please cancel order #W1000002; check the refund for {a} and {b}."
+    assert refund_query(mixed, previous={}).targets == {a, b}
+    query = refund_query(f"请取消订单 {b}，同时查询订单 {a} 的退款记录。", previous={})
+    assert query.targets == {a}
+    receipt = {"order": {"status": "cancelled", "payment_history": [
+        {"transaction_type": "refund", "amount": 12.25, "payment_method_id": "gift_card_1"},
+    ]}}
+    projection = render_refund(bound=True, target=a, result=receipt, english=True)
+    order_status_query = refund_query(f"请查询订单 {a} 的最终状态，退款已经到账了吗？", previous={})
+    assert order_status_query.include_order_status
+    assert not refund_query(f"Check the refund posting status for order {a}.",
+                            previous={}).include_order_status
+    assert "已取消" in render_refund(bound=True, target=a, result=receipt, english=False,
+                                     include_order_status=order_status_query.include_order_status).text
+    event = {"event_type": "cancel_executed", "order_id": a, "op_id": "op-one", "event_id": 11,
+             "payload": {"kind": "cancel", "refunds": [{"amount": 12.25, "payment_source": "gift_card"}]}}
+    pending = {"order_id": b, "op_id": "op-two", "kind": "cancel", "status": "prepared",
+               "prepared_turn": 4, "display_text": "Verified preview: please confirm in a later turn."}
+    result = constrain_response("The second order's refund was paid.", traces=[], events=[event], pending_before=[],
+                                pending_after=[pending], turn=4, bound_user_id="owner", language="en",
+                                refund_reply=projection)
+    assert f"Order {a} was cancelled" in result.text
+    assert result.text.count("12.25 USD") == 1
+    assert pending["display_text"] in result.text and "refund was paid" not in result.text
 
 
 def response(number, text=None, tool=None, usage=True):

@@ -141,12 +141,16 @@ def _confirm_refund_setup(store, user, tool, args, language):
     assert done["action_status"] == "executed"
 
 
-@pytest.mark.parametrize("role", ["general", "billing"])
-@pytest.mark.parametrize("language", ["zh", "en"])
-def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, monkeypatch, role, language):
+@pytest.mark.parametrize(("role", "language", "workflow"), [
+    ("general", "zh", "langgraph"), ("billing", "zh", "langgraph"),
+    ("general", "en", "langgraph"), ("billing", "en", "legacy"),
+])
+def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, monkeypatch, role, language, workflow):
     import json
     import re
+    import sqlite3
     from pathlib import Path
+    from types import SimpleNamespace
 
     from agents.agent_orchestrator import AgentType, RoutingDecision
     from evaluation.harness import config
@@ -155,86 +159,141 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
     recorded = json.loads((Path(__file__).parent / "data/retail_s09_r2_candidate.json").read_text(encoding="utf-8"))
     seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
     order_id = recorded["order_id"]
-    user = seed["users"][seed["orders"][order_id]["user_id"]]
+    actor = seed["orders"][order_id]["user_id"]
+    user = seed["users"][actor]
+    other = next(o["order_id"] for o in seed["orders"].values()
+                 if o["user_id"] == actor and o["order_id"] != order_id and
+                 any(p["transaction_type"] == "refund" for p in o["payment_history"]))
+    foreign = next(o["order_id"] for o in seed["orders"].values() if o["user_id"] != actor)
     expected = next(row for row in recorded["payment_history"] if row["transaction_type"] == "refund")
     amount = f'{expected["amount"]:.2f}'
     method = user["payment_methods"][expected["payment_method_id"]]
     brand, tail = method["brand"], method["last_four"]
     reported = re.search(r"退了 (\d+)", recorded["user_message"])[1]
 
+    class MemoryProbe:
+        async def get_context(self, *_args, **_kwargs):
+            return SimpleNamespace(to_prompt_text=lambda: "")
+
+        async def add_message(self, _client, _conv, role, text, **kwargs):
+            if role.value == "assistant":
+                assert kwargs == {"compact": False}
+                self.reply = text
+
     async def run():
+        monkeypatch.setenv("RETAIL_WORKFLOW_MODE", workflow)
         runtime = build("multi", language)
         await runtime.start()
         try:
             store = runtime.store
-            args = {"order_id": order_id, "reason": "ordered by mistake"}
-            _confirm_refund_setup(store, user, "cancel_pending_order", args, language)
+            _confirm_refund_setup(store, user, "cancel_pending_order",
+                                  {"order_id": order_id, "reason": "ordered by mistake"}, language)
 
             async def route(_request):
-                return RoutingDecision(AgentType(role), reason="exercise real role publication")
+                return RoutingDecision(AgentType(role), reason="exercise actual role publication")
 
             monkeypatch.setattr(runtime.agent.orchestrator, "prepare_route", route)
+            memory = MemoryProbe()
+            runtime.service.memory = memory
+
+            async def publish(question, draft, *, tool_target=order_id, conv="conv", projected=True):
+                model.tool_name, model.tool = "get_order_details", {"order_id": tool_target}
+                model.reply = draft
+                result = await runtime.service.handle_turn(question, "client", conv)
+                assert result.primary_agent == role
+                assert store.visible_history("client", conv)[-1]["content"] == result.response == memory.reply
+                assert bool(result.response_guard.get("refund_projection")) == projected
+                if projected:
+                    assert result.response_guard["candidate_text"] == draft
+                    assert result.response != draft
+                reads = [t for t in result.tool_traces if t["tool_name"] == "get_order_details"]
+                if tool_target == order_id and conv == "conv":
+                    assert len(reads) == 1 and reads[0]["result_success"]
+                    assert reads[0]["result"]["order"]["payment_history"] == recorded["payment_history"]
+                    assert "refund_payment_methods" not in reads[0]["result"]
+                return result.response
+
+            def question(target):
+                return (f"请查订单 {target} 的退款是否到账、金额和方式。" if language == "zh"
+                        else f"Check the refund amount, method and posting status for order {target}.")
+
+            malicious = f"Order {other}. Refund amount: {reported} USDT. Refund method: Wise."
+            unbound = await publish(question(order_id), malicious, conv="unbound")
+            assert amount not in unbound and other not in unbound
+            assert ("核对身份" if language == "zh" else "verify your identity") in unbound
+
             store.begin_turn("client", "conv")
             assert store.find_user_by_email("client", "conv", user["email"])["success"]
             before = store.business_snapshot()
+            fact_lookup = (f"请查订单 {order_id} 的订单状态。" if language == "zh"
+                           else f"Check the order status for {order_id}.")
+            ordinary_read = "已核对订单。" if language == "zh" else "I checked the order."
+            assert await publish(fact_lookup, ordinary_read, projected=False) == ordinary_read
+            assert store.last_response_guard("client", "conv")["refund_focus"] == order_id
+            followup = "那笔订单到账了吗？" if language == "zh" else "Has the refund for that order been credited?"
+            from_verified_read = await publish(followup, malicious, tool_target=other)
+            canonical = await publish(question(order_id), malicious, tool_target=other)
+            assert from_verified_read == canonical
+            assert order_id in canonical and other not in canonical and reported not in canonical
+            assert amount in canonical and brand in canonical and tail in canonical
+            assert "USDT" not in canonical and "Wise" not in canonical
+            no_status = ("目前无法确认退款是否已实际入账。" if language == "zh"
+                         else "We cannot confirm whether the refund has actually been credited.")
+            assert canonical.startswith(no_status)
 
-            async def publish(question, draft, finding=None, *, excludes=(), includes=()):
-                model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
-                model.reply = draft
-                result = await runtime.service.handle_turn(question, "client", "conv")
-                assert result.success and result.primary_agent == role
-                reads = [trace for trace in result.tool_traces if trace["tool_name"] == "get_order_details"]
-                assert len(reads) == 1 and reads[0]["result_success"]
-                assert reads[0]["result"]["order"]["payment_history"] == recorded["payment_history"]
-                assert "refund_payment_methods" not in reads[0]["result"]
-                assert result.response_guard["candidate_text"] == draft
-                assert store.visible_history("client", "conv")[-1]["content"] == result.response
-                if finding:
-                    assert finding in result.response_guard["findings"], result.response_guard
-                    assert result.response != draft
-                else:
-                    assert result.response == draft
-                for fragment in excludes:
-                    assert fragment not in result.response
-                for fragment in includes:
-                    assert fragment in result.response
+            assert await publish(followup, malicious, tool_target=other) == canonical
 
-            if language == "zh":
-                facts_question = f"请查询订单 {order_id} 的退款金额和方式。"
-                arrival_question = f"请查订单 {order_id} 的退款实际到账了吗？"
-                unknown = "目前无法确认退款是否已实际入账。"
-                await publish(recorded["user_message"], recorded["candidate"], "refund_arrival_not_explicit",
-                              includes=(unknown, amount, tail))
-                await publish(facts_question, f"退款记录：{reported} 美元。", "unverified_refund_amount",
-                              excludes=(reported,), includes=(amount,))
-                await publish(facts_question, "退款方式：PayPal。", "unverified_refund_method",
-                              excludes=("PayPal",), includes=(tail,))
-                await publish(facts_question, f"退款方式：{brand} 信用卡尾号 {(int(tail) + 1) % 10000:04d}。",
-                              "unverified_refund_method", includes=(tail,))
-                await publish(facts_question, f"退款金额：{amount} EUR。", "unverified_refund_amount",
-                              excludes=("EUR",))
-                await publish(facts_question, "发卡行已处理并完成结算。", "unverified_refund_status",
-                              excludes=("已处理", "完成结算"))
-                await publish(facts_question, f"退款金额：{amount} USD，退款方式为原 {brand} 信用卡。")
-                await publish(facts_question, f"退款金额：{reported} USD，退款方式为 PayPal。",
-                              "unverified_refund_amount", excludes=(reported, "PayPal"))
-                await publish(recorded["user_message"],
-                              f"您说退款金额为 {reported} 美元，但系统退款金额为 {amount} USD。{unknown}")
-                positive, negative = "退款已到账。", "退款尚未到账。"
-            else:
-                facts_question = f"Check the refund amount and method for order {order_id}."
-                arrival_question = f"Has the refund for order {order_id} been credited?"
-                unknown = "We cannot confirm whether the refund has actually been credited."
-                await publish(facts_question, f"Refund amount: {reported} USD. Refund method: PayPal.",
-                              "unverified_refund_amount", excludes=(reported, "PayPal"))
-                await publish(facts_question, "The issuer has processed the refund and completed settlement.",
-                              "unverified_refund_status", excludes=("has processed", "completed settlement"))
-                await publish(facts_question, f"Refund amount: {amount} USD. Refund method: {brand} credit card.")
-                positive = "The refund has been credited to your account."
-                negative = "The refund has not been credited to your account."
-            await publish(arrival_question, positive, "unverified_external_status", excludes=(positive,))
-            await publish(arrival_question, negative, "unverified_external_status", excludes=(negative,))
-            await publish(arrival_question, unknown)
+            ambiguous = (f"请查 {order_id} 和 {other} 的退款。" if language == "zh"
+                         else f"Check the refund for {order_id} and {other}.")
+            unclear = await publish(ambiguous, malicious, tool_target=other)
+            assert amount not in unclear and order_id not in unclear and other not in unclear
+            assert ("订单号" if language == "zh" else "order ID") in unclear
+
+            switched = await publish(question(other), recorded["candidate"], tool_target=order_id)
+            assert other in switched and order_id not in switched and amount not in switched
+            vague = "请查退款金额。" if language == "zh" else "Check the refund amount."
+            unresolved = await publish(vague, malicious, tool_target=other)
+            assert amount not in unresolved and order_id not in unresolved and other not in unresolved
+            denied = await publish(question(foreign), malicious, tool_target=foreign)
+            assert all(value not in denied for value in (order_id, other, foreign, amount, tail))
+
+            chinese = [
+                recorded["candidate"], "退款资金已经划入您的信用卡账户。", "退款已到账。", "退款尚未到账。",
+                "退款已完成结算不代表退款已到账。", "您说“退款已经到账”。目前无法确认退款是否已实际入账。",
+                f"您说退款金额为 {reported} 美元，但系统退款金额为 {amount} USD。",
+                f"退款金额：{amount} EUR。退款方式：PayPal。",
+                f"退款金额：{amount} USD。退款方式：{brand} 信用卡尾号 {(int(tail) + 1) % 10000:04d}。",
+                "如果退款已经到账，请核对发卡行账单。",
+            ]
+            english = [
+                "A $700 refund was recorded.", f"Refund amount: {amount} USDT.",
+                "Refund method: Visa credit card or Wise.", "The refund has been credited to your account.",
+                "The refund has not been credited to your account.", "The refund is already in your account.",
+                "You said it looked pending and I can confirm the refund has been credited to your account. "
+                "We cannot confirm whether the refund has actually been credited.",
+                "The issuer has processed the refund and completed settlement.",
+                "The refund was settled and this does not mean it has been received.",
+                f"Two refunds were recorded. Refund amount: {amount} USD. Refund amount: {amount} USD.",
+                f"Refund amount: {amount} USD. Refund method: {brand} credit card.",
+                "We cannot confirm whether the refund has actually been credited.",
+            ]
+            for draft in chinese if language == "zh" else english:
+                assert await publish(question(order_id), draft) == canonical
+
+            get_order = store.get_order_details
+
+            def unavailable(*args, **kwargs):
+                if kwargs.get("include_refund_methods"):
+                    raise sqlite3.OperationalError("private read detail")
+                return get_order(*args, **kwargs)
+
+            with monkeypatch.context() as patches:
+                patches.setattr(store, "get_order_details", unavailable)
+                fallback = await publish(question(order_id), malicious)
+                assert "private read detail" not in fallback and amount not in fallback and reported not in fallback
+            policy = "退款通常走什么流程？" if language == "zh" else "What is your refund policy?"
+            ordinary = "请查看适用的退款政策。" if language == "zh" else "Please see the refund policy."
+            assert await publish(policy, ordinary, projected=False) == ordinary
             assert store.business_snapshot() == before
         finally:
             await runtime.close()
@@ -276,7 +335,8 @@ def test_real_price_difference_refund_can_be_published(cancellation_runtime):
             refund = read["payment_history"][-1]
             assert refund["transaction_type"] == "refund"
             assert Decimal(str(refund["amount"])).quantize(Decimal("0.01")) == difference
-            assert result.response == model.reply and result.response_guard["findings"] == []
+            assert f"{difference} USD" in result.response and "1 笔本地退款登记" in result.response
+            assert result.response_guard["refund_query_order"] == order_id
             assert store.visible_history("client", "conv")[-1]["content"] == result.response
         finally:
             await runtime.close()
