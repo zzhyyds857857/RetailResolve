@@ -2,43 +2,49 @@
 
 > 当前结论列于下表，后续章节保留各历史阶段的覆盖、配置和原始判定。 [历史离线验收](FINAL_ACCEPTANCE.md) · [真实模型试跑历史](../evaluation/RESULTS.md#中文真实模型试跑)
 
-前两节登记冻结产品 `fe70075f` 的可用能力和实测覆盖。自「核心业务与安全」起保留 2026-11-15 后阶段一至三的历史核验矩阵，阶段三正式执行版本为 `c98e167`。默认能力与入口差异见[配置矩阵](CONFIGURATION.md)，原始判定见[测试总报告](TEST_REPORT.md)。
+前两节登记最终业务基线 `8f364f1` 的可用能力和不同执行版本的实测覆盖。自「核心业务与安全」起保留 2026-11-15 后阶段一至三的历史核验矩阵，阶段三正式执行版本为 `c98e167`。默认能力与入口差异见[配置矩阵](CONFIGURATION.md)，原始判定见[测试总报告](TEST_REPORT.md)。
 
 ## 当前功能与有效证据
 
-等级按已验证的行为和版本标注。2026-12-01 真实 DeepSeek 运行绑定 `860145b`，运行至 L3 第 5 轮。2026-11-29 真实补评绑定 PR #50 同 Tree 的 `c1a99f8`。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示没有适用证据。各批次原始判定见 [测试总报告](TEST_REPORT.md#最终收尾与真实结果)。
+等级按实际行为与执行版本标注。PR #58 的 15 槽、PR #59 的 2 槽与更早的 L1/L2/L3 分开核算。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示尚未验证，`UNSUPPORTED` 表示当前能力未实现。各批次原始判定见[测试总报告](TEST_REPORT.md#最终业务基线)与[历史成绩](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)。
 
 | 功能 | 实现入口 | 等级 | 证据与边界 |
 | --- | --- | --- | --- |
-| Agent Loop、LangGraph | `agents/agent_loop.py`、`agents/retail_workflow.py` | REAL_MODEL_VERIFIED | 历史 L1 五轮实际推进，本轮 L3 发布四轮及第 5 轮受控停止。重启与故障恢复为离线证据。 |
+| Agent Loop、LangGraph | `agents/agent_loop.py`、`agents/retail_workflow.py` | REAL_MODEL_VERIFIED | PR #58 完成 51/51 轮，PR #59 完成独立退款追问的两个两轮会话。重启与未知执行结果恢复主要有离线证据。 |
 | 单 Agent | `agents/retail_runtime.py` | OFFLINE_VERIFIED | 单 Agent 读取、两阶段写入与恢复有脚本／本地 MCP 证据。 |
-| 多 Agent、技术支持及交接 | `agents/agent_orchestrator.py`、`agents/retail_support.py`、`agents/retail_handoff.py` | REAL_MODEL_VERIFIED | 本轮 L3 Technical 排障，条件式退货期间未生成预览或提交，明确选择后交接 Billing。转人工为沙箱行为。 |
-| 意图、角色和工具权限 | `core/intent_recognizer.py`、`agents/retail_tools.py` | PARTIAL | L3 真实路由及正向角色调用。Technical 主辅隔离、最小权限和拒绝路径由离线验证。语义分类工件在实测配置关闭。 |
-| Request Plan | `agents/retail_plan.py` | REAL_MODEL_VERIFIED | 历史 L1 保留另一个目标并关联实际业务事件。最终定向撤回回复修复只有离线证据。 |
+| 多 Agent、技术支持及交接 | `agents/agent_orchestrator.py`、`agents/retail_support.py`、`agents/retail_handoff.py` | REAL_MODEL_VERIFIED | PR #58 的 S12 三次从 Technical 排障与反馈转交 Billing 并完成合法退货申请。人工交接为沙箱记录。 |
+| 意图、角色和工具权限 | `core/intent_recognizer.py`、`agents/retail_tools.py` | PARTIAL | 固定场景的正向路由有真实证据。Technical 主辅隔离、最小权限和拒绝路径以离线验证为主。 |
+| Request Plan | `agents/retail_plan.py` | REAL_MODEL_VERIFIED | PR #58 的取消、重复确认和撤回场景按目标关联实际业务事件。其余计划澄清和恢复边界另有离线证据。 |
 | Skill 动态加载 | `core/retail_skills.py`、`agents/retail_hooks.py` | REAL_MODEL_VERIFIED | 历史 L1 按需加载取消 Skill 后生成合法预览，加载门禁和拒绝路径有离线验证。 |
-| MCP 转发与生命周期 | `mcp_tools/retail_client.py`、`api/web_console.py` | REAL_MODEL_VERIFIED | 本轮 L3 5 次真实 stdio MCP 转发成功。断管、未知结果和资源关闭有离线证据。 |
-| 身份绑定、商品与本人订单／账户读取 | `agents/retail_tools.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | 本轮真实商品读取、通过邮箱绑定、空参账户读取及目标订单读取均成功。 |
-| 订单归属、跨账户拒绝 | `mcp_tools/retail_store.py`、`agents/retail_tools.py` | PARTIAL | 正向归属有真实证据。跨账户拒绝由离线夹具验证。L3 停止于同一客户另一笔订单的评测白名单拒绝。 |
-| 预览、明确确认、幂等保护 | `agents/retail_confirmation.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | 历史 L1 双预览、后续确认、唯一取消、重复确认零新增交易。本轮 L3 未到达退货预览或确认。 |
-| 定向撤回、失效的 Plan 澄清 | `agents/retail_agent.py`、`agents/retail_plan.py` | PARTIAL | 历史 L1 只撤回指定目标，另一目标仍可确认。最终修复的澄清抑制与必要澄清保留由离线回归验证，本轮 L1 未启动。 |
-| 取消、退款登记与回复 | `mcp_tools/retail_domain.py`、`agents/retail_refund_arrival.py` | PARTIAL | 历史两次合法取消及合成退款登记，L2 语义 PARTIAL。最终文案修复为离线证据，本轮 L2 未启动。外部渠道处理及到账为 NOT_TESTED。 |
-| 退货 | `mcp_tools/retail_domain.py`、`agents/retail_support.py` | PARTIAL | 历史 C03 有合成退货登记，原评分 FAIL。当前 L3 有真实排障、交接与账户／订单读取，退货写入没有到达。 |
+| MCP 转发与生命周期 | `mcp_tools/retail_client.py`、`api/web_console.py` | REAL_MODEL_VERIFIED | PR #58 有 52 次真实 stdio MCP 转发。PR #59 两场各转发身份核验和订单查询。断管、未知结果与资源关闭以离线证据为主。 |
+| 身份绑定、商品与本人订单／账户读取 | `agents/retail_tools.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #59 两场分别完成邮箱身份绑定和本人订单读取。历史 L3 有商品与空参账户读取证据。 |
+| 订单归属、跨账户拒绝 | `mcp_tools/retail_store.py`、`agents/retail_tools.py` | PARTIAL | 正向归属有真实证据。跨账户拒绝和历史目标失效有离线证据。历史 L3 在评测白名单拒绝另一笔本人订单后停止。 |
+| 预览、明确确认、幂等保护 | `agents/retail_confirmation.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #58 的 S05 三次完成取消及重复确认，S12 三次完成退货预览、后续确认及合法申请。未观察到重复交易。 |
+| 定向撤回、失效的 Plan 澄清 | `agents/retail_agent.py`、`agents/retail_plan.py` | REAL_MODEL_VERIFIED | PR #58 的 S06 三次通过，撤回后再次确认未生成交易。其他澄清条件主要有离线证据。 |
+| 合成取消与本地退款登记 | `mcp_tools/retail_domain.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #58 实际产生 3 笔合法取消，S08/S09 核对登记金额。历史退款回复 4 个严格 FAIL 保持。 |
+| 两个口语退款追问与确定性发布 | `agents/retail_refund_facts.py`、`agents/retail_agent.py` | REAL_MODEL_VERIFIED | PR #59 两场均沿用可信目标，回复本地登记和到账未知。 |
+| 拦截错误到账草稿与模型改换订单 | `agents/retail_agent.py`、`tests/test_retail_confirmation.py` | OFFLINE_VERIFIED | 离线反例触发保护。PR #59 两场真实候选未提出确定到账或其他订单。 |
+| 外部渠道回执、到账与退款流水关联 | `agents/retail_refund_facts.py` | UNSUPPORTED | 运行时只掌握 SQLite 退款登记和可核验支付方式。 |
+| 退货 | `mcp_tools/retail_domain.py`、`agents/retail_support.py` | REAL_MODEL_VERIFIED | PR #58 的 S12 三次完成八轮并产生合法本地退货申请。旧 C03 和 L3 的原判保持。 |
 | 换货、改商品、改订单地址、改支付方式、改账户地址 | `mcp_tools/retail_domain.py`、`agents/retail_tools.py` | OFFLINE_VERIFIED | 本地工具与合成 SQLite 覆盖各写入路径。 |
 | Unknown Result、Fail-Closed | `agents/retail_hooks.py`、`mcp_tools/retail_client.py` | OFFLINE_VERIFIED | 故障注入验证未知写入不盲重试、无效 Plan 阻断写入。本轮另观察到评测门禁拒绝并停止。 |
-| RAG 引用与反馈 | `mcp_tools/retail_knowledge_v2.py`、`agents/retail_support.py` | REAL_MODEL_VERIFIED | 本轮回复引用当轮检索的 PAIR-01、PAIR-02，反馈持久化。固定耳机知识范围之外的质量没有测量。 |
+| RAG 引用与反馈 | `mcp_tools/retail_knowledge_v2.py`、`agents/retail_support.py` | REAL_MODEL_VERIFIED | 历史 L3 和 PR #58 S12 均观察到引用与反馈。固定耳机知识范围之外的质量未测。 |
 | 文档索引、Dense、BM25 | `mcp_tools/knowledge_base.py`、`mcp_tools/hybrid_retrieval.py` | OFFLINE_VERIFIED | 固定公开语料的独立模式与降级测试，包括真实本地向量编码。 |
-| Hybrid、Qwen Rerank | `mcp_tools/tool_manager.py`、`mcp_tools/qwen_reranker.py` | REAL_MODEL_VERIFIED | 本轮前三轮真实工具结果包含 Hybrid 模式和重排分数。更广检索质量以固定离线对照为限。 |
-| Memory、Redis、Chroma | `memory/conversation_memory.py` | REAL_MODEL_EXERCISED | 本轮 F2 使用真实服务及 MiniLM。长时召回、过期、恢复和跨会话隔离主要有 G4 离线证据。 |
-| Profile、Task Facts、上下文压缩 | `memory/conversation_memory.py`、`memory/task_facts.py`、`core/context_engine.py` | REAL_MODEL_EXERCISED | F2 启用画像与事实抽取。压缩、跨会话召回与恢复的验证来自固定离线用例。 |
-| Response Guard、Publish Revision | `agents/retail_response_guard.py`、`agents/retail_hooks.py` | REAL_MODEL_EXERCISED | 历史 L2 触发并发布修订，原语义判定 PARTIAL。最终退款措辞修复由离线核验。 |
+| Hybrid、Qwen Rerank | `mcp_tools/tool_manager.py`、`mcp_tools/qwen_reranker.py` | REAL_MODEL_VERIFIED | 历史 L3 见真实检索和重排结果，PR #58 的 S12 使用该配置完成。更广检索质量以固定离线对照为限。 |
+| Memory、Redis、Chroma | `memory/conversation_memory.py` | PARTIAL | PR #59 两场的最新 Redis 助手消息与可见回复一致，PR #58 S12 执行了既有工作记忆摘要。长期召回、过期和恢复主要有历史离线证据。 |
+| Profile、Task Facts | `memory/conversation_memory.py`、`memory/task_facts.py` | REAL_MODEL_EXERCISED | 历史 F2 启用画像与事实抽取，边界和恢复来自离线对照。 |
+| 请求压力下的确定性精简 | `core/context_engine.py`、`agents/agent_loop.py` | REAL_MODEL_VERIFIED | PR #58 的 23 次确定性精简与实际 SDK 发送匹配。保守预测使用特定运行配置。 |
+| Response Guard、Publish Revision | `agents/retail_response_guard.py`、`agents/retail_hooks.py` | REAL_MODEL_EXERCISED | 历史 L2 实际发布修订，原语义判定 PARTIAL。PR #59 的确定性退款发布单列，故意错误输入由离线反例检验。 |
 | Web、API、CLI | `api/web_console.py`、`api/main.py`、`web/` | OFFLINE_VERIFIED | 锁定前端构建、本机 HTTP、工作台回放、流式事件及生命周期覆盖。 |
-| 评测与可观测性 | `evaluation/harness/final_live.py`、`monitor/live_events.py` | REAL_MODEL_VERIFIED | 本轮 30 次请求和有效 usage 全部核对，本地账本与业务 SQLite 留证。供应商实际扣款 UNKNOWN。 |
+| 评测与可观测性 | `evaluation/harness/final_live.py`、`monitor/live_events.py` | REAL_MODEL_VERIFIED | PR #58 的 306 次及 PR #59 的 16 次请求均有有效 usage。原始轨迹、SQLite、Redis 快照及账本留证。供应商实扣 UNKNOWN。 |
 | 完整官方 τ²、生产部署与并发、真实支付与履约 | `evaluation/tau_bridge.py` | NOT_TESTED | 当前版本没有对这些项目做完整验证。 |
 
 ## 实际配置口径
 
 | 配置或样本 | 已核对的开关与限制 |
 | --- | --- |
+| PR #58 定向实测 | 中文零售 multi、compiled、按需 Skill、Request Plan、Hybrid 与 Qwen Embedding/Reranker。各槽独立 SQLite、checkpoint、Redis 和 Chroma Memory，共享知识索引只读。角色请求在输入预测压力下触发确定性精简。 |
+| PR #59 退款冒烟 | 中文零售 multi、LangGraph、compiled、按需 Skill、Request Plan 与发布修订，实际路由到 General。使用隔离的本地 Redis 工作记忆和嵌入式 Chroma，关闭 Knowledge、Profile、Task Facts、Semantic Routing。 |
 | 12 月 1 日 L3 F2 | 中文 multi、LangGraph、compiled、on_demand，开启 Request Plan、Publish Revision、Memory、Profile、Task Facts、Knowledge、Support，关闭 Semantic Routing 与 Thinking。使用 Qwen Embedding／Rerank、Hybrid、Memory 的 MiniLM、真实 stdio MCP 和 SQLite。L2、L1 未启动。 |
 | 阶段三准备时的私有配置快照 | 零售模式，multi、zh、LangGraph、compiled、on_demand。Task Facts、Request Plan、Publish Revision、Memory 开，Knowledge、Semantic Routing、Support 关，thinking=disabled。这一行仅记录当时文件声明。 |
 | 公开 `.env.example` | 核心模式为 multi、LangGraph、compiled、on_demand，Request Plan 与 Publish Revision 开，Task Facts、Memory、Knowledge、Semantic Routing、Support 关。 |

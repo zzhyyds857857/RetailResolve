@@ -2,7 +2,7 @@
 
 > 本页首先提供最终离线回归的复现方法，后续章节保留各历史阶段的命令和判据。 [历史离线验收](FINAL_ACCEPTANCE.md) · [评测入口](../evaluation/README.md) · [证据索引](EVIDENCE_INDEX.md)
 
-前两节用于复现当前冻结验收的公开部分。以下阶段三至七为历史作业手册，五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`，阶段三正式批次执行版本为 `c98e167`。其中出现的本地 uv 包装脚本、冻结批次脚本与输出依赖维护者私有归档。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
+默认按前两节离线复现公开验收范围。业务开发与付费评测已收尾。后文真实模型入口仅供历史复盘或获得独立授权后使用，原有批次授权不能复用。以下阶段三至七为历史作业手册，五个核心 PR 的合并点为 `d4f85381b8471d2ca1c6e82431720db9d8aa604b`，阶段三正式批次执行版本为 `c98e167`。其中出现的本地 uv 包装脚本、冻结批次脚本与输出依赖维护者私有归档。开始新运行前记录完整 Git SHA、tree、工作区状态、锁文件摘要、操作系统、Python、uv、Node 和设备版本。运行清单还要固定语言、profile、各功能开关、超时、用例版本、随机种子和输出目录。见 [测试总报告](TEST_REPORT.md) 和 [覆盖矩阵](TEST_MATRIX.md)。
 
 ## GitHub CI
 
@@ -21,7 +21,7 @@ cp data/retail-assets/{db.json,policy.md,tasks.json} "$retail_test_assets/"
 uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovider
 ```
 
-固定真实评测夹具、独立 τ² worker 和 Windows 专用用例按各自条件启用。批次与跳过详情见 [测试总报告](TEST_REPORT.md#最终候选离线验收)。
+固定真实评测夹具、独立 τ² worker 和 Windows 专用用例按各自条件启用。当前 616/27/0 的复用条件及跳过原因见[最终业务基线](TEST_REPORT.md#最终业务基线)。仅修改文档时先核对业务 Tree 的内容和 Markdown 差异，复用对应基线的完整离线证据。
 
 ## 阶段三 · 全功能离线验收
 
@@ -67,6 +67,8 @@ PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 RETAIL_MCP_TIMEOUT_SECONDS=90 \
 5. 先保存失败现场，再分类区分产品失败与设施无效。重试用独立尝试记录，不覆盖初次证据。核心写安全、身份隔离、恢复无重放、完整落库和收费闸门通过后，才进入付费前置检查。任何未验证项保留实际原因及适用范围。
 
 ## 阶段四 · 付费前置与申请
+
+本节保留独立授权的历史流程。冻结后的默认验收不发供应商请求。
 
 1. **先检查 WSL 到 DeepSeek 官方端点的链路。** 对比 Windows 与 WSL 的 DNS、TCP/TLS、系统时间和证书、出站代理及配置来源，只保留脱敏诊断。先发不含 API Key 的 HTTPS 请求。以下是后续示例，4xx 只能证明抵达 HTTP 层。使用受支持的出站链路，保持 TLS 校验。
    ```bash

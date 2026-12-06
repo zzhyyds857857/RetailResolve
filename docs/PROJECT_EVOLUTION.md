@@ -1,6 +1,6 @@
 # 从 OrderWeave 到 RetailResolve
 
-比较基线为原始导入提交 `d9fee3964ba4598a6da715c0c5ca1efb65de374c`，冻结版本为 `fe70075f321d687335f6a0fbc11d2db87c9bd788`。依据是上述两个 Git 对象的目录和实现差异、修复记录及对应版本的验收。旧上游 τ² 成绩按原项目口径保留。 [上游仓库](https://github.com/zaughterCoding/OrderWeave) · [基线实测](baseline-test-report.md)
+比较基线为原始导入提交 `d9fee3964ba4598a6da715c0c5ca1efb65de374c`，下表的历史对照版本为 `fe70075f321d687335f6a0fbc11d2db87c9bd788`。依据是上述两个 Git 对象的目录和实现差异、修复记录及对应版本的验收。后续 PR #58 和 PR #59 的上下文精简、确定性退款发布与最终验收见[业务基线](TEST_REPORT.md#最终业务基线)。旧上游 τ² 成绩按原项目口径保留。 [上游仓库](https://github.com/zaughterCoding/OrderWeave) · [基线实测](baseline-test-report.md)
 
 | 方向 | 导入时已具备 | 后续变化及价值 | 证据 |
 | --- | --- | --- | --- |

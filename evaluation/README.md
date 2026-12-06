@@ -2,6 +2,8 @@
 
 本目录仅发布复用组件、离线汇总入口和[结果摘要](RESULTS.md)。不发布数据集、运行资料、历史冻结计划、逐条预测、用户对话、原始请求、账本或个人开发报告。
 
+冻结业务基线、历版独立成绩及冒烟记录见[结果摘要](RESULTS.md#自建中文真实模型重复性与专项评测)。默认使用离线检查。真实模型执行需要独立的版本、场景和费用授权。
+
 ## 无模型检查与离线汇总
 
 ```powershell
@@ -22,7 +24,7 @@ uv run python -m evaluation.score_results --kind task --input data/my-run/tasks.
 | GitHub CI | 六个公开测试模块，依赖安装后零模型执行。 [工作流](../.github/workflows/offline.yml) |
 | 完整本地 pytest | 收集全部测试，固定公开资产、历史夹具、独立 τ² worker 和平台条件决定跳过。 [复现](../docs/TEST_RUNBOOK.md#复现最终离线回归) |
 | 固定业务场景、Mock 集成 | 合成输入、脚本或 SDK MockTransport 驱动模型，MCP 与 SQLite 可走真实本地路径。 [示例](../tests/test_final_live.py) |
-| 真实模型运行 | 供应商模型、实际 usage、冻结场景和本地账本。按批次、执行 SHA 与停止原因解释。 [实测](../docs/TEST_REPORT.md#最终收尾与真实结果) |
+| 真实模型运行 | 供应商模型、实际 usage、冻结场景和本地账本。按批次、执行 SHA 与停止原因解释。 [实测](RESULTS.md#自建中文真实模型重复性与专项评测) |
 | 官方 τ² 组件 | 独立模拟用户和评分 worker，可分别记录 DB／NL 与联合 reward。当前完整官方 τ² 未验证 |
 
 ## 输入记录
@@ -51,7 +53,7 @@ JSONL每行一个对象。下面是字段规范，不附完整样本或gold。
 
 `evaluation/harness/` 以项目运行时构造被测系统，复用官方 τ² UserSimulator 与 DB／NL 评分。每个会话在独立子进程中运行，使用独立业务库、checkpoint 与费用账本。同一 run-id 再执行会从已有结果中识别待跑会话。
 
-历史研究入口及前置条件如下。公开仓库不包含该历史环境或原始运行目录，完整官方任务执行涉及模型费用。
+历史研究入口及前置条件如下。普通运行会调用供应商，需独立授权。`--report-only` 只读取已有记录。公开仓库提供部分组件及固定夹具，完整历史环境及原始运行目录由维护者归档。
 
 1. 独立 τ 环境：`uv venv .venv-tau --python 3.12`，再按固定提交安装 `tau2`（`git+https://github.com/sierra-research/tau2-bench@fc0055dc4e0a316c3f83133267fbd6faaa770992`）。
 2. τ 数据目录需含 `tau2/domains/retail/{db.json,policy.md,tasks.json}`，用 `HARNESS_TAU_DATA` 指定；可用 `prepare_assets --download` 获取这三个文件后按此结构放置。

@@ -4,6 +4,22 @@
 
 历史中文正式试跑阶段冻结在 [`a7e950b82c518598cb7b0756efea711bc42ba888`](https://github.com/zzhyyds857857/RetailResolve/commit/a7e950b82c518598cb7b0756efea711bc42ba888)，Git Tree 为 `de3824f96373d1fb8283cc6af2a790da1e6caed0`。更早的业务冻结版本为 [`41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e`](https://github.com/zzhyyds857857/RetailResolve/commit/41467fbef6fcc44aa80a8e30f80464a4ad0cbb2e)，其验收文档合并提交为 `28804420ebc6b17d206d98d637ad201133654368`。 [历史离线验收](FINAL_ACCEPTANCE.md)
 
+## 最终基线与后续评测证据
+
+公开仓库提供脱敏结果、测试入口、提交链接和哈希索引。下表文件名用于定位维护者私有归档。原始对话、请求、工具轨迹、Redis 快照、SQLite 和账本均未随文档提交。
+
+| 归档对象 | 私有归档对象 | 已复核清单项数 / 清单自身 SHA-256 |
+| --- | --- | --- |
+| 历史 V1 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 59 / `84d9237e9dd3b181d8e56b430bd80385fd93df8c4a530f66e91e33051121c7a9` |
+| 历史 V2 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 587 / `fb252bdf3e991d6b618e3447aca7a14ab02839a644c5c04e892d9943feed7b14` |
+| 历史 V3 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 578 / `896807da81e0270532f56b83efe89948a300e3899ef25237740cb5e00cddad6b` |
+| PR #57 未完成定向 | `TARGETED_15_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 101 / `bb05f1822b76f64e35f8df25451e05ccce83c71fdcb37157bdaf3cb13d59d90f` |
+| PR #58 定向真实 | `TARGETED_15_REPORT.md`、`final_verification.json`、`context_compaction_audit.json`、`refund_semantic_audit.json`、`v3_comparison.json`、`SHA256SUMS` | **261** / `0ad68fb0e30ba6cbd5f92000fb4dd7416065fd29757510feef734543a27eff96` |
+| PR #59 退款专项 | `REFUND_FAILURE_AUDIT.md` 与离线 `PR59_ORAL_REFUND_REPLAY.json` | 退款重放文件 SHA-256 `c12e65d5f2c0418cd55e464bf29426ff210ae1dbe64b6a0658eefee7a415cfb3` |
+| PR #59 合并后真实冒烟 | `PR59_REAL_MODEL_SMOKE_REPORT.md`、`final_verification.json`、原始初判、完整逐场证据及 `SHA256SUMS` | **45** / `c7f887cd803f2375ec1a89186564707a3140ffd96b89a006b205caedca871b3d` |
+
+通过本地清单核验原件，公开读者可从[评测摘要](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)、[最终业务基线](TEST_REPORT.md#最终业务基线)、[PR #58](https://github.com/zzhyyds857857/RetailResolve/pull/58)与[PR #59](https://github.com/zzhyyds857857/RetailResolve/pull/59)查看版本、结论和范围。
+
 ## 历史离线工程验收
 
 | 批次与 Git SHA | 验证范围与结果 | 维护者本地原件 |
@@ -58,9 +74,9 @@ C01 独立人工复核附录 SHA-256 为 `e117759a1496f3a37fb8054e9f1c24472c6c36
 
 | 最终证据类型 | 复核入口 |
 | --- | --- |
-| 最终完整离线验收 | 最终收尾报告下的 `pytest-verified.log`、`pytest-verified.xml` 和 `PYTEST_SUMMARY.json`，执行版本 `24f605e` |
-| 最终真实补测 | `LIVE_SUMMARY.json` 对应 `860145b`。批次脚本与私有证据清单摘要见 [测试报告](TEST_REPORT.md#最终候选离线验收) |
-| 发布版本 | `fe70075f`，Tree `dec032586ca2b02195ffc08c1af228f7b028a8fa`。公开录制和固定资产按各自 SHA-256 单独核验 |
+| 2026-12-01 历史完整离线验收 | 当期收尾报告下的 `pytest-verified.log`、`pytest-verified.xml` 和 `PYTEST_SUMMARY.json`，执行版本 `24f605e` |
+| 2026-12-01 历史真实补测 | `LIVE_SUMMARY.json` 对应 `860145b`。批次脚本与私有证据清单摘要见 [测试报告](TEST_REPORT.md#最终候选离线验收) |
+| 2026-12-01 历史发布版本 | `fe70075f`，Tree `dec032586ca2b02195ffc08c1af228f7b028a8fa`。公开录制和固定资产按各自 SHA-256 单独核验 |
 
 | 本地校验对象 | SHA-256 |
 | --- | --- |

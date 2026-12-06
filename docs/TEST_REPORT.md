@@ -1,10 +1,36 @@
 # RetailResolve 测试总报告
 
-> 本页保留历史阶段的原始结论、版本和计数。旧的 `PARTIAL`、`NOT_RUN` 及付费计划不代表当前阶段。见[历史离线验收](FINAL_ACCEPTANCE.md)与[最终阶段评测结果](../evaluation/RESULTS.md#中文真实模型试跑)。
+> 本页保留历史阶段的原始结论、版本和计数。旧的 `PARTIAL`、`NOT_RUN` 及付费计划不代表当前阶段。见[历史离线验收](FINAL_ACCEPTANCE.md)与[历版真实模型结果](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)。
 
-首节对应 2026-12-01 最终验收。冻结产品为 `fe70075f321d687335f6a0fbc11d2db87c9bd788`，Tree 为 `dec032586ca2b02195ffc08c1af228f7b028a8fa`。该产品提交收录最终测试文档，正式离线与真实运行的执行版本见下表。后续章节为历史记录。 [功能矩阵](TEST_MATRIX.md) · [测试手册](TEST_RUNBOOK.md)
+## 最终业务基线
+
+已验收业务代码为 PR #59 合并提交 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。完整本地 pytest 与合并后 main 的 Tree 一致。下表归档已有测试，本次文档交付复核证据，供应商模型请求 0 次，新增费用 ¥0.00。
+
+| 执行与范围 | 结果 | 版本或证据 |
+| --- | --- | --- |
+| 2026-12-06，WSL Python 3.12 完整离线 pytest | **616 passed、27 skipped、0 failed** | 本地测试提交 `47e2b171df00578269788b92ad62fec43840bdb5`。完整 Tree 与评审 Head `fef5ba960a6e2ecef0c8e2a7908a0c4df7f6c743`、合并 main 一致。 |
+| 同一候选定向离线回归 | **264 passed、17 skipped、0 failed** | 退款入口、真实产品发布路径的脚本模型验证及 S05、S06、S12 核心回归。 |
+| GitHub 合并后 Offline CI | **203 passed、10 skipped** | 六个资产无关测试模块。[合并版本运行](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
+| 2026-12-06，PR #59 真实模型冒烟 | **2/2 PASS，16 次请求和 16 次有效 usage，零重试** | 合并代码、两个独立会话，每场两轮。完整结果、费用及边界见[评测结果](../evaluation/RESULTS.md#pr-59-真实模型退款冒烟)。 |
+
+完整运行的 27 项跳过与历史收尾记录及当前测试的夹具条件一致。文档交付复用原全量结果。
+
+| 项数 | 实际前置条件 |
+| ---: | --- |
+| 17 | [中文试跑](../tests/test_zh_pilot.py)需要冻结 V1 manifest 与固定零售种子、政策，定向回归的 17 项也属于这组。 |
+| 6 | [F0/F2 接线](../tests/test_final_live.py)需要精确评测 checkout 与固定合成资产，未设置 `RR_FINAL_TEST_CONFIG`。 |
+| 3 | [独立离线 τ² worker](../tests/test_harness.py)需要 `HARNESS_TAU_PYTHON` 和 `HARNESS_TAU_DATA`。 |
+| 1 | [Windows 内存接口](../tests/test_public_release.py)需要原生 Windows，完整运行使用 WSL。 |
+
+GitHub 子集的 10 项跳过由 F0/F2 固定 checkout 6 项和缺少公开种子的 Request Plan 测试 4 项组成。完整复现见[运行手册](TEST_RUNBOOK.md#复现最终离线回归)。
+
+### 退款专项审计与回归
+
+PR #58 的历史四个严格 FAIL 保持原判。独立语义审计确认 S08.R2、S08.R3、S09.R3 是严格匹配对标题、否定范围或条件表述的误判，S09.R2 确有入账状态回答不够直接的问题。PR #59 在服务端用已验证目标和 SQLite 退款记录生成答复。离线重放在实际 `_finish_turn` 路径验证两个口语入口都替换虚假到账候选，集成测试还覆盖模型草稿指向另一笔本人订单、目标缺失、冲突和身份变化。 [入口和目标测试](../tests/test_final_live.py) · [发布集成测试](../tests/test_retail_confirmation.py) · [证据索引](EVIDENCE_INDEX.md#最终基线与后续评测证据)
 
 ## 最终收尾与真实结果
+
+本节保留 2026-12-01 收尾批次，对应历史文档冻结点 `fe70075f321d687335f6a0fbc11d2db87c9bd788`，Tree 为 `dec032586ca2b02195ffc08c1af228f7b028a8fa`。各运行的实际执行版本见下表。 [功能矩阵](TEST_MATRIX.md) · [测试手册](TEST_RUNBOOK.md)
 
 | 证据轮次 | 执行版本 | 已记录结果 |
 | --- | --- | --- |
