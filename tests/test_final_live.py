@@ -21,6 +21,130 @@ from evaluation.retail_support_v2_agent import STEP_QUERY
 from evaluation.retail_ledger import RetailLedger
 
 
+@pytest.mark.parametrize(("role_name", "language"), [
+    ("general", "zh"), ("billing", "zh"), ("general", "en"), ("billing", "en"),
+])
+def test_refund_inquiry_roles_require_direct_account_receipt_answer(role_name, language):
+    from agents.agent_orchestrator import Request
+    from agents.retail_multi_agent import RetailBillingAgent, RetailGeneralAgent
+
+    role = {"general": RetailGeneralAgent, "billing": RetailBillingAgent}[role_name]
+    agent = role(None, "scripted", language=language)
+    prompt = agent._build_system_prompt(Request("Refund status?", "client", "conversation"))
+    if language == "zh":
+        assert "以已核实的本人订单中的退款记录为准" in prompt
+        assert "支付历史中的退款条目只证明该笔退款已登记" in prompt
+        assert "只有直接证据支持时，才说明退款正在处理、渠道已处理、结算已完成或用户账户已入账" in prompt
+        assert "在结论中单独说明“目前无法确认退款是否已实际入账”" in prompt
+        assert "仅交代到账时间或渠道处理状态未知，仍未回答是否入账" in prompt
+    else:
+        assert "recorded refund amount and payment method to correct any conflicting customer report" in prompt
+        assert "A refund entry establishes registration only" in prompt
+        assert "receipt in the customer's account only with direct evidence" in prompt
+        assert "I cannot confirm whether the refund has been credited to your account." in prompt
+        assert "Uncertainty about timing or processor status alone does not answer whether it was credited" in prompt
+
+
+@pytest.mark.parametrize("english", [False, True])
+def test_refund_projection_preserves_rows_and_rejects_invalid_amounts(english):
+    from agents.retail_refund_facts import refund_facts, render_refund
+    from agents.retail_response_guard import constrain_response
+
+    order_id, method_id, second = "#W1000000", "credit_card_1111111", "paypal_2222222"
+    history = [
+        {"transaction_type": "payment", "amount": 100, "payment_method_id": method_id},
+        *[{"transaction_type": "refund", "amount": value, "payment_method_id": method_id}
+          for value in (12.25, 12.25, -0.001, "NaN", "Infinity", "1,23", None)],
+        {"transaction_type": "refund", "amount": 7.50, "payment_method_id": second},
+        {"transaction_type": "refund", "amount": 0.910000000000025, "payment_method_id": "missing"},
+    ]
+    receipt = {"order": {"order_id": order_id, "payment_history": history}, "refund_payment_methods": {
+        method_id: {"source": "credit_card", "brand": "Mastercard", "last_four": "0123"},
+        second: {"source": "paypal"},
+    }}
+    facts = refund_facts(receipt)
+    assert [fact.cents for fact in facts] == [1225, 1225, None, None, None, None, None, 750, 91]
+    projection = render_refund(bound=True, target=order_id, result=receipt, english=english)
+    draft = "Only one refund was recorded: 12.25 USD to PayPal. The refund has been credited."
+    final = constrain_response(draft, traces=[], events=[], pending_before=[], pending_after=[],
+                               turn=2, bound_user_id="owner", language="en" if english else "zh",
+                               refund_reply=projection)
+    assert final.text == projection.text and "refund_draft_replaced" in final.record["findings"]
+    assert final.text.count("12.25 USD") == 2
+    assert final.text.count("0123") == 7
+    assert final.text.index("12.25 USD") < final.text.index("7.50 USD") < final.text.index("0.91 USD")
+    assert "PayPal" in next(line for line in final.text.splitlines() if "7.50 USD" in line)
+    missing_channel = next(line for line in final.text.splitlines() if "0.91 USD" in line)
+    assert ("unverified" if english else "无法核实") in missing_channel
+    assert "0.00 USD" not in final.text and "NaN" not in final.text and "Infinity" not in final.text
+    assert ("9 local refund" if english else "9 笔本地退款") in final.text
+    missing = render_refund(bound=True, target=order_id, result={"order": {"payment_history": []}}, english=english)
+    unknown_order = render_refund(bound=True, target=order_id, result=None, english=english)
+    assert missing.order_id == order_id and unknown_order.order_id is None and unknown_order.needs_details
+    assert ("No local refund record" if english else "未查到本地退款登记记录") in missing.text
+
+
+@pytest.mark.parametrize("message", [
+    "退款通常走什么流程？", "取消前预计能退多少？", "请取消订单 #W1000000，我能退多少？",
+    "如果取消订单 #W1000000，能退款多少钱？",
+    "快递到了吗？", "请确认取消订单 #W1000000。", "请撤回订单 #W1000000 的取消申请。",
+    "What is the refund policy?", "If I cancel order #W1000000, what is the estimated refund?",
+])
+def test_policy_and_prospective_refund_are_not_record_lookups(message):
+    from agents.retail_refund_facts import refund_query
+
+    assert refund_query(message, previous={}) is None
+    assert refund_query(message, previous={"refund_focus": "#W1000000", "refund_query_order": "#W1000000"}) is None
+
+
+@pytest.mark.parametrize("message", ["那笔退款到了吗？", "我的钱退回来了吗？"])
+def test_colloquial_refund_receipt_requires_a_conflict_free_same_owner_target(message):
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import RefundQuery, refund_query
+
+    previous = {"refund_focus": "#W1000000", "refund_focus_owner": "owner"}
+    query = refund_query(message, previous=previous)
+    assert query == refund_query(message, previous={}) == RefundQuery(frozenset(), follow_up=True)
+    target = RetailService._refund_target
+    assert target(query, previous, "owner", [], None) == "#W1000000"
+    assert target(query, {}, "owner", [], None) is None
+    assert target(query, previous, "different_owner", [], None) is None
+    assert target(query, previous, "owner", [{"order_id": "#W1000001"}], None) is None
+
+
+def test_mixed_refund_query_keeps_confirmed_operation_and_server_preview():
+    from agents.retail_refund_facts import refund_query, render_refund
+    from agents.retail_response_guard import constrain_response
+
+    a, b = "#W1000000", "#W1000001"
+    assert refund_query(f"Check the refund for {a} and {b}.", previous={}).targets == {a, b}
+    assert refund_query(f"查退款，订单是 {a}，{b}。", previous={}).targets == {a, b}
+    mixed = f"Please cancel order #W1000002; check the refund for {a} and {b}."
+    assert refund_query(mixed, previous={}).targets == {a, b}
+    query = refund_query(f"请取消订单 {b}，同时查询订单 {a} 的退款记录。", previous={})
+    assert query.targets == {a}
+    receipt = {"order": {"status": "cancelled", "payment_history": [
+        {"transaction_type": "refund", "amount": 12.25, "payment_method_id": "gift_card_1"},
+    ]}}
+    projection = render_refund(bound=True, target=a, result=receipt, english=True)
+    order_status_query = refund_query(f"请查询订单 {a} 的最终状态，退款已经到账了吗？", previous={})
+    assert order_status_query.include_order_status
+    assert not refund_query(f"Check the refund posting status for order {a}.",
+                            previous={}).include_order_status
+    assert "已取消" in render_refund(bound=True, target=a, result=receipt, english=False,
+                                     include_order_status=order_status_query.include_order_status).text
+    event = {"event_type": "cancel_executed", "order_id": a, "op_id": "op-one", "event_id": 11,
+             "payload": {"kind": "cancel", "refunds": [{"amount": 12.25, "payment_source": "gift_card"}]}}
+    pending = {"order_id": b, "op_id": "op-two", "kind": "cancel", "status": "prepared",
+               "prepared_turn": 4, "display_text": "Verified preview: please confirm in a later turn."}
+    result = constrain_response("The second order's refund was paid.", traces=[], events=[event], pending_before=[],
+                                pending_after=[pending], turn=4, bound_user_id="owner", language="en",
+                                refund_reply=projection)
+    assert f"Order {a} was cancelled" in result.text
+    assert result.text.count("12.25 USD") == 1
+    assert pending["display_text"] in result.text and "refund was paid" not in result.text
+
+
 def response(number, text=None, tool=None, usage=True):
     block = ({"type": "tool_use", "id": f"toolu_{number}", "name": tool[0], "input": tool[1]} if tool else
              {"type": "text", "text": text or "已核对。"})

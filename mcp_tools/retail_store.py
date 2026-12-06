@@ -1196,17 +1196,19 @@ class RetailStore:
             ).fetchone()
             return int(row["turn_count"])
 
-    def visible_history(self, client_user_id: str, conv_id: str) -> List[Dict[str, str]]:
+    def visible_history(self, client_user_id: str, conv_id: str, *, full_refund_reply: bool = True) -> List[Dict[str, str]]:
         """短对话独立于外部记忆，仅供消歧，不提供身份或交易授权。"""
         with closing(self._connect()) as connection:
             row = connection.execute("SELECT payload_json FROM retail_dialogue WHERE client_user_id=? AND conv_id=?",
                 (client_user_id, conv_id)).fetchone()
         pairs = json.loads(row["payload_json"]) if row else []
-        return [{"role": role, "content": str(pair[role])[:2000]} for pair in pairs[-2:]
+        return [{"role": role, "content": pair[role] if role == "assistant" and full_refund_reply
+                 and (pair.get("response_guard") or {}).get("refund_projection") else pair[role][:2000]}
+                for pair in pairs[-2:]
                 for role in ("user", "assistant") if isinstance(pair.get(role), str) and pair[role].strip()]
 
     def last_response_guard(self, client_user_id: str, conv_id: str) -> Dict[str, Any]:
-        """只读同会话上轮守卫计数；该元数据不进入模型历史或业务授权。"""
+        """只读服务端记录的上轮守卫信息；该元数据不进入模型历史或交易授权。"""
         with closing(self._connect()) as connection:
             row = connection.execute("SELECT payload_json FROM retail_dialogue WHERE client_user_id=? AND conv_id=?",
                 (client_user_id, conv_id)).fetchone()
@@ -1225,9 +1227,12 @@ class RetailStore:
             (client_user_id, conv_id)).fetchone()
         pairs = json.loads(row["payload_json"]) if row else []
         pairs = [p for p in pairs if p.get("turn") != turn]
-        pairs.append({"turn": turn, "user": message[:2000], "assistant": reply[:2000],
-                      "response_guard": {key: response_guard[key] for key in ("recovery_signature", "recovery_count")
-                                         if response_guard and key in response_guard}})
+        guard = response_guard or {}
+        keys = ("recovery_signature", "recovery_count", "refund_projection", "refund_focus",
+                "refund_focus_owner", "refund_query_order", "refund_query_pending")
+        pairs.append({"turn": turn, "user": message[:2000],
+                      "assistant": reply if guard.get("refund_projection") else reply[:2000],
+                      "response_guard": {key: guard[key] for key in keys if key in guard}})
         connection.execute("INSERT INTO retail_dialogue VALUES (?,?,?) ON CONFLICT(client_user_id,conv_id) DO UPDATE SET payload_json=excluded.payload_json",
             (client_user_id, conv_id, json.dumps(pairs[-2:], ensure_ascii=False)))
 
@@ -1550,6 +1555,8 @@ class RetailStore:
         client_user_id: str,
         conv_id: str,
         order_id: str,
+        *,
+        include_refund_methods: bool = False,
     ) -> Dict[str, Any]:
         normalized = normalize_order_id(order_id)
         try:
@@ -1569,16 +1576,33 @@ class RetailStore:
                 user = self._user_record(connection, user_id)
         except RetailStoreError as ex:
             return {"success": False, "error": str(ex)}
-        history = order.get("payment_history") or []
+        if not isinstance(order, dict):
+            return {"success": False, "error": self._t("订单记录无法核实。", "The order record could not be verified.")}
+        history = order.get("payment_history")
+        entries = [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
         original_id = next(
             (
                 str(item.get("payment_method_id"))
-                for item in history
-                if item.get("payment_method_id")
+                for item in entries
+                if isinstance(item.get("payment_method_id"), str) and item["payment_method_id"]
             ),
             "",
         )
-        original = (user.get("payment_methods") or {}).get(original_id, {})
+        methods = user.get("payment_methods") if isinstance(user, dict) else None
+        methods = methods if isinstance(methods, dict) else {}
+        original = methods.get(original_id)
+        original = original if isinstance(original, dict) else {}
+        refund_methods = {}
+        if include_refund_methods:
+            # The internal refund read only needs channel metadata, never balances.
+            original = {key: original[key] for key in ("source", "brand", "last_four") if key in original}
+            for entry in entries:
+                method_id = entry.get("payment_method_id")
+                method = methods.get(method_id) if isinstance(method_id, str) else None
+                if entry.get("transaction_type") == "refund" and isinstance(method, dict):
+                    refund_methods[method_id] = {
+                        key: method[key] for key in ("source", "brand", "last_four") if key in method
+                    }
         return {
             "success": True,
             "order": order,
@@ -1589,6 +1613,7 @@ class RetailStore:
             )
             if original_id
             else "",
+            **({"refund_payment_methods": refund_methods} if include_refund_methods else {}),
         }
 
     def get_product_details(

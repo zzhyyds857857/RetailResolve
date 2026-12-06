@@ -77,3 +77,57 @@ def refund_arrival_clauses(text: str) -> Iterator[tuple[int, int, RefundArrival]
 def refund_arrival_status(text: str) -> RefundArrival:
     status = max((status for _, _, status in refund_arrival_clauses(text)), default=RefundArrival.NONE)
     return max(status, RefundArrival.REVIEW) if _ENGLISH_ARRIVAL.search(text) else status
+
+
+_EN_RECEIPT = re.compile(
+    r"\b(?:refund(?:ed funds)?|money|funds|payment|it)\s+(?:status\s*:\s*)?"
+    r"(?:(?:has|have|was|were|is|had)(?:n['’]t)?\s+)?"
+    r"(?:(?:not|never|already|actually|successfully|yet|been)\s+)*"
+    r"(?:arrived|credited|deposited|posted|received|returned to (?:your|the|an?)|"
+    r"reached (?:your|the) (?:\w+ )?account)\b"
+    r"|\b(?:you|your account)\s+(?:ha(?:ve|s)\s+)?(?:not\s+)?received (?:the|your) refund\b", re.I,
+)
+_EN_UNKNOWN = re.compile(
+    r"\b(?:cannot|can't|can’t|unable to|could not|couldn't) (?:confirm|verify|determine) (?:if|whether)"
+    r"\s+(?:(?:the|your)\s+)?$",
+    re.I,
+)
+_EN_UNKNOWN_STATUS = re.compile(
+    r"\b(?:refund arrival|(?:account )?posting status|(?:account )?receipt of the refund)"
+    r"\s+(?:(?:has|is)\s+)?(?:not (?:been )?verified|unverified|unknown)\b", re.I,
+)
+_ZH_OPEN_RECEIPT = re.compile(
+    r"^(?:(?:我|我们|目前|暂时|仍)\s*)*(?:无法|不能|尚不能|暂不能)(?:确认|核实|查证)"
+    r"(?:是否|有没有)(?:已经|已)?(?:实际)?(?:到账|入账)$"
+    r"|^(?:退款)?(?:实际)?(?:到账|入账)(?:状态|情况)\s*[:：]?\s*(?:目前)?"
+    r"(?:无法确认|无法核实|尚未核实|未知)$"
+)
+_ZH_LABELED_RECEIPT = re.compile(
+    r"(?:退款(?:到账|入账)?状态|到账状态|入账状态)\s*[:：为]\s*"
+    r"(?:已(?:经)?|尚未|未|还没|没有)?(?:实际)?(?:到账|入账)"
+)
+
+
+def publication_arrival_clauses(text: str, *, refund_context: bool = False) -> Iterator[tuple[int, int, RefundArrival]]:
+    """Production uses bilingual clause checks. Historical evaluation keeps its original classifier."""
+    yield from refund_arrival_clauses(text)
+    for clause in _CLAUSE.finditer(text):
+        wording = re.sub(r"[*\x60]", "", clause.group()).strip()
+        if _ZH_LABELED_RECEIPT.search(wording):
+            yield clause.start(), clause.end(), RefundArrival.ASSERTED
+        if refund_context or "退款" in wording:
+            if _ZH_OPEN_RECEIPT.fullmatch(wording):
+                yield clause.start(), clause.end(), RefundArrival.UNVERIFIED
+    if not refund_context and not re.search(r"\brefund(?:s|ed)?\b", text, re.I):
+        return
+    for clause in _CLAUSE.finditer(text):
+        wording = re.sub(r"[*`“”]", "", clause.group())
+        status = RefundArrival.UNVERIFIED if _EN_UNKNOWN_STATUS.search(wording) else RefundArrival.NONE
+        for mention in _EN_RECEIPT.finditer(wording):
+            prefix = wording[:mention.start()]
+            if _EN_UNKNOWN.search(prefix):
+                status = max(status, RefundArrival.UNVERIFIED)
+            elif not re.search(r"\b(?:if|does not mean|you (?:said|reported))\b", prefix, re.I):
+                status = RefundArrival.ASSERTED
+        if status:
+            yield clause.start(), clause.end(), status

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from agents.retail_refund_arrival import RefundArrival, refund_arrival_clauses
+from agents.retail_refund_arrival import RefundArrival, publication_arrival_clauses
+from agents.retail_refund_facts import RefundPublication
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 
 
@@ -51,7 +52,7 @@ _HANDOFF = re.compile(
 _IDENTITY = re.compile(r"身份.{0,5}(?:已核实|已验证|核对成功)|已.{0,4}(?:核实|验证).{0,4}身份|identity.{0,10}(?:verified|confirmed)", re.I)
 _ORDER_ID = re.compile(r"#?W\d+", re.I)
 _STATUS = re.compile(r"(?:订单状态|order status)\s*(?:[:：]|为|是)\s*([^\n，。.,;；]+)", re.I)
-_AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
+_AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
 
 
 _ORDER_REF = r"(?<![A-Za-z0-9_#])#?W\d+(?![A-Za-z0-9_])"
@@ -354,6 +355,7 @@ def constrain_response(
     claim_order_ids: set[str] | None = None,
     request_plan: dict[str, Any] | None = None,
     plan_update: dict[str, Any] | None = None,
+    refund_reply: RefundPublication | None = None,
 ) -> GuardedResponse:
     """输入仅限服务层选出的同会话本轮事实；开放语义仍需独立复核。"""
     started = time.perf_counter()
@@ -362,6 +364,11 @@ def constrain_response(
     findings: list[str] = []
     facts: list[dict[str, Any]] = []
     blocks: list[str] = []
+    if refund_reply is not None:
+        if candidate and candidate != refund_reply.text:
+            findings.append("refund_draft_replaced")
+        # The query part is assembled from service data after draft-only checks.
+        text = ""
     recovery_signature = ""
     prepared = [
         p for p in pending_after
@@ -440,6 +447,10 @@ def constrain_response(
                 )
                 facts.append({"kind": "refund_recorded", "order_id": order_id, "op_id": op_id,
                               "event_id": event["event_id"], "source": "event", **refund})
+            if refund_reply is not None and refund_reply.order_id == order_id:
+                # The query projection covers these rows; keep the event evidence and confirmation.
+                blocks.append(cancellation)
+                continue
             arrival = "Refund arrival has not been verified." if english else "退款到账尚未核实。"
             blocks.append(" ".join([cancellation, *details, arrival]) if english
                           else "".join([cancellation, *details, arrival]))
@@ -535,10 +546,13 @@ def constrain_response(
         if display:
             text = text.replace(display, "")
     kept: list[str] = []
+    refund_context = bool(re.search(r"\brefund(?:ed|s)?\b", text, re.I))
     for clause in _semantic_units(text):
         issue = ""
         replacement = ""
-        for start, end, status in reversed(list(refund_arrival_clauses(clause))):
+        arrival_spans = {(start, end): status for start, end, status in
+                         publication_arrival_clauses(clause, refund_context=refund_context)}
+        for (start, end), status in sorted(arrival_spans.items(), reverse=True):
             if status >= RefundArrival.REVIEW:
                 findings.append("unverified_external_status")
                 safe = "Refund arrival has not been verified" if english else "退款到账尚未核实"
@@ -573,7 +587,7 @@ def constrain_response(
             kept.append(clause)
     text = "".join(kept).strip()
 
-    # 只核对明确带标签的金额／状态和订单标识，不凭数字出现就认定退款事实。
+    # Accept only successful, same-owner observations for the addressed order.
     orders: dict[str, dict[str, Any]] = {}
     for index, trace in enumerate(traces):
         if trace.get("tool_name") != "get_order_details" or not _ok(trace):
@@ -661,9 +675,12 @@ def constrain_response(
         text = _check_business_claims(text, orders, events, history, context_ids, english, findings)
     if blocks:
         text = "\n\n".join(blocks)
+    if refund_reply is not None:
+        text = "\n\n".join(part for part in (text, refund_reply.text) if part)
     for item in pending_after:
         display = item.get("display_text") or ""
-        if display and (item in prepared or display in candidate):
+        if display and (item in prepared or display in candidate or
+                        (refund_reply is not None and item.get("status") == "displayed")):
             text = (text + "\n\n" + display).strip()
 
     update = plan_update or {}
@@ -690,13 +707,14 @@ def constrain_response(
         plan_reminder = bool(evidence or remaining)
         text = "\n\n".join(part for part in (text, evidence, remaining, question if question not in text else "") if part)
     return GuardedResponse(text=text, record={
-        "version": "u09.4", "changed": text != candidate,
-        "mode": "controlled" if blocks else "checked",
+        "version": "u09.6", "changed": text != candidate,
+        "mode": "controlled" if blocks or refund_reply is not None else "checked",
         "findings": sorted(set(findings)), "facts": facts,
         "candidate_text": candidate,
         "recovery_signature": recovery_signature,
         "latency_ms": round((time.perf_counter() - started) * 1000, 3),
         "model_calls": 0,
+        **({"refund_projection": True} if refund_reply is not None else {}),
         **({"plan_reminder": True} if plan_reminder else {}),
         **({"plan_link_rejections": rejected_links} if rejected_links else {}),
     })
