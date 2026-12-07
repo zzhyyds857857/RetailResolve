@@ -1229,7 +1229,7 @@ class RetailStore:
         pairs = [p for p in pairs if p.get("turn") != turn]
         guard = response_guard or {}
         keys = ("recovery_signature", "recovery_count", "refund_projection", "refund_focus",
-                "refund_focus_owner", "refund_query_order", "refund_query_pending")
+                "refund_focus_owner", "refund_query_order", "refund_query_pending", "refund_requested_order")
         pairs.append({"turn": turn, "user": message[:2000],
                       "assistant": reply if guard.get("refund_projection") else reply[:2000],
                       "response_guard": {key: guard[key] for key in keys if key in guard}})

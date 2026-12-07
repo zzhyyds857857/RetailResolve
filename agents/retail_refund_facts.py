@@ -51,6 +51,22 @@ _PARTS = re.compile(r"[。！？!?；;，,\n]|\s+\band\b\s+|另外|同时|顺便
 _CONTACT = re.compile(r"(?:我的邮箱(?:是|为)?|(?:my )?email(?: is)?\s*:?\s*)?[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}[。.!]?", re.I)
 _BRAND = re.compile(r"[\w][\w -]{0,31}", re.UNICODE)
 _CENTS = Decimal("0.01")
+_CLAIM_PARTS = re.compile(r"[。;!\n]|(?<!\d)[,.]|[,.](?!\d)")
+_CLAIM_SCOPE = re.compile(
+    r"部分|其中|其余|剩余|剩下|余款|首笔|差价|运费|手续费|税费|分笔|分期|每件|另[一笔]|欧元|英镑|人民币|加元|澳元|日元|[$€£¥]"
+    r"|\b(?:partial|portion|the rest|remainder|remaining balance|installments?|shipping|fees?|tax|items?|EUR|GBP|CAD|AUD|JPY|CNY|RMB)\b",
+    re.I,
+)
+_AMOUNT_CLAIM = re.compile(
+    r"(?:(?:我(?:听说|以为|看到)|据说)?\s*(?:退了|退款(?:金额)?(?:是|为|了)?)"
+    r"|(?:I (?:heard|was told|thought|saw)(?: that)?\s+)?"
+    r"(?:(?:the )?refund(?: amount)? (?:was|is)|I was refunded))\s*"
+    r"(?:(?P<prefix>USD)\s+)?"
+    r"(?P<amount>(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,12})(?:\.[0-9]{1,2})?)"
+    r"(?:\s*(?P<suffix>USD|美元))?"
+    r"(?:\s*(?:并(?:已|且已)?(?:实际)?(?:到账|入账)|and (?:has )?(?:already )?(?:been credited|arrived|posted)))?",
+    re.I,
+)
 
 
 def order_ids(text: str) -> set[str]:
@@ -63,6 +79,22 @@ class RefundQuery:
     targets: frozenset[str]
     follow_up: bool
     include_order_status: bool = False
+    claimed_cents: int | None = None
+
+
+def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
+    if len(targets) > 1 or _NEW_TARGET.search(text):
+        return None
+    text = _ORDER.sub(" ", _CONTACT.sub(" ", text))
+    if _CLAIM_SCOPE.search(text) or _ESTIMATE.search(text):
+        return None
+    numeric_parts = [part.strip() for part in _CLAIM_PARTS.split(text) if re.search(r"\d", part)]
+    if len(numeric_parts) != 1:
+        return None
+    match = _AMOUNT_CLAIM.fullmatch(numeric_parts[0])
+    if not match or bool(match["prefix"]) == bool(match["suffix"]):
+        return None
+    return _recorded_cents(match["amount"].replace(",", ""), exact=True)
 
 
 def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> RefundQuery | None:
@@ -82,9 +114,12 @@ def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> 
     ids = order_ids(text)
     if not inquiries:
         # A short answer to the service's immediately preceding identity/order question.
-        order_answer = bool(_ORDER.fullmatch(text) or re.fullmatch(
-            rf"(?:订单(?:号)?|order(?:\s+id)?)\s*[:：是为]?\s*{_ORDER.pattern}[.!。]?", text, re.I))
-        if previous.get("refund_query_pending") and (order_answer or _CONTACT.fullmatch(text)):
+        if previous.get("refund_query_pending") and (ids or _CONTACT.search(text)) and all(
+            _CONTACT.fullmatch(part.strip()) or re.fullmatch(
+                rf"(?:(?:订单(?:号)?|order(?:\s+id)?)\s*[:：是为]?\s*)?{_ORDER.pattern}[.!。]?",
+                part.strip(), re.I,
+            ) for part in parts if part.strip()
+        ):
             return RefundQuery(frozenset(ids), not ids)
         if previous.get("refund_query_order") and _SHORT_FOLLOWUP.fullmatch(text):
             return RefundQuery(frozenset(), True)
@@ -109,17 +144,20 @@ def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> 
         bool(previous.get("refund_query_pending")) or bool(_REFERENCE.search(text))
         or bool(previous.get("refund_query_order") and _RECEIPT.search(text))
     )
-    return RefundQuery(frozenset(targets), follows, bool(_ORDER_STATUS_LOOKUP.search(text)))
+    return RefundQuery(
+        frozenset(targets), follows, bool(_ORDER_STATUS_LOOKUP.search(text)), _claimed_refund_cents(text, ids),
+    )
 
 
-def _recorded_cents(value: object) -> int | None:
+def _recorded_cents(value: object, *, exact: bool = False) -> int | None:
     if not isinstance(value, (int, float, str)) or isinstance(value, bool):
         return None
     try:
         amount = Decimal(str(value))
         if not amount.is_finite() or amount < 0:
             return None
-        return int(amount.quantize(_CENTS, rounding=ROUND_HALF_UP) * 100)
+        rounded = amount.quantize(_CENTS, rounding=ROUND_HALF_UP)
+        return None if exact and rounded != amount else int(rounded * 100)
     except (InvalidOperation, ValueError, OverflowError):
         return None
 
@@ -180,20 +218,40 @@ class RefundPublication:
     needs_details: bool = False
 
 
+def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
+    # The sandbox ledger is USD. A single matching charge and cancellation refund
+    # establishes the full-order scope without aggregating separate transactions.
+    history = order["payment_history"]
+    if order.get("status") != "cancelled" or order.get("currency", "USD") != "USD" or len(history) != 2:
+        return None
+    payment, refund = history
+    if (payment.get("transaction_type"), refund.get("transaction_type")) != ("payment", "refund"):
+        return None
+    method = payment.get("payment_method_id")
+    if not isinstance(method, str) or not method or method != refund.get("payment_method_id"):
+        return None
+    if any(row.get("currency", "USD") != "USD" for row in history):
+        return None
+    if fact.cents and all(_recorded_cents(row.get("amount"), exact=True) == fact.cents for row in history):
+        return fact.cents
+    return None
+
+
 def render_refund(
     *, bound: bool, target: str | None, result: dict | None, english: bool, include_order_status: bool = False,
+    claimed_cents: int | None = None,
 ) -> RefundPublication:
-    if not bound:
-        return RefundPublication(
-            "Please provide your own email, or full name and ZIP code, to verify your identity before checking a refund."
-            if english else "请提供本人邮箱，或姓名和邮编。核对身份后可以帮您查询退款。",
-            needs_details=True,
-        )
-    if not target:
-        return RefundPublication(
-            "Which order's refund would you like me to check? Please provide the order ID."
-            if english else "请提供需要核实退款的订单号。", needs_details=True,
-        )
+    if not bound or not target:
+        details = []
+        if not bound:
+            details.append(
+                "Please provide your own email, or full name and ZIP code, to verify your identity before checking a refund."
+                if english else "请提供本人邮箱，或姓名和邮编。核对身份后可以帮您查询退款。"
+            )
+        if not target:
+            details.append("Which order's refund would you like me to check? Please provide the order ID."
+                           if english else "请提供需要核实退款的订单号。")
+        return RefundPublication(" ".join(details) if english else "".join(details), needs_details=True)
     if not result:
         return RefundPublication(
             "I could not verify that order under your account. Please check the order ID."
@@ -211,9 +269,15 @@ def render_refund(
     else:
         details = [f"Order {target} has {len(facts)} local refund record(s)."
                    if english else f"订单 {target} 有 {len(facts)} 笔本地退款登记。"]
+        full_cents = (_full_refund_cents(result["order"], facts[0])
+                      if claimed_cents is not None and len(facts) == 1 else None)
         for index, fact in enumerate(facts, 1):
             amount = f"{Decimal(fact.cents) / 100:.2f} USD" if fact.cents is not None else (
                 "amount unverified" if english else "金额无法核实")
+            if full_cents is not None and claimed_cents is not None and full_cents != claimed_cents:
+                claimed = f"{Decimal(claimed_cents) / 100:.2f}"
+                amount = (f"Local refund amount: {amount}, which differs from the {claimed} USD you reported"
+                          if english else f"本地退款登记金额为 {amount}，并非 {claimed} 美元")
             channel = _method_label(fact, english)
             details.append(f"{index}. {amount}. Refund method: {channel}."
                            if english else f"{index}. {amount}。退款方式：{channel}。")

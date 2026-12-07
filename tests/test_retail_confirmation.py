@@ -147,6 +147,7 @@ def _confirm_refund_setup(store, user, tool, args, language):
 ])
 def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, monkeypatch, role, language, workflow):
     import json
+    from decimal import Decimal
     import re
     import sqlite3
     from pathlib import Path
@@ -189,15 +190,25 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
             _confirm_refund_setup(store, user, "cancel_pending_order",
                                   {"order_id": order_id, "reason": "ordered by mistake"}, language)
 
+            # Seed multiple registrations in the isolated database for the ambiguous-scope case.
+            other_order = seed["orders"][other]
+            other_history = other_order["payment_history"]
+            other_history.append(next(row.copy() for row in other_history if row["transaction_type"] == "refund"))
+            with store._tx() as connection:
+                connection.execute("UPDATE orders SET payload = ? WHERE order_id = ?", (json.dumps(other_order), other))
+
             async def route(_request):
                 return RoutingDecision(AgentType(role), reason="exercise actual role publication")
 
             monkeypatch.setattr(runtime.agent.orchestrator, "prepare_route", route)
             memory = MemoryProbe()
             runtime.service.memory = memory
+            before = store.business_snapshot()
 
-            async def publish(question, draft, *, tool_target=order_id, conv="conv", projected=True):
-                model.tool_name, model.tool = "get_order_details", {"order_id": tool_target}
+            async def publish(question, draft, *, tool_target=order_id, conv="conv", projected=True, email=None):
+                model.tool_name, model.tool = ("find_user_id_by_email", {"email": email}) if email else (
+                    "get_order_details", {"order_id": tool_target},
+                )
                 model.reply = draft
                 result = await runtime.service.handle_turn(question, "client", conv)
                 assert result.primary_agent == role
@@ -207,7 +218,11 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
                     assert result.response_guard["candidate_text"] == draft
                     assert result.response != draft
                 reads = [t for t in result.tool_traces if t["tool_name"] == "get_order_details"]
-                if tool_target == order_id and conv == "conv":
+                if not store.bound_user_id("client", conv):
+                    assert all(not read.get("result_success") and "order" not in (read.get("result") or {})
+                               for read in reads)
+                assert not store.active_pending("client", conv)
+                if tool_target == order_id and conv == "conv" and not email:
                     assert len(reads) == 1 and reads[0]["result_success"]
                     assert reads[0]["result"]["order"]["payment_history"] == recorded["payment_history"]
                     assert "refund_payment_methods" not in reads[0]["result"]
@@ -217,14 +232,34 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
                 return (f"请查订单 {target} 的退款是否到账、金额和方式。" if language == "zh"
                         else f"Check the refund amount, method and posting status for order {target}.")
 
+            def claim(target, stated, currency="美元" if language == "zh" else "USD"):
+                reported_amount = f"{stated} {currency}".strip()
+                if language == "zh":
+                    return f"{question(target)}我听说退了 {reported_amount} 并已到账。"
+                return f"{question(target)} I heard the refund was {reported_amount} and has been credited."
+
             malicious = f"Order {other}. Refund amount: {reported} USDT. Refund method: Wise."
-            unbound = await publish(question(order_id), malicious, conv="unbound")
-            assert amount not in unbound and other not in unbound
-            assert ("核对身份" if language == "zh" else "verify your identity") in unbound
+            vague = "请查退款金额。" if language == "zh" else "Check the refund amount."
+            identity_prompt = "核对身份" if language == "zh" else "verify your identity"
+            order_prompt = "订单号" if language == "zh" else "order ID"
+            missing_both = await publish(vague, malicious, conv="unbound")
+            assert identity_prompt in missing_both and order_prompt in missing_both
+            assert all(value not in missing_both for value in (order_id, other, amount, reported))
+
+            unbound = await publish(claim(order_id, reported), malicious, conv="identity-only")
+            assert identity_prompt in unbound and order_prompt not in unbound
+            assert all(value not in unbound for value in (order_id, other, amount, reported))
+            identity_answer = await publish(user["email"], malicious, conv="identity-only", email=user["email"])
+            assert amount in identity_answer and reported not in identity_answer
+            assert store.bound_user_id("client", "identity-only") == actor
+
+            combined = (f"我的邮箱是{user['email']}，订单是 {order_id}。" if language == "zh"
+                        else f"My email is {user['email']}, order {order_id}.")
+            recovered = await publish(combined, malicious, conv="unbound", email=user["email"])
+            assert amount in recovered and order_id in recovered
 
             store.begin_turn("client", "conv")
             assert store.find_user_by_email("client", "conv", user["email"])["success"]
-            before = store.business_snapshot()
             fact_lookup = (f"请查订单 {order_id} 的订单状态。" if language == "zh"
                            else f"Check the order status for {order_id}.")
             ordinary_read = "已核对订单。" if language == "zh" else "I checked the order."
@@ -246,6 +281,31 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
                          else "We cannot confirm whether the refund has actually been credited.")
             assert canonical.startswith(no_status)
 
+            corrected = await publish(claim(order_id, reported), malicious, tool_target=other)
+            correction = (f"并非 {Decimal(reported):.2f} 美元" if language == "zh"
+                          else f"differs from the {Decimal(reported):.2f} USD you reported")
+            assert amount in corrected and brand in corrected and tail in corrected
+            assert correction in corrected
+            assert corrected.startswith(no_status) and "USDT" not in corrected and "Wise" not in corrected
+            assert await publish(claim(order_id, amount), malicious, tool_target=other) == canonical
+            assert await publish(claim(order_id, reported, ""), malicious, tool_target=other) == canonical
+            assert await publish(claim(order_id, reported, "EUR"), malicious, tool_target=other) == canonical
+            second_amounts = (
+                (f"另有 {amount} 美元。", f"另有 {amount} EUR。", "这是部分退款。", "剩下的还没退。")
+                if language == "zh" else
+                (f"Another amount was {amount} USD.", f"Another amount was {amount} EUR.",
+                 "This was a partial refund.", "The remaining balance is pending.")
+            )
+            for qualifier in second_amounts:
+                assert await publish(f"{claim(order_id, reported)} {qualifier}", malicious, tool_target=other) == canonical
+
+            hypothetical = (
+                f"{question(order_id)}如果只退一件，退款金额是 {reported} 美元。" if language == "zh" else
+                f"Check whether the recorded refund for order {order_id} was credited. "
+                f"If I were to return the jacket, the refund amount is {reported} USD."
+            )
+            assert await publish(hypothetical, malicious, tool_target=other) == canonical
+
             if language == "zh":
                 assert store.last_response_guard("client", "conv")["refund_query_order"] == order_id
                 events_before = store.list_events("client", "conv")
@@ -264,11 +324,15 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
 
             switched = await publish(question(other), recorded["candidate"], tool_target=order_id)
             assert other in switched and order_id not in switched and amount not in switched
-            vague = "请查退款金额。" if language == "zh" else "Check the refund amount."
+            assert "2 笔本地退款登记" in switched if language == "zh" else "2 local refund record(s)" in switched
+            assert await publish(claim(other, reported), recorded["candidate"], tool_target=order_id) == switched
             unresolved = await publish(vague, malicious, tool_target=other)
             assert amount not in unresolved and order_id not in unresolved and other not in unresolved
             denied = await publish(question(foreign), malicious, tool_target=foreign)
             assert all(value not in denied for value in (order_id, other, foreign, amount, tail))
+            foreign_email = seed["users"][seed["orders"][foreign]["user_id"]]["email"]
+            foreign_claim = await publish(claim(foreign, reported), malicious, email=foreign_email)
+            assert foreign_claim == denied and store.bound_user_id("client", "conv") == actor
 
             chinese = [
                 recorded["candidate"], "退款资金已经划入您的信用卡账户。", "退款已到账。", "退款尚未到账。",
@@ -341,6 +405,7 @@ def test_real_price_difference_refund_can_be_published(cancellation_runtime):
             _confirm_refund_setup(store, user, "modify_pending_order_items", args, "zh")
             store.begin_turn("client", "conv")
             assert store.find_user_by_email("client", "conv", user["email"])["success"]
+            before = store.business_snapshot()
             model.tool_name, model.tool = "get_order_details", {"order_id": order_id}
             model.reply = f"退款金额：{difference} USD。"
             result = await runtime.service.handle_turn(f"请查订单 {order_id} 的退款金额。", "client", "conv")
@@ -351,6 +416,14 @@ def test_real_price_difference_refund_can_be_published(cancellation_runtime):
             assert f"{difference} USD" in result.response and "1 笔本地退款登记" in result.response
             assert result.response_guard["refund_query_order"] == order_id
             assert store.visible_history("client", "conv")[-1]["content"] == result.response
+            claimed = difference + Decimal("12.34")
+            result = await runtime.service.handle_turn(
+                f"请查订单 {order_id} 的退款金额。我听说退了 {claimed} 美元并已到账。", "client", "conv",
+            )
+            assert f"{difference} USD" in result.response and str(claimed) not in result.response
+            assert "目前无法确认退款是否已实际入账。" in result.response
+            assert store.visible_history("client", "conv")[-1]["content"] == result.response
+            assert store.business_snapshot() == before and not store.active_pending("client", "conv")
         finally:
             await runtime.close()
 
