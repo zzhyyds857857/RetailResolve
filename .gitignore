@@ -5,7 +5,6 @@
 !/.gitignore
 !/README.md
 !/README.en.md
-!/README.zh-CN.md
 !/assets/
 /assets/*
 !/assets/*.svg
@@ -86,6 +85,7 @@
 !/tests/data/
 /tests/data/*
 !/tests/data/retail_task11_replay.json
+!/tests/data/retail_s09_r2_candidate.json
 !/web/
 /web/*
 !/web/package.json
@@ -100,18 +100,12 @@
 # 运行与评测资料不分发；忽略规则不会清除旧Git历史。
 !/docs/
 /docs/*
-!/docs/baseline-test-report.md
-!/docs/evidence-grounded-response-report.md
-!/docs/TEST_REPORT.md
-!/docs/TEST_MATRIX.md
-!/docs/TEST_RUNBOOK.md
-!/docs/FINAL_ACCEPTANCE.md
-!/docs/DEMO_ZH.md
-!/docs/ORDER_STATUS_POLICY_FIX.md
-!/docs/REQUEST_PLAN_RECONCILIATION.md
-!/docs/RETAIL_SKILL_AUDIT.md
-!/docs/README.md
-!/docs/EVIDENCE_INDEX.md
+!/docs/AGENT_DESIGN.md
+!/docs/ARCHITECTURE.md
+!/docs/GETTING_STARTED.md
+!/docs/RAG_DESIGN.md
+!/docs/TESTING.md
+!/docs/TOOL_SECURITY.md
 /data/
 /evaluation/data/
 /evaluation/results/

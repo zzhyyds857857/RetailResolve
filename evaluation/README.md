@@ -22,7 +22,7 @@ uv run python -m evaluation.score_results --kind task --input data/my-run/tasks.
 | 验证方式 | 范围 |
 | --- | --- |
 | GitHub CI | 六个公开测试模块，依赖安装后零模型执行。 [工作流](../.github/workflows/offline.yml) |
-| 完整本地 pytest | 收集全部测试，固定公开资产、历史夹具、独立 τ² worker 和平台条件决定跳过。 [复现](../docs/TEST_RUNBOOK.md#复现最终离线回归) |
+| 完整本地 pytest | 收集全部测试，固定公开资产、历史夹具、独立 τ² worker 和平台条件决定跳过。 [复现](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_RUNBOOK.md#复现最终离线回归) |
 | 固定业务场景、Mock 集成 | 合成输入、脚本或 SDK MockTransport 驱动模型，MCP 与 SQLite 可走真实本地路径。 [示例](../tests/test_final_live.py) |
 | 真实模型运行 | 供应商模型、实际 usage、冻结场景和本地账本。按批次、执行 SHA 与停止原因解释。 [实测](RESULTS.md#自建中文真实模型重复性与专项评测) |
 | 官方 τ² 组件 | 独立模拟用户和评分 worker，可分别记录 DB／NL 与联合 reward。当前完整官方 τ² 未验证 |
@@ -178,4 +178,4 @@ export RETAIL_QWEN_MODEL_DIR=/path/to/models
 
 V2 Support 使用同一 46 段冻结语料和独立集合身份，排障证据属于 `RRV2.SUP.*`。留空语料选择时，旧工作流继续检查 29+6 段语料和旧 Support manifest。仅明确商品及问题可以建立 V2 排障范围，省略式续接来自服务端已发布工作记录。排障及手段咨询不授予交易资格。支持建议和可见回复在同一次 SQLite 发布提交中持久化。
 
-验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。该 R6 历史批次的 C02 定向撤回为 **NOT_TESTED**。当前修复和覆盖见[矩阵](../docs/TEST_MATRIX.md#当前功能与有效证据)。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)
+验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。该 R6 历史批次的 C02 定向撤回为 **NOT_TESTED**。当前修复和覆盖见[矩阵](../docs/TESTING.md#当前功能与有效证据)。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)

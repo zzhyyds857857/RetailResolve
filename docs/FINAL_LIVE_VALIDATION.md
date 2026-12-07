@@ -1,6 +1,6 @@
 # RetailResolve 最终真实模型评测准入
 
-> 下文是历史准入协议。2026-12-01 收尾批次复用同一套固定场景与评分，采用一次整批授权，额度和实测状态见 [最终收尾报告](TEST_REPORT.md#最终收尾与真实结果)。
+> 下文是历史准入协议。2026-12-01 收尾批次复用同一套固定场景与评分，采用一次整批授权，额度和实测状态见 [最终收尾报告](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#最终收尾与真实结果)。
 
 冻结产品为 `1ebef2201401fecbcd3c4f25c6f8bd35ccf695ec`，Git Tree 为 `a74c3655de0d8e388d000aceb230ff2af07b9622`。评测使用经人工审核的独立提交和 Tree。入口要求冻结产品为祖先，并逐项校验候选只增加本入口、场景、测试和本文档。历史 `zh_pilot.py` 继续使用原基线和授权范围，历史 C02、C01 的原评分及独立人工复核保持原样。
 
@@ -126,6 +126,6 @@ D0 和 L1/L2/L3 均使用名为 RR_FINAL_RECOVERY_DEEPSEEK_KEY 的专用凭据�
 
 候选命令入口为 python -B -m evaluation.harness.final_live_d0。使用 --reviewed-sha、--reviewed-tree、--history、--reconciliations，先配合 --check-recovery 检查材料。实际启动须分别提供人工确认的 --approve-paid、--price-checked-on、--price-table 和 --prompt-recovery-key。无法完成无认证 TLS 校验、无法确认正式 WSL 解释器或同日价格时，不申请执行。
 
-D0 只加载 Anthropic SDK 与 HTTPX，在本地保留一次性预留和结果。固定输入 Reply exactly OK.，max_tokens=8、Thinking disabled、同一模型与端点。最多一次 SDK 传输尝试。开始前用同一 CA 验证无认证 TLS。仅把符合固定预期的文本 OK 写入证据，其他回复保留判定和脱敏元数据。完整通过要求有效 usage、可复核的本地记录和供应商对账。响应通过但账单未核实会阻挡 L1。该历史准入阶段仅验证 D0 模拟入口。后续 D0 在第一轮轻量批次实际 PASS，2026-12-01 最终批次沿用原结果。 [真实批次](TEST_REPORT.md#最终收尾与真实结果)
+D0 只加载 Anthropic SDK 与 HTTPX，在本地保留一次性预留和结果。固定输入 Reply exactly OK.，max_tokens=8、Thinking disabled、同一模型与端点。最多一次 SDK 传输尝试。开始前用同一 CA 验证无认证 TLS。仅把符合固定预期的文本 OK 写入证据，其他回复保留判定和脱敏元数据。完整通过要求有效 usage、可复核的本地记录和供应商对账。响应通过但账单未核实会阻挡 L1。该历史准入阶段仅验证 D0 模拟入口。后续 D0 在第一轮轻量批次实际 PASS，2026-12-01 最终批次沿用原结果。 [真实批次](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#最终收尾与真实结果)
 
 [DeepSeek Anthropic 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) · [DeepSeek 人民币价表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
