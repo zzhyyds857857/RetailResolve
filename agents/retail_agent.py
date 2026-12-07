@@ -937,7 +937,8 @@ class RetailService:
                     logger.warning("Unable to read the scoped refund order", exc_info=True)
             refund_reply = render_refund(bound=bool(current_bound_user), target=target,
                                          result=result, english=self.language == "en",
-                                         include_order_status=query.include_order_status)
+                                         include_order_status=query.include_order_status,
+                                         claimed_cents=query.claimed_cents)
         guarded = constrain_response(
             text, traces=traces if refund_reply is not None else traces + self._order_evidence(
                 client_user_id, conv_id, text, current_bound_user, pending_after, traces),
@@ -961,6 +962,8 @@ class RetailService:
                 guarded.record["refund_query_order"] = focus
             if refund_reply.needs_details:
                 guarded.record["refund_query_pending"] = True
+                if not current_bound_user and target:
+                    guarded.record["refund_requested_order"] = target
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
         guarded.record["facts_read_ms"] = round(facts_read_ms, 3)
@@ -1217,9 +1220,12 @@ class RetailService:
     def _refund_target(query, previous, owner, pending, plan):
         if query.targets:
             return next(iter(query.targets)) if len(query.targets) == 1 else None
-        if not (query.follow_up and owner and previous.get("refund_focus_owner") == owner):
+        if not query.follow_up:
             return None
-        focus = previous.get("refund_focus")
+        # A user-supplied order is only a target. The scoped read still verifies ownership.
+        focus = previous.get("refund_requested_order")
+        if owner and previous.get("refund_focus_owner") == owner:
+            focus = previous.get("refund_focus")
         competing = {item.get("order_id") for item in pending}
         competing |= {goal.get("order_id") for goal in (plan or {}).get("goals", [])
                       if goal.get("status") in ("open", "awaiting_confirmation")}
