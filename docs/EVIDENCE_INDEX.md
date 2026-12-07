@@ -17,6 +17,9 @@
 | PR #58 定向真实 | `TARGETED_15_REPORT.md`、`final_verification.json`、`context_compaction_audit.json`、`refund_semantic_audit.json`、`v3_comparison.json`、`SHA256SUMS` | **261** / `0ad68fb0e30ba6cbd5f92000fb4dd7416065fd29757510feef734543a27eff96` |
 | PR #59 退款专项 | `REFUND_FAILURE_AUDIT.md` 与离线 `PR59_ORAL_REFUND_REPLAY.json` | 退款重放文件 SHA-256 `c12e65d5f2c0418cd55e464bf29426ff210ae1dbe64b6a0658eefee7a415cfb3` |
 | PR #59 合并后真实冒烟 | `PR59_REAL_MODEL_SMOKE_REPORT.md`、`final_verification.json`、原始初判、完整逐场证据及 `SHA256SUMS` | **45** / `c7f887cd803f2375ec1a89186564707a3140ffd96b89a006b205caedca871b3d` |
+| V4 Final 首段 | 原始评分、账本、退出核查与中断 S01.R1 | 152 / `57ef2c7fc05c0692925ea96c68e9b294ca449b3d4a4a293242acc47ee99767c2` |
+| V4 Final 31 槽正式续跑 | 评分、SQLite、Usage、运行时记录与正常退出证据 | 689 / `541ae103b77249e6d6608cc13a72b9bbedb1bd8d7ad743f5219c15eb29b94100` |
+| V4 Final 合并验收 | `CONSOLIDATED_RESULTS.md`、`slot_results.csv`、`scenario_matrix.json`、`final_verification.json`、`budget_summary.json`、`semantic_audit.json`、`context_compaction_audit.json`、`v3_v4_comparison.json` | 8 / `639612c4bb6cf180f427ffaee547805d7b70859cbb5cde93101e0025c7826b1c` |
 
 通过本地清单核验原件，公开读者可从[评测摘要](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)、[最终业务基线](TEST_REPORT.md#最终业务基线)、[PR #58](https://github.com/zzhyyds857857/RetailResolve/pull/58)与[PR #59](https://github.com/zzhyyds857857/RetailResolve/pull/59)查看版本、结论和范围。
 
