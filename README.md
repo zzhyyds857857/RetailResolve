@@ -155,6 +155,7 @@ uv run --locked python -m api.main --cli
 | --- | --- |
 | PR #59 完整离线 pytest | **616 passed、27 skipped、0 failed**。定向离线回归 264 passed、17 skipped、0 failed。 |
 | PR #59 合并后 GitHub Offline CI | 六模块资产无关子集 **203 passed、10 skipped**。[运行记录](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
+| V4 Final 自建中文重复性评测 | **33/36 严格通过（91.67%）**，36/36 完整会话，105/105 轮，11/12 类场景三次均通过。两段合并，含 1 个独立替代会话。 [V4 Final 成绩](evaluation/RESULTS.md#v4-final-合并结果) |
 | 历史 V3 自建中文重复性评测 | **26/36 严格通过（72.22%）**，7/12 类场景三次均通过。 |
 | 历史 PR #58 定向真实模型 | **11/15 严格通过**，完成 15/15 会话及 51/51 轮。S12、S05、S06 各 3/3。 |
 | PR #59 真实模型退款冒烟 | **2/2**。两种口语追问均沿用已核验订单，发布本地退款登记并说明实际到账无法确认。 |

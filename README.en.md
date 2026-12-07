@@ -153,6 +153,7 @@ The accepted business code is `8f364f130771493f45f1e86dc4c3e6d6d46738c1`, Git Tr
 | --- | --- |
 | PR #59 full offline pytest | **616 passed, 27 skipped, 0 failed**. Targeted offline regression recorded 264 passed, 17 skipped, 0 failed. |
 | PR #59 post-merge GitHub Offline CI | Six-module, asset-free subset: **203 passed, 10 skipped**. [Run](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
+| V4 Final custom Chinese repeatability evaluation | **33/36 strict passes (91.67%)**, 36/36 complete sessions and 105/105 turns. All three runs passed for 11/12 scenario types. Two execution segments with one fresh replacement session. [V4 Final results](evaluation/RESULTS.md#v4-final-合并结果) |
 | Historical V3 custom Chinese repeatability evaluation | **26/36 strict passes (72.22%)**, with all three runs passing for 7/12 scenario types. |
 | Historical PR #58 targeted real-model evaluation | **11/15 strict passes**, with 15/15 sessions and 51/51 turns completed. S12, S05, and S06 each passed 3/3. |
 | PR #59 real-model refund smoke | **2/2**. Both colloquial questions kept the verified order and published its local refund record with receipt explicitly unconfirmed. |
