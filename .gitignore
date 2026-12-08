@@ -213,3 +213,9 @@ logs/
 !/evaluation/p3_data/manifest.json
 !/tests/test_adaptive_rag.py
 !/evaluation/retail_p3_agent.py
+
+!/evaluation/P31_*.md
+!/evaluation/retail_p31_eval.py
+!/evaluation/p31_data/
+!/evaluation/p31_data/*.json*
+!/tests/test_p31_evidence.py

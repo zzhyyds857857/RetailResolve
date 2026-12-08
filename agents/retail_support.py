@@ -657,7 +657,7 @@ def v2_pairing_request(message: str) -> bool:
     return analysis.scope_state == "active" and analysis.issue == SUPPORT_ISSUE
 
 
-def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending):
+def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending, policy_only=False):
     """Keep V2 pairing eligibility on the server and close it on a scope change."""
     analysis = analyze_message(message, record, bound_user_id, has_pending)
     explicit = bool(_V2_PRODUCT.search(message))
@@ -687,6 +687,13 @@ def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending):
         analysis.demand_kind = "troubleshooting"
         analysis.reason = "v2_pairing_report_continuation"
         analysis.relevant = True
+
+    # Consulting policy after a known pairing issue does not start a return.
+    if (policy_only and not excluded and (active or explicit and pairing)
+            and analysis.scope_state == "active" and analysis.issue == SUPPORT_ISSUE
+            and analysis.demand_kind == "return" and analysis.return_flow_action == "start"):
+        analysis.demand_kind = "conditional_return"
+        analysis.return_flow_action = "conditional_return"
 
     closed = excluded or analysis.feedback_kind == "resolved" or analysis.human_request
     closed = closed or analysis.return_flow_action == "independent_question" and not pairing

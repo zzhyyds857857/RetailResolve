@@ -6,3 +6,4 @@ core/retail_semantic_model.json -text
 web/replays/00-cancel-order-zh.jsonl -text
 web/replays/06-real-cancel-order-zh.jsonl -text
 evaluation/p3_data/** -text
+evaluation/p31_data/** -text

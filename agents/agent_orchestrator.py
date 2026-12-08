@@ -1225,6 +1225,13 @@ class AgentOrchestrator:
                 confidence=0.95,
             )
         if demand_kind == "conditional_return":
+            if getattr(req, "retail_citation_guard", None) and self._pool.get(AgentType.BILLING):
+                from mcp_tools.retail_evidence import policy_topic
+                if policy_topic(req.message) in {"return", "return_method", "refund_estimate"}:
+                    return RoutingDecision(
+                        primary_agent=AgentType.BILLING, supporting_agents=[],
+                        reason="support_return_policy_consultation", confidence=0.95,
+                    )
             return RoutingDecision(
                 primary_agent=AgentType.TECHNICAL,
                 supporting_agents=[],
