@@ -219,3 +219,18 @@ python -B -m evaluation.retail_p3_agent --split dev \
 ```
 
 P3-R0 使用现行 relevance 和模拟 SDK 改写，P3-R1 使用原始 Hybrid，P3-R2 增加有限子查询，P3-R3 增加条件重排，P3-R4 增加范围路由、覆盖与定向补检。报告分别记录原始候选、可接受工具证据、引用与发布行为。全链路时间包括 SDK 模拟、召回、重排及工具开销。固定模型资源、冷启动和每轮候选数与历史拆分实验分开记录。
+
+## P3.1 Evidence Sufficiency
+
+P3.1 的 4 道开发题和 4 道保留题以冻结 V2 语料、固定政策和当前业务实现为标注来源。另选 P3 已暴露的 H09 做永久回归，包含原始 Billing 工具复查和真实本地两轮服务调用。 [P3.1 manifest](p31_data/manifest.json) · [H09 审计](P31_H09_AUDIT.md)
+
+在禁外网环境启动本地 HTTP Chroma，并准备固定 τ² 资产与锁定本地 Qwen。以下入口记录被覆盖的必要组、实际召回调用、工具范围和经脚本驱动的现行发布文本。保留集只用于冻结后的实现。首次启动与预热独立记录，计时仅统计被评估轮次，不包括用于建立可信 Support 记录的前序轮次。
+
+```bash
+python -B -m evaluation.retail_p31_eval --split dev --port 8002 \
+  --assets /path/to/retail-assets --models /path/to/qwen/models \
+  --qwen-python /path/to/qwen/venv/bin/python --commit "$(git rev-parse HEAD)" \
+  --out /path/to/new-p31-dev
+```
+
+若提供 `--prior-publication`，入口用 P3 原始检索结果重放发布反例。重放执行当前 Citation Guard，P3 原报告及原始测量继续独立保存。
