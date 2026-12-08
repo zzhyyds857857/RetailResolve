@@ -99,3 +99,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 | V4 Final 合并验收 | `CONSOLIDATED_RESULTS.md`、`slot_results.csv`、`scenario_matrix.json`、`final_verification.json`、`budget_summary.json`、`semantic_audit.json`、`context_compaction_audit.json`、`v3_v4_comparison.json` | 8 / `639612c4bb6cf180f427ffaee547805d7b70859cbb5cde93101e0025c7826b1c` |
 
 通过本地清单核验原件，公开读者可从[评测摘要](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)、[最终业务基线](TESTING.md#最终业务基线)、[PR #58](https://github.com/zzhyyds857857/RetailResolve/pull/58)与[PR #59](https://github.com/zzhyyds857857/RetailResolve/pull/59)查看版本、结论和范围。
+
+## P2 专项回归
+
+`tests/test_token_context.py` 覆盖固定分词文件校验、缺失资产回退、历史样本校验、任务范围、工具配对与原始历史保留。SDK MockTransport 验证开启影子观测前后请求逐字节一致、缓存 Usage 合计一致、费用门禁拒绝时不发送。设置 `P2_FULL_CONTEXT_STRATEGY=adaptive` 可用现有 Full Web 专项验证接入，准备方式沿用 P1 的隔离 Redis、Chroma 和本地 Qwen 资源。`uv --offline` 只控制依赖获取，离线测试还需用模拟传输或网络隔离限制生成模型连接。 [P2 对照命令](../evaluation/README.md#p2-离线对照方法)

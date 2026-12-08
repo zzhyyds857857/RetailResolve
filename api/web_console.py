@@ -575,9 +575,11 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             used.add("task_facts")
         if kind == "model":
             allowed = {"model", "response_model", "stop_reason", "messages_total", "tool_count",
-                       "max_tokens", "usage", "cost_cny", "request_id", "stage"}
+                       "max_tokens", "usage", "cost_cny", "request_id", "stage", "token_estimate"}
             event = {**event, "data": {key: value for key, value in (event.get("data") or {}).items()
                                        if key in allowed}}
+        if kind == "context" and name == "compile":
+            event = {**event, "data": {"compaction": (event.get("data") or {}).get("compaction", {})}}
         push(event)
         if phase == "point" and kind == "tool":
             data = event.get("data") or {}

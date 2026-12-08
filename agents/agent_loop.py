@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -187,6 +188,11 @@ async def _run_tool_loop(
                 if compaction:
                     ctx.spans.append({"kind": "context_compaction", **compaction})
                     live_events.emit("context", "request_compaction", **compaction)
+            select = getattr(req, "select_context", None)
+            if select is not None and agent_name != "technical":
+                choice = await asyncio.to_thread(select, request)
+                ctx.spans.append({"kind": "context_selection", **choice})
+                live_events.emit("context", "task_selection", **choice)
             _dump_request(request, agent_name)
             t0 = time.monotonic()
             resp = await agent._client.messages.create(**request)

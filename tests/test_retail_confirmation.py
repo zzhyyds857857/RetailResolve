@@ -120,10 +120,16 @@ def cancellation_runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(retail_runtime, "build_budgeted_client", build_client)
 
-    def build(mode, language="en"):
+    def build(mode, language="en", *, context_strategy="legacy"):
+        from dataclasses import replace
+
         monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
         monkeypatch.setenv("RETAIL_LANGUAGE", language)
-        return retail_runtime.build_retail_runtime(retail_runtime.RetailRuntimeConfig.from_env())
+        config = retail_runtime.RetailRuntimeConfig.from_env()
+        if context_strategy == "adaptive":
+            config = replace(config, context_mode="compiled", context_strategy=context_strategy,
+                             context_budget_tokens=2000)
+        return retail_runtime.build_retail_runtime(config)
 
     return build, model, order, seed["users"][order["user_id"]]["email"]
 
@@ -143,11 +149,14 @@ def _confirm_refund_setup(store, user, tool, args, language):
     assert done["action_status"] == "executed"
 
 
-@pytest.mark.parametrize(("role", "language", "workflow"), [
-    ("general", "zh", "langgraph"), ("billing", "zh", "langgraph"),
-    ("general", "en", "langgraph"), ("billing", "en", "legacy"),
+@pytest.mark.parametrize(("role", "language", "workflow", "strategy"), [
+    ("general", "zh", "langgraph", "legacy"), ("billing", "zh", "langgraph", "legacy"),
+    ("general", "en", "langgraph", "legacy"), ("billing", "en", "legacy", "legacy"),
+    ("billing", "zh", "langgraph", "adaptive"),
 ])
-def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, monkeypatch, role, language, workflow):
+def test_refund_inquiry_with_record_but_no_bank_evidence(
+    cancellation_runtime, monkeypatch, role, language, workflow, strategy,
+):
     import json
     from decimal import Decimal
     import re
@@ -185,7 +194,7 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(cancellation_runtime, m
 
     async def run():
         monkeypatch.setenv("RETAIL_WORKFLOW_MODE", workflow)
-        runtime = build("multi", language)
+        runtime = build("multi", language, context_strategy=strategy)
         await runtime.start()
         try:
             store = runtime.store

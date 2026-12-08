@@ -30,4 +30,4 @@ jobs:
           uv run --locked --offline python -B -m pytest -q -rs
           tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py
           tests/test_final_live.py tests/test_final_live_recovery.py tests/test_retail_plan.py
-          tests/test_runtime_profiles.py
+          tests/test_runtime_profiles.py tests/test_token_context.py

@@ -8,6 +8,8 @@ RetailResolve 是从 [OrderWeave](https://github.com/zaughterCoding/OrderWeave) 
 
 API、CLI 和 Web 实时会话统一运行零售业务，默认采用 Multi Agent、LangGraph、compiled 上下文、按需 Skill、Request Plan、Response Guard 和 Publish Revision。Retail Single Agent 保留完整零售执行能力，可用于轻量运行、消融和历史复现。公开启动默认 Lite。中文 Full 在 Web、API 和 CLI 启用公开 Knowledge V2、Hybrid 检索、Qwen 重排、Memory 与有限耳机排障。Web 的 Full 会话可复用应用内公共索引和推理 Worker。 [配置参考](docs/GETTING_STARTED.md#配置参考)
 
+P2 支持对最终 SDK 请求做本地分词影子观测，并提供显式的上下文选择对照。Lite 和 Full 默认沿用已验证的 Compiled Context。公开结果包含历史 Usage 估算误差和独立的合成上下文对照。 [P2 评测结果](evaluation/RESULTS.md#p2-token-估算与上下文专项)
+
 ![中文取消订单回放](assets/real-model-demo-zh.gif)
 
 示例为独立的真实模型录制。回放不需要模型密钥。 [回放说明](docs/GETTING_STARTED.md#回放与零费用复现) · [录制元数据](web/replays/06-real-cancel-order-zh.meta.json)

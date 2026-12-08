@@ -57,3 +57,11 @@ PR #58 使用 131,072 的保守预测上限，23 次精简均与 SDK 实际发�
 [MemoryManager](../memory/conversation_memory.py) 使用身份和命名空间隔离会话。零售运行时关闭跨会话历史读取，Profile 在显式启用时仍按用户提供已存画像。历史压缩通过 Redis 版本检查和 Outbox 协调 Chroma 投递，允许后续恢复。Redis 与 Chroma 是最终一致的。画像校验限制结构、字段和序列化字节。单命名空间使用一个写入运行时。损坏画像或存储异常可以降级为无画像，不能因此添加交易事实。 [画像校验](../memory/profile_validation.py) · [Redis 协议](../memory/redis_protocol.py)
 
 Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话使用不同命名空间。产品画像默认关闭，显式开启后依据 SQLite 已核验账户读取与写入。Task Facts 与 Semantic Routing 默认关闭。回合观测区分能力配置、成功装配和实际调用。真实 F2 证据继续对应其历史配置。 [配置矩阵](GETTING_STARTED.md#配置参考) · [功能矩阵](TESTING.md#当前功能与有效证据)
+
+## P2 模型输入视图
+
+正式入口可显式选择 `shadow`、`tokenizer` 或 `adaptive`。影子估算来自 Anthropic SDK HTTP 请求钩子，发生在 AgentLoop 请求钩子和 BudgetedClient 请求装配之后。角色及辅助阶段共享估算入口。记录仅包含估算、耗时、回退、供应商输入 Usage 和费用上界。
+
+任务感知视图复用已绑定的用户、当前角色和 Request Plan。只有 General 或 Billing 在本轮明确提供唯一商品及关联订单、仅有一个活动目标、没有待确认或未匹配操作且请求达到软预算时，才投影更早的无关公开商品查询结果。投影保留商品标识、历史来源说明和原 Tool Use / Tool Result ID。当前工具结果、授权和交易记录、用户表述、目标、撤回和未知写入证据继续走原有路径。Technical 继续用其受限输入。协议不完整时保留原请求视图，完整会话日志继续持久化。
+
+去重与投影在派生消息中构造，不生成摘要模型请求。需要更多保护字段时允许保留超出软预算的视图，发送前继续由原费用门禁决定能否发送。 [评测方法](../evaluation/README.md#p2-离线对照方法)
