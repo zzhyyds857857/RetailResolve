@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,20 @@ def _norm(text: str) -> str:
     text = str(text or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
     text = text.replace("‑", "-").replace("–", "-").replace("—", "-")
     return re.sub(r"\s+", " ", text).strip().lower()
+
+
+_SOCIAL_TURNS = frozenset({
+    "hi", "hello", "good morning", "good afternoon", "good evening",
+    "thanks", "thank you", "thanks a lot", "thank you very much",
+    "你好", "您好", "早上好", "下午好", "晚上好",
+    "谢谢", "谢谢你", "谢谢您", "多谢", "非常感谢",
+})
+
+
+def is_social_turn(message: str) -> bool:
+    """Recognize whole standalone greetings and thanks. Confirmations can be just as short."""
+    text = " ".join(unicodedata.normalize("NFKC", message).casefold().split())
+    return text.rstrip(".!。").rstrip() in _SOCIAL_TURNS
 
 
 def quoted(quote: str, message: str) -> bool:

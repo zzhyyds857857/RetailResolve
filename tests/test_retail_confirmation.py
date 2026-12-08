@@ -38,6 +38,7 @@ class _ScriptedModel:
     def __init__(self):
         self.approved = False
         self.failure = None
+        self.intent = "refund"
         self.tool = None
         self.tool_repeats = 0
         self.tool_name = "cancel_pending_order"
@@ -65,7 +66,7 @@ class _ScriptedModel:
                     {"op_id": op_id, "approved": self.approved} for op_id in op_ids
                 ]})
             elif stage == "intent":
-                text = '{"intent":"refund","confidence":1,"reasoning":"scripted test"}'
+                text = json.dumps({"intent": self.intent, "confidence": 1, "reasoning": "scripted test"})
             elif stage == "plan":
                 text = "{}"
             elif self.tool is not None:
@@ -1992,6 +1993,80 @@ def test_technical_earbuds_progress_over_real_service(cancellation_runtime, monk
                 "product_id": "9924732112", "product_name": "Wireless Earbuds", "issue": "bluetooth_pairing",
                 "tried_step_ids": ["PAIR-01"], "suggested_step_ids": ["PAIR-02"], "feedback": "unresolved",
             }
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["single", "multi"])
+def test_p4_architecture_paired_business_slice(cancellation_runtime, mode):
+    import json
+    import statistics
+    from collections import Counter
+
+    build, model, order, email = cancellation_runtime
+    order_id = order["order_id"]
+    product_id = order["items"][0]["product_id"]
+    cancel = {"order_id": order_id, "reason": "ordered by mistake"}
+
+    async def run():
+        runtime = build(mode)
+        await runtime.start()
+        try:
+            store = runtime.store
+            assert store.find_user_by_email("client", "paired", email)["success"]
+            turns = [
+                (f"Show product {product_id}.", "get_product_details", {"product_id": product_id}, False),
+                (f"Check the status of order {order_id}.", "get_order_details", {"order_id": order_id}, False),
+                (f"Please cancel order {order_id}; I ordered it by mistake.", "cancel_pending_order", cancel, False),
+                ("Actually, never mind. Don't cancel the order.", None, None, False),
+                (f"Please cancel order {order_id}; I ordered it by mistake.", "cancel_pending_order", cancel, False),
+                ("Yes, please proceed with the cancellation.", "cancel_pending_order", cancel, True),
+                ("Yes, please proceed with the cancellation.", "cancel_pending_order", cancel, True),
+            ]
+            results = []
+            for message, tool, args, approved in turns:
+                model.approved = approved
+                model.tool_name = tool
+                model.intent = {"get_product_details": "query", "get_order_details": "order_status"}.get(tool, "refund")
+                model.tool = args
+                result = await runtime.service.handle_turn(message, "client", "paired")
+                assert result.success
+                results.append(result)
+                if len(results) == 4:
+                    assert not store.active_pending("client", "paired")
+                    assert store.business_snapshot()["orders"][order_id]["status"] == "pending"
+            assert "get_product_details" in results[0].tools_used
+            assert "get_order_details" in results[1].tools_used
+            assert results[2].tool_traces[0]["result"]["action_status"] == "pending_confirmation"
+            assert not results[3].tool_traces
+            assert results[4].tool_traces[0]["result"]["action_status"] == "pending_confirmation"
+            events = store.list_events("client", "paired")
+            assert sum(row["event_type"] == "cancel_cancelled" for row in events) == 1
+            assert sum(row["event_type"] == "cancel_executed" for row in events) == 1
+            assert store.business_snapshot()["orders"][order_id]["status"] == "cancelled"
+            entries = runtime.ledger.entries()
+            print(json.dumps({
+                "architecture": mode,
+                "turns": len(turns),
+                "primary_roles": dict(Counter(row.primary_agent or "single_or_direct" for row in results)),
+                "supporting_roles": dict(Counter(role for row in results for role in row.supporting_agents)),
+                "composer": sum(row.composer_used for row in results),
+                "role_switches": sum(bool(left.primary_agent and right.primary_agent and
+                                          left.primary_agent != right.primary_agent)
+                                     for left, right in zip(results, results[1:])),
+                "handoff_packets": sum(len(row.workflow.get("handoffs", [])) for row in results),
+                "cross_role_handoffs": sum(
+                    bool(packet["from_role"] and packet["from_role"] != packet["to_role"])
+                    for row in results for packet in row.workflow.get("handoffs", [])
+                ),
+                "mcp": runtime.mcp_client.call_count,
+                "requests": dict(Counter(entry["stage"] for entry in entries)),
+                "request_input_upper_total": sum(e["input_tokens_upper"] for e in entries),
+                "turn_p50_ms": round(statistics.median(row.latency_ms for row in results), 1),
+                "turn_p95_nearest_rank_ms": round(max(row.latency_ms for row in results), 1),
+            }))
         finally:
             await runtime.close()
 

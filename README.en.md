@@ -61,3 +61,5 @@ The v1.0.1 candidate asks for both identity details and the order ID when both a
 ## Adaptive RAG
 
 Full defaults to `relevance`. Set `RETAIL_RETRIEVAL_STRATEGY=adaptive` to try original-query retrieval, bounded follow-up search, conditional local reranking, and citation checks. Set `RETAIL_ADAPTIVE_RERANK=false` to disable reranking on this path. Lite keeps its existing resource profile. [RAG design](docs/RAG_DESIGN.md) · [Offline evaluation](evaluation/README.md#p3-adaptive-rag)
+
+P4 adds opt-in on-demand Memory recall and event-driven Task Facts for comparing episodic queries, model context and extraction calls. Full keeps its existing Memory policy, with Task Facts, Profile and Semantic Routing disabled by default. [P4 settings and results](evaluation/P4_RESULTS.md)

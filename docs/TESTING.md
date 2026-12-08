@@ -113,3 +113,8 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P3.1 证据可靠性
 
 新增 tests/test_p31_evidence.py，验证必要组组合、缺组、辅助证据、补检预算、商品切换、实际订单未知、错误政策结论和越权引用。历史 H09 另作两轮永久回归。`evaluation.retail_p31_eval` 使用真实 Qwen 和 Chroma、stdio MCP 与 SQLite，生成由 SDK MockTransport 提供。完整 Full Web 专项另验证 Redis、共享 Worker、超时恢复、确认和交易隔离。 [P3.1 数据集协议](../evaluation/p31_data/manifest.json)
+
+
+## P4 专项
+
+`python -B -m pytest -q tests/test_p4_memory_facts.py` 可在没有 Redis、Chroma 和模型文件的环境执行，覆盖 SQLite 重开、原文事实变化、失败重试、Outbox 投递以及按角色编译的记忆去重。有公开零售种子时，可执行 `tests/test_retail_confirmation.py::test_p4_architecture_paired_business_slice`，两组共享固定业务脚本和真实 stdio MCP。Full Web 专项使用本地 Redis、Chroma、Qwen 和 SDK MockTransport。 [测试口径与结果](../evaluation/P4_RESULTS.md)

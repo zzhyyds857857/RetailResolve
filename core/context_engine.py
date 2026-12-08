@@ -37,13 +37,7 @@ def _historical_state_difference(previous: Any, current: Any) -> Any:
     return previous
 
 
-def _without_memory_echoes(memory: str, messages: List[Dict[str, Any]]) -> str:
-    """Remove whole transcript copies from a historical memory snapshot."""
-    header = "[最近对话]\n\n"
-    prefix, separator, history = memory.partition(header)
-    if not separator or (prefix and not prefix.endswith("\n\n")):
-        return memory
-
+def _dialogue_echoes(messages: List[Dict[str, Any]]) -> List[str]:
     echoes = set()
     for message in messages:
         role, content = message["role"], message["content"]
@@ -51,9 +45,19 @@ def _without_memory_echoes(memory: str, messages: List[Dict[str, Any]]) -> str:
             echoes.update(f"{role}: {block['text']}" for block in content
                           if block.get("type") == "text" and block.get("text")
                           and not block["text"].startswith(STATE_MARK))
+    return sorted(echoes, key=lambda text: (-len(text), text))
+
+
+def _without_memory_echoes(memory: str, echoes: List[str]) -> str:
+    """Remove whole transcript copies from a historical memory snapshot."""
+    header = "[最近对话]\n\n"
+    prefix, separator, history = memory.partition(header)
+    if not separator or (prefix and not prefix.endswith("\n\n")):
+        return memory
+
     recent = "\n\n" + history + "\n\n"
     reduced = recent
-    for echo in sorted(echoes, key=lambda text: (-len(text), text)):
+    for echo in echoes:
         pattern = r"(?<=\n\n)" + re.escape(echo) + r"\n\n(?=(?:user|assistant|system|tool): |$)"
         reduced = re.sub(pattern, "", reduced)
     if reduced == recent:
@@ -196,12 +200,39 @@ class ContextEngine:
     def view(self, client: str, conv: str, current: List[Dict[str, Any]], tool_names: Iterable[str],
              extra: Optional[List[Dict[str, Any]]] = None,
              historical_states: Optional[List[Dict[str, Any]]] = None,
-             public_candidates=None, before_turn=0) -> List[Dict[str, Any]]:
+             public_candidates=None, before_turn=0,
+             memory_state: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """某角色本次调用的起始消息：历史＋本轮用户消息（extra 为仅本次调用可见的临时块）。"""
         cstate = {} if self.preserve_history else self.store.context_state(client, conv)
         messages = self._render(self.store.conversation_log(client, conv), cstate, tool_names,
                                 historical_states, public_candidates, before_turn)
-        messages.append({"role": "user", "content": list(current) + list(extra or [])})
+        blocks = list(current)
+        if memory_state is not None:
+            echoes = _dialogue_echoes(messages)
+            raw_memory = memory_state["memory"]
+            for block in historical_states or []:
+                label, _, payload = block["text"].partition("\n")
+                try:
+                    state = json.loads(payload)
+                except ValueError:
+                    continue
+                if not isinstance(state, dict) or not isinstance(state.get("memory"), str):
+                    continue
+                previous = state["memory"]
+                if previous == raw_memory:
+                    del state["memory"]
+                else:
+                    state["memory"] = _without_memory_echoes(previous, echoes)
+                    if state["memory"] == previous:
+                        continue
+                block["text"] = label + "\n" + json.dumps(state, ensure_ascii=False)
+
+            text = _without_memory_echoes(raw_memory, echoes)
+            reference = ("Historical reference only. Use the latest customer request and verified "
+                         "service state for the current task. Memory does not authorize transactions.\n")
+            projected = {**memory_state, "memory": reference + text}
+            blocks[0] = {**blocks[0], "text": self.state_block(memory_state["turn"], projected)}
+        messages.append({"role": "user", "content": blocks + list(extra or [])})
         return _merge(messages)
 
     def compact_request(self, request: Dict[str, Any], current: Dict[str, Any],
@@ -213,6 +244,7 @@ class ContextEngine:
             return None
 
         replacements = {}
+        echoes = _dialogue_echoes(request["messages"])
         for block in historical_states:
             label, _, payload = block["text"].partition("\n")
             try:
@@ -223,7 +255,7 @@ class ContextEngine:
                 continue
             distinct = _historical_state_difference(old_state, current)
             if isinstance(distinct, dict) and isinstance(distinct.get("memory"), str):
-                distinct["memory"] = _without_memory_echoes(distinct["memory"], request["messages"])
+                distinct["memory"] = _without_memory_echoes(distinct["memory"], echoes)
             if distinct is _SAME_STATE_VALUE or all(key == "turn" for key in distinct):
                 text = _ELIDED_STATE
             else:

@@ -204,6 +204,8 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
     from test_final_live import Script
 
     monkeypatch.setenv("RETAIL_RUNTIME_PROFILE", "full")
+    mode = os.getenv("P4_FULL_AGENT_MODE", "multi")
+    monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
     strategy = os.getenv("P2_FULL_CONTEXT_STRATEGY", "legacy")
     p3 = os.getenv("P3_FULL_RETRIEVAL") == "adaptive"
     if p3:
@@ -259,7 +261,7 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
 
         def stage_client(self, stage, *, api_key, base_url, ledger, count_turn=False, thinking=None, wire_observer=None):
             def send(request):
-                self.gate.stage = stage
+                self.gate.stage = "roles" if stage == "agent" else stage
                 return self.script(request)
             http = httpx.AsyncClient(transport=httpx.MockTransport(send), trust_env=False)
             self.all_http.append(http)
@@ -339,6 +341,7 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert a.runtime.knowledge_base.doc_count == 46
         query_elapsed = []
         search_elapsed = []
+        case_elapsed = []
         scripted_a, scripted_b = clients[-2:]
 
         observed_selection = False
@@ -347,13 +350,14 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
             scripted_a.begin(turn)
             before = time.monotonic()
             event, events = send(client, a.id, message)
+            case_elapsed.append((time.monotonic() - before) * 1000)
             observed_selection |= any(node.get("name") == "task_selection" for node in events)
             observed_shadow |= any(bool((node.get("data") or {}).get("token_estimate")) for node in events)
             if turn in (1, 2):
                 query_elapsed.append(time.monotonic() - before)
                 trace, = [node for node in events if node.get("kind") == "tool"
                           and node.get("name") == "search_knowledge_base"]
-                assert trace["data"]["agent"] == "technical"
+                assert trace["data"]["agent"] == ("technical" if mode == "multi" else "retail")
                 search_elapsed.append(trace["data"]["latency_ms"])
                 expected = f"RRV2.SUP.PAIR0{turn}"
                 assert expected in event["response"]
@@ -387,6 +391,17 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert client.get(f"/api/web/sessions/{b.id}/db", params={"q": oid}).json()["orders"] == []
         assert len(client.get(f"/api/web/sessions/{a.id}/db", params={"q": oid}).json()["orders"]) == 1
 
+        from collections import Counter
+        from statistics import median
+
+        entries = a.runtime.ledger.entries()
+        print(json.dumps({
+            "architecture": mode, "full_web_turns": len(messages),
+            "requests": dict(Counter(row["stage"] for row in entries)),
+            "request_input_upper_total": sum(row["input_tokens_upper"] for row in entries),
+            "mcp": a.runtime.mcp_client.call_count,
+            "turn_p50_ms": round(median(case_elapsed), 1), "turn_p95_ms": round(max(case_elapsed), 1),
+        }))
         cookie = dict(client.cookies)
         client.cookies.clear()
         assert client.get(f"/api/web/sessions/{a.id}/db").status_code == 404

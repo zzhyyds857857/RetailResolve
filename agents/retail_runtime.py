@@ -454,13 +454,18 @@ class RetailRuntimeConfig:
     product_profile: str = ""
     context_strategy: str = "legacy"
     tokenizer_path: Optional[Path] = None
+    task_facts_mode: str = "per_turn"
+    memory_recall: str = "legacy"
 
     @classmethod
     def from_env(cls, *, product=None, entry=None) -> "RetailRuntimeConfig":
         """读取通用资源参数，显式产品 Profile 覆盖固定能力。"""
         validate_retail_mode()
         entry = dict(entry or {})
+        from agents.runtime_profiles import task_facts_setting
+
         product_options = product.runtime_options() if product is not None else {}
+        task_facts, task_facts_mode = task_facts_setting()
 
         def entry_setting(field, parse):
             return entry[field] if field in entry else parse()
@@ -583,7 +588,9 @@ class RetailRuntimeConfig:
             model_thinking=_env_text("RETAIL_MODEL_THINKING").lower(),
             context_mode=_env_text("RETAIL_CONTEXT_MODE", "compiled").lower(),
             skill_mode=_env_text("RETAIL_SKILL_MODE", "on_demand").lower(),
-            task_facts=_env_bool("RETAIL_TASK_FACTS", False),
+            task_facts=task_facts,
+            task_facts_mode=task_facts_mode,
+            memory_recall=_env_text("RETAIL_MEMORY_RECALL", "legacy").lower(),
             publish_revision=_env_bool("RETAIL_PUBLISH_REVISION", True),
             request_plan=_env_bool("RETAIL_REQUEST_PLAN", True),
             context_budget_tokens=max(2000, int(_env_text("RETAIL_CONTEXT_BUDGET_TOKENS", "32000"))),
@@ -773,6 +780,10 @@ def build_retail_runtime(
 ) -> RetailRuntime:
     """按环境配置构造零售运行时；不会自动重置已有业务库。"""
     config = config or RetailRuntimeConfig.from_env()
+    if config.task_facts_mode not in {"per_turn", "event_driven"}:
+        raise ValueError("Task Facts mode must be per_turn or event_driven")
+    if config.memory_recall not in {"legacy", "on_demand"}:
+        raise ValueError("RETAIL_MEMORY_RECALL must be legacy or on_demand")
     if config.context_mode not in {"compiled", "window"}:
         raise ValueError("RETAIL_CONTEXT_MODE 只能是 compiled 或 window: " + config.context_mode)
     if config.workflow_mode not in {"langgraph", "legacy"}:
@@ -1172,6 +1183,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         skill_library=skill_library,
         fact_client=(client.for_stage("extract", count_turn=True)
                      if config.task_facts and config.context_mode == "compiled" else None),
+        task_facts_mode=config.task_facts_mode,
+        memory_recall=config.memory_recall,
         publish_revision=config.publish_revision,
         plan_client=(client.for_stage("plan", count_turn=True)
                      if config.request_plan and config.context_mode == "compiled" else None),
