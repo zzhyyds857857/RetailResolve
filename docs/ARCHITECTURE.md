@@ -4,11 +4,12 @@ RetailResolve 是运行在本地合成数据与 SQLite 沙箱中的电商售后�
 
 ```mermaid
 flowchart LR
-    WEB["Web 实时会话"] --> FIX["固定会话配置"]
+    WEB["Web 实时会话"] --> ENV
+    ENV --> PUBR["应用公共 Qwen 与知识索引"]
     API["普通 API"] --> ENV["零售配置 from_env"]
     CLI["CLI"] --> ENV
-    FIX --> R["RetailRuntime"]
-    ENV --> R
+    ENV --> R["RetailRuntime"]
+    PUBR -.-> R
     R --> S["RetailService"]
     S --> G["LangGraph 回合状态与 checkpoint"]
     S --> CTX["会话上下文、Request Plan 与 Skill"]
@@ -47,7 +48,7 @@ flowchart LR
 
 ### 兼容路径
 
-普通 API、CLI 和 Web 实时会话统一装配 Retail Runtime。普通入口接受缺省的 RETAIL_MODE，显式设置为 false 会提示迁移。Web 固定使用零售 LangGraph，内置与历史回放走独立读取路径，无需实例化模型或业务工具。零售 legacy 工作流、window 上下文、inline Skill 和 Single Agent 继续支持历史复现和消融。 [入口迁移](GETTING_STARTED.md#普通-api-与-cli) · [评测配置](../evaluation/README.md#一条命令的评测-harness)
+普通 API、CLI 和 Web 实时会话使用统一的 Lite / Full 能力解析。Full 的 Qwen Embedding、Reranker 和公共索引由应用持有，按模型身份、知识版本与集合配置复用。会话各自拥有预算客户端、ToolManager、SQLite、Checkpoint、MCP 与 Memory 命名空间。关闭会话时释放独占资源，应用关闭时等待会话退出并释放共享 Worker。录制回放可独立读取，历史评测仍使用显式配置。 [入口配置](GETTING_STARTED.md#配置参考) · [评测配置](../evaluation/README.md#一条命令的评测-harness)
 
 ## 典型业务流程
 

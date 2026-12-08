@@ -21,6 +21,6 @@ flowchart LR
 ### 运行边界
 
 - 普通零售 API/CLI 可以启用知识检索。公开推荐语料 ID 是 `retail-knowledge-v2`。启动核验集合 ID 与语料，实验应使用独立集合或存储路径。
-- 旧语料路径需要历史固定文件。Web 实时入口关闭知识检索与 Support。中文语义分类是另一个可选组件，知识库搜索本身不负责决定业务授权。
+- 旧语料路径需要历史固定文件。Web Lite 关闭检索与 Support。Full 的公共 V2 集合经过语料、向量身份和证据 ID 校验后供会话查询，每个会话的 ToolManager 继续独占其预算模型客户端。中文语义分类是另一个可选组件，知识库搜索本身不负责决定业务授权。
 - 与用户反馈结合的有限 Support 仅覆盖固定 Wireless Earbuds 蓝牙发现、配对与连接步骤。可适用步骤和交接状态由零售支持逻辑管理。未知或不适用时不编造建议。 [证据过滤](../agents/retail_tools.py) · [Support 状态](../agents/retail_support.py)
 - 2026-12-01 的历史 L3 观察到 Hybrid、重排、证据引用和反馈，保留当时未完成退货闭环的原判。后续 PR #58 的 S12 三次完成八轮排障、反馈、Billing 交接和合法退货申请。证据限于固定语料、启用配置和这组业务场景。 [后续实测](../evaluation/RESULTS.md#pr-58-定向结果与上下文精简) [证据等级](TESTING.md#当前功能与有效证据) · [配置](GETTING_STARTED.md#配置参考)

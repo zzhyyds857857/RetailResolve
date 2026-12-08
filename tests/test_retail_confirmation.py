@@ -1122,6 +1122,12 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(
     asyncio.run(run())
 
 
+def _use_product_defaults(monkeypatch):
+    for name in ("RETAIL_RUNTIME_PROFILE", "RETAIL_WORKFLOW_MODE", "RETAIL_CONTEXT_MODE",
+                 "RETAIL_SKILL_MODE", "RETAIL_REQUEST_PLAN", "RETAIL_PUBLISH_REVISION"):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -1159,6 +1165,8 @@ def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
 def test_cli_defaults_to_retail_multi(cancellation_runtime, monkeypatch, capsys):
     from api import main as api_main
 
+    _use_product_defaults(monkeypatch)
+
     _, model, _, email = cancellation_runtime
     monkeypatch.delenv("RETAIL_MODE", raising=False)
     monkeypatch.delenv("RETAIL_AGENT_MODE", raising=False)
@@ -1195,6 +1203,8 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
     from agents.agent_orchestrator import AgentType, Request
     from agents.retail_tools import RETAIL_PUBLIC_PRODUCT_TOOLS, RETAIL_READ_ONLY_TOOLS, RETAIL_WRITE_TOOLS
     from api import main as api_main
+
+    _use_product_defaults(monkeypatch)
 
     _, model, _, _ = cancellation_runtime
     monkeypatch.setenv("RETAIL_MODE", "true")
@@ -1240,8 +1250,6 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
 
 @pytest.mark.parametrize("mode", ["single", "multi"])
 def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, monkeypatch, mode):
-    from fastapi.testclient import TestClient
-
     from agents.agent_orchestrator import Request
     from api import main as api_main
 
@@ -1249,27 +1257,36 @@ def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, mo
     monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
     monkeypatch.setenv("RETAIL_SKILL_MODE", "inline")
 
-    with TestClient(api_main.app) as client:
-        response = client.get("/skills")
-        assert response.status_code == 200
-        catalog = response.json()
-        assert catalog["mode"] == "inline" and catalog["errors"] == []
-        assert api_main._retail_runtime.service.skill_library is None
-        if mode == "multi":
-            assert catalog["count"] == 0 and catalog["skills"] == []
-            return
+    build, _, _, _ = cancellation_runtime
 
-        assert catalog["count"] == 1
-        name = catalog["skills"][0]["name"]
-        agent = api_main._retail_runtime.agent
-        req = Request("\u8ba2\u5355\u9000\u6b3e Invoice subscription API 500", "client", "conv")
-        prompt = agent._build_system_prompt(req)
-        assert name in prompt
-        assert "## Cancel pending order" in prompt and "## Exchange delivered order" in prompt
-        manager = api_main._retail_runtime.skill_manager
-        assert {skill.name for skill in manager.skills} == {name}
-        assert "load_skill" not in agent.get_tools()
-        assert client.post("/skills/reload").json() == catalog
+    async def check():
+        runtime = build(mode)
+        monkeypatch.setattr(api_main, "_retail_runtime", runtime)
+        try:
+            await runtime.start()
+            catalog = await api_main.skills_summary()
+            assert catalog["mode"] == "inline" and catalog["errors"] == []
+            assert api_main._retail_runtime.service.skill_library is None
+            if mode == "multi":
+                assert catalog["count"] == 0 and catalog["skills"] == []
+                return
+
+            assert catalog["count"] == 1
+            name = catalog["skills"][0]["name"]
+            agent = api_main._retail_runtime.agent
+            req = Request("\u8ba2\u5355\u9000\u6b3e Invoice subscription API 500", "client", "conv")
+            prompt = agent._build_system_prompt(req)
+            assert name in prompt
+            assert "## Cancel pending order" in prompt and "## Exchange delivered order" in prompt
+            manager = api_main._retail_runtime.skill_manager
+            assert {skill.name for skill in manager.skills} == {name}
+            assert "load_skill" not in agent.get_tools()
+            assert await api_main.reload_skills() == catalog
+
+        finally:
+            await runtime.close()
+
+    asyncio.run(check())
 
 
 def test_pending_order_modification_policy_over_real_mcp(cancellation_runtime, monkeypatch):
@@ -1725,6 +1742,8 @@ def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_
     from prometheus_client.parser import text_string_to_metric_families
 
     from api import main as api_main
+
+    _use_product_defaults(monkeypatch)
 
     _, model, _, email = cancellation_runtime
     monkeypatch.setenv("RETAIL_MODE", "true")

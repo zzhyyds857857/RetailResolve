@@ -326,6 +326,7 @@ class RetailService:
         run_id: str = "",
         ledger_summary: Optional[Callable[[], Dict[str, Any]]] = None,
         profile_enabled: bool = False,
+        product_runtime: bool = False,
         max_message_chars: int = 4000,
         max_context_chars: int = 12000,
         language: Optional[str] = None,
@@ -369,6 +370,7 @@ class RetailService:
         self.run_id = run_id
         self.ledger_summary = ledger_summary
         self.profile_enabled = bool(profile_enabled)
+        self.product_runtime = product_runtime
         self.max_message_chars = max(1, int(max_message_chars))
         self.max_context_chars = max(1, int(max_context_chars))
         self.support_enabled = bool(support_enabled)
@@ -644,9 +646,18 @@ class RetailService:
         history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False) or visible_history(support_record)
         if self.memory is not None:
             try:
-                memory_context = await self.memory.get_context(
-                    client_user_id, conv_id, query=message
+                profile_access = (
+                    {"include_profile": bool(bound_user_id) and self.profile_enabled,
+                     "profile_user_id": bound_user_id}
+                    if self.product_runtime else {}
                 )
+                memory_context = await self.memory.get_context(
+                    client_user_id, conv_id, query=message, **profile_access
+                )
+                if self.product_runtime:
+                    live_events.emit("memory", "memory_read")
+                    if getattr(memory_context, "user_profile", None):
+                        live_events.emit("memory", "profile_read")
                 context_text = memory_context.to_prompt_text()
                 # 普通对话也传入可见历史；摘要和画像不作为用户消息或确认授权。
                 recent = [
@@ -662,6 +673,8 @@ class RetailService:
                         + context_text[-self.max_context_chars :]
                     )
             except Exception as ex:
+                if self.product_runtime:
+                    live_events.emit("memory", "memory_unavailable")
                 memory_error = f"读取记忆失败: {ex}"
                 logger.warning(memory_error)
 
@@ -1063,8 +1076,11 @@ class RetailService:
             try:
                 await self.memory.add_message(client_user_id, conv_id, MsgRole.USER, message)
                 if self.profile_enabled:
-                    stage = "profile"
-                    await self.memory.update_profile(client_user_id, conv_id)
+                    profile_user = self.store.bound_user_id(client_user_id, conv_id) if self.product_runtime else None
+                    if profile_user is not None or not self.product_runtime:
+                        stage = "profile"
+                        options = {"profile_user_id": profile_user} if self.product_runtime else {}
+                        await self.memory.update_profile(client_user_id, conv_id, **options)
             except (BudgetExceeded, TurnRequestLimitExceeded) as ex:
                 from core.context_engine import ContextEngine
 
@@ -1115,7 +1131,11 @@ class RetailService:
             try:
                 # Publication must never start a model request that can stop the turn.
                 await self.memory.add_message(client_user_id, conv_id, MsgRole.ASSISTANT, text, compact=False)
+                if self.product_runtime:
+                    live_events.emit("memory", "memory_write")
             except Exception as ex:
+                if self.product_runtime:
+                    live_events.emit("memory", "memory_unavailable")
                 memory_error = f"写入已发布回复失败: {ex}"
                 logger.warning(memory_error)
 

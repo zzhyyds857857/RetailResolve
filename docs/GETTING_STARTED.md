@@ -31,7 +31,7 @@ uv run --locked python -m evaluation.prepare_assets --download
 test -f .env || cp .env.example .env
 ```
 
-在本机编辑 `.env`，填写 `ANTHROPIC_API_KEY`、`LLM_MODEL` 与兼容提供方所需的 `ANTHROPIC_BASE_URL`。DeepSeek 示例模型为 `deepseek-flash`，Anthropic 兼容地址为 `https://api.deepseek.com/anthropic`。核对使用当天的供应商费率。公开示例中的种子和政策路径可直接指向已准备资产。Web 起服务后选择「实时对话」，可按会话选择单／多 Agent 和语言。Web 固定为轻量配置。 [配置参考](#配置参考) · [DeepSeek 兼容说明](https://api-docs.deepseek.com/guides/anthropic_api/)
+在本机编辑 `.env`，填写 `ANTHROPIC_API_KEY`、`LLM_MODEL` 与兼容提供方所需的 `ANTHROPIC_BASE_URL`。DeepSeek 示例模型为 `deepseek-flash`，Anthropic 兼容地址为 `https://api.deepseek.com/anthropic`。核对使用当天的供应商费率。公开示例中的种子和政策路径可直接指向已准备资产。Web 起服务后选择「实时对话」，可按会话选择单／多 Agent 和语言。默认 Lite。准备 Full 资源后，可在工作台为新会话选择中文 Full。 [配置参考](#配置参考) · [DeepSeek 兼容说明](https://api-docs.deepseek.com/guides/anthropic_api/)
 
 Web 的每会话本地预算默认 0.5 元。需要调整时，在启动前设置进程环境变量 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`。Web 用 harness 的固定历史费率估算费用，调整普通 API／CLI 的费率变量只会更新普通入口的估算。实际费用请查供应商账单。 [费用估算与结算策略](#费用估算与结算策略)
 
@@ -60,9 +60,9 @@ API 与 CLI 同时运行独立实验时，应使用不同业务库、checkpoint�
 
 API 保留 `GET /health`、`/monitor`、`/trace/tools`、`/trace/tool/{request_id}`、`/metrics` 和 Skill 目录。启用知识组件时可调用 `POST /search` 和 `GET /knowledge/stats`。旧客服的 `POST /eval/run`、`/knowledge/add` 和 `/knowledge/upload` 已退役。评测通过 harness 运行，零售知识材料按固定语料装配。 [评测入口](../evaluation/README.md) · [知识配置](#检索与画像可选项)
 
-## 启用可选 RAG 和 Memory
+## 准备 Full 资源
 
-以下是**普通零售 API 或 CLI** 的可选配置路径。先在受信任的本地环境准备 Redis、HTTP Chroma、MiniLM 缓存和经过校验的 Qwen 快照。Compose 默认端口发布未限制为回环，先按[服务暴露说明](#监听端口与服务暴露)核对环境。仅当需要服务且具备本地访问边界时启动：
+中文 Full 的 API、CLI 和 Web 使用同一套资源条件。先在受信任的本地环境准备 Redis、HTTP Chroma、MiniLM 缓存和经过校验的 Qwen 快照。Compose 默认端口发布未限制为回环，先按[服务暴露说明](#监听端口与服务暴露)核对环境。仅当需要服务且具备本地访问边界时启动：
 
 ```bash
 docker compose -f compose.yml up -d redis chromadb
@@ -77,54 +77,42 @@ uv pip sync --python data/embedding-env/bin/python \
   --index-strategy unsafe-best-match evaluation/embedding_requirements.lock
 ```
 
-在专用本地 `.env` 使用以下能力开关，另行填写正确的模型路径、Redis URL 和预算。关闭不使用的可选能力。
+在专用本地 .env 配置 Full 和模型位置。Web 也可为新会话直接选择 Full。
 
 ```dotenv
+RETAIL_RUNTIME_PROFILE=full
 RETAIL_LANGUAGE=zh
-RETAIL_ENABLE_KNOWLEDGE=true
-RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2
-RETAIL_EMBEDDING_MODEL=qwen
-RETAIL_RETRIEVAL_MODE=hybrid
-RETAIL_RERANKER_MODEL=qwen
-RETAIL_ENABLE_MEMORY=true
-RETAIL_PROFILE_ENABLED=true
-RETAIL_TASK_FACTS=true
-RETAIL_SUPPORT_ENABLED=false
-RETAIL_SEMANTIC_ROUTING=false
+RETAIL_QWEN_PYTHON=./data/embedding-env/bin/python
+RETAIL_QWEN_MODEL_DIR=./data/models
 ```
 
-`RETAIL_QWEN_PYTHON` 指向独立虚拟环境启动器，`RETAIL_QWEN_MODEL_DIR` 包含两个固定模型子目录。Worker 依赖和权重校验见[Qwen 环境](../evaluation/README.md#可选-qwen-本地检索wsl)。`CHROMA_EMBEDDING_CACHE` 用于 MiniLM 缓存，留空时 Memory 使用项目下的默认目录。启用有限 Support 时使用独立集合并依照适用语料约束。 [Knowledge V2](../knowledge/retail_v2/README.md) · [RAG 设计](RAG_DESIGN.md) · [Memory 设计](AGENT_DESIGN.md#上下文与记忆)
+模型目录须包含固定版本的 Qwen Embedding 与 Reranker，MiniLM 缓存可用 CHROMA_EMBEDDING_CACHE 指定。Full 会检查 Redis、HTTP Chroma、公开 Knowledge V2 和本地模型初始化。资源缺失时会报告失败，应用在保持 Full 配置的情况下停止本次启动。 [Qwen 环境与校验](../evaluation/README.md#可选-qwen-本地检索wsl) · [Knowledge V2](../knowledge/retail_v2/README.md) · [RAG 设计](RAG_DESIGN.md)
+
 
 ## 配置参考
 
-下表的“示例”指复制 [`.env.example`](../.env.example) 后的配置。普通 API 和 CLI 使用 [from_env](../agents/retail_runtime.py) 解析零售配置。Web 实时会话由 [build_session_runtime](../api/web_console.py) 构造独立配置。专项评测可传入显式配置，结果按运行快照归档。
+应用先读取进程环境，再从仓库根 .env 补齐缺失项。Web 会话可显式选择 Profile、架构和语言，优先于同名入口缺省值。固定能力的旧设置只有在与目标 Profile 一致时才兼容。切换 Full 后若仍有 RETAIL_ENABLE_MEMORY=false、RETAIL_ENABLE_KNOWLEDGE=false 或 RETAIL_SUPPORT_ENABLED=false，启动会指出冲突项，删除这些设置即可使用 Full 默认值。RETAIL_MODE=false 仍返回迁移错误。
 
-| 能力或设置 | 普通 API / CLI 示例 | 零售解析器在变量缺省时 | Web 实时会话 |
+| 能力 | Lite | Full | 历史 Eval 配置 |
 | --- | --- | --- | --- |
-| 零售模式 `RETAIL_MODE` | 省略 | 缺省进入零售，显式旧值报迁移错误 | 固定零售，回放独立 |
-| `RETAIL_AGENT_MODE`、`RETAIL_LANGUAGE` | `multi`、`zh` | `multi`、`zh` | 默认 `multi`、`zh`，可按会话选择 `single` 或 `en` |
-| `RETAIL_WORKFLOW_MODE` | `langgraph` | `langgraph`，兼容 `legacy` | 固定 `langgraph` |
-| `RETAIL_CONTEXT_MODE`、`RETAIL_SKILL_MODE` | `compiled`、`on_demand` | 同示例，另支持 `window`、`inline` | 固定 `compiled`、`on_demand` |
-| `RETAIL_REQUEST_PLAN`、`RETAIL_PUBLISH_REVISION` | 均 `true` | 均 `true` | 固定开启 |
-| `RETAIL_ENABLE_MEMORY`、`RETAIL_ENABLE_KNOWLEDGE` | 均 `false`，可启用 | 均 `true`，需准备资源或显式关闭 | 固定关闭 |
-| `RETAIL_PROFILE_ENABLED`、`RETAIL_TASK_FACTS` | 均 `false`，可启用 | 均 `false`。Profile 依赖 Memory，Task Facts 在 compiled 上下文中供模型读取 | 固定关闭 |
-| `RETAIL_SEMANTIC_ROUTING` | `false`，可启用 | `true`，只在中文多 Agent 构造分类器 | 固定关闭 |
-| `RETAIL_SUPPORT_ENABLED` | `false`，可启用 | `false`，启用时需中文零售及知识检索 | 固定关闭 |
-| `RETAIL_MODEL_THINKING` | 空，沿用供应商默认 | 空 | 固定传入禁用 |
-| 预算及费率 | `RETAIL_BUDGET_CNY=1`，两项每百万 Token 费率需填写 | 本地预算 5 元，`RETAIL_INPUT_CNY_PER_MTOK` 与 `RETAIL_OUTPUT_CNY_PER_MTOK` 必须为正值 | `ORDERWEAVE_WEB_SESSION_BUDGET_CNY` 缺省 0.5 元。费率固定，见[费用估算与结算策略](#费用估算与结算策略) |
-| MCP 超时 | 可设置 `RETAIL_MCP_TIMEOUT_SECONDS` | 30 秒 | 固定 60 秒 |
+| 默认角色与语言 | Multi、中文；Single、英文可选 | Multi、中文；Single 可选 | 各评测显式配置 |
+| 工作流与上下文 | LangGraph、compiled | 同 Lite | 保留各阶段快照 |
+| 技能与发布 | on-demand、Request Plan、Response Guard、Publish Revision | 同 Lite | 由历史测试条件决定 |
+| Memory、Knowledge | 关闭 | Redis + Chroma Memory，公开 Knowledge V2 | 专项 Profile 自行装配 |
+| 检索与 Support | 关闭 | Qwen Embedding、Hybrid、Qwen Reranker，有限耳机排障 | 专项 Profile 自行装配 |
+| Task Facts | 默认关闭，可显式开启 | 默认关闭，可显式开启 | 由各 Profile 决定 |
+| 用户画像、Semantic Routing | 关闭 | 默认关闭。画像依赖经过身份核验的 Memory，语义路由只支持 Full Multi | 由各 Profile 决定 |
 
-Response Guard 由零售服务统一执行。Publish Revision 与 Request Plan 可通过普通入口配置，Request Plan 依赖 compiled 上下文。legacy 工作流、window 上下文和 inline Skill 供零售兼容和对照使用。Web 的会话配置与独立评测配置仍分别装配。
+普通 API 和 CLI 的 MCP 超时缺省 30 秒，Thinking 缺省跟随供应商。Web 保留 60 秒超时和关闭 Thinking 的固定会话参数，以维持原有会话停机与账本口径。预算和费率仍由各入口提供。评测继续使用显式快照，包含 legacy、window 和 inline 等历史对照。 [评测配置](../evaluation/harness/config.py) · [费用估算](#费用估算与结算策略)
 
-Web 的资产、模型凭据和入口选项可配置，零售能力开关不覆盖其固定 profile。最终真实 L3 使用独立 F2 profile，包含 Support、Hybrid、Qwen、Memory、Profile 和 Task Facts。真实 L2/L1 的 F0 及官方 harness 的各种 profile 按各自装配逻辑解释。 [评测配置](../evaluation/harness/config.py) · [实际覆盖](TESTING.md#当前功能与有效证据)
 
 ## 模型、资产和数据路径
 
-- 零售 API/CLI 读取 `ANTHROPIC_API_KEY` 与 `LLM_MODEL`，允许 `ANTHROPIC_MODEL` 回退。兼容提供方须配置 `ANTHROPIC_BASE_URL`。Web 的 `model_settings` 要求 `LLM_MODEL`，并读取同名密钥和地址。录制回放不调用供应商。
-- 普通 API/CLI 会读取仓库根 `.env`，已有进程变量优先。Web lifespan 通过 harness 读取 `HARNESS_ENV_FILE`（缺省仓库根 `.env`），覆盖已读取的同名进程配置。Web 的监听、会话目录、容量上限和预算有模块加载期读取项，应在启动命令的环境中预先设置。
+- 零售 API/CLI 读取 `ANTHROPIC_API_KEY` 与 `LLM_MODEL`，允许 `ANTHROPIC_MODEL` 回退。兼容提供方须配置 `ANTHROPIC_BASE_URL`。Web 使用同一组凭据与模型名称。录制回放不调用供应商。
+- 三个产品入口读取仓库根 .env，已有进程变量优先。Web 监听、目录、容量与预算仍在模块加载期读取。HARNESS_ENV_FILE 供独立评测使用。
 - 示例种子及政策位于 `data/retail-assets/`，使用 `RETAIL_SEED_PATH` 和 `RETAIL_POLICY_PATH`。零售解析器两项缺省指向历史 `evaluation/data/retail_sandbox/`。Web 缺省走 harness 的 `HARNESS_SEED_PATH`、`HARNESS_POLICY_PATH` 和 τ² 目录。建议保留示例的显式路径。
 - API/CLI 的 `RETAIL_DB_PATH`、`RETAIL_CHECKPOINT_PATH`、`RETAIL_BUDGET_LEDGER` 和 `RETAIL_EVENT_LOG` 用于隔离业务和账本。Web 在 `ORDERWEAVE_WEB_SESSIONS` 下按会话创建，默认 `data/web-sessions`。并行会话容量默认 4（`ORDERWEAVE_WEB_MAX_SESSIONS`）。
-- `ORDERWEAVE_RETAIL_SKILLS_DIR` 可替换零售按需 Skill 目录。`ORDERWEAVE_SKILLS_DIR` 用于零售 Single Agent 的 inline Skill 加载。 `RETAIL_CONTEXT_BUDGET_TOKENS` 缺省 32,000，是拼装输入的预算。
+- 可通过 ORDERWEAVE_RETAIL_SKILLS_DIR 指定按需 Skill 目录。ORDERWEAVE_SKILLS_DIR 保留给零售 inline 兼容路径。RETAIL_CONTEXT_BUDGET_TOKENS 缺省为 32,000。
 
 ## 费用估算与结算策略
 
@@ -137,15 +125,11 @@ Web 固定费率来自代码中的历史价格，账本据此做本地预算和�
 
 ## 检索与画像可选项
 
-| 配置 | 实际行为 |
-| --- | --- |
-| `RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2` | 公开 V2，仅支持中文。空值需匹配历史 `RETAIL_KNOWLEDGE_PATH` 及固定哈希 |
-| `RETAIL_EMBEDDING_MODEL`、`RETAIL_RETRIEVAL_MODE`、`RETAIL_RERANKER_MODEL` | `qwen/minilm`、`dense/bm25/hybrid`、`qwen/llm`。示例采用 `qwen/hybrid/qwen`。LLM 重排可能产生模型调用 |
-| `RETAIL_QWEN_PYTHON`、`RETAIL_QWEN_MODEL_DIR` | 独立虚拟环境启动器与权重根目录，缺省 `data/embedding-env` 与 `data/models`。保持启动器路径，避免跳过虚拟环境 |
-| `RETAIL_COLLECTION`、`RETAIL_SUPPORT_COLLECTION` | 知识和 Support 分别使用集合名，Support 集合不得与普通集合同名。独立测试使用新集合 |
-| `RETAIL_SEMANTIC_MODEL_PATH` | 可显式指向仓库已跟踪的 V1 工件。默认 `core/retail_semantic_model.json` 在公开树不存在 |
-| `REDIS_URL`、`CHROMA_HOST`、`CHROMA_PORT` | 可选服务连接。启用 Memory 时还需 MiniLM，`CHROMA_EMBEDDING_CACHE` 指向其缓存根 |
-| `RETAIL_MEMORY_KEY_PREFIX`、`RETAIL_MEMORY_COLLECTION_SUFFIX` | 独立实验隔离 Redis 键和 Chroma 集合。Profile 按用户标识读取，在单命名空间中保持一个写入运行时 |
+- Full 固定使用公开 Knowledge V2、Qwen Embedding、Hybrid 和 Qwen Reranker。旧语料与替代检索配置仍由独立评测装配。
+- RETAIL_SUPPORT_COLLECTION 指定公共集合基础名，实际名称包含语料与向量身份。启动校验已有集合，检测到冲突时停止。
+- RETAIL_PROFILE_ENABLED 和 RETAIL_TASK_FACTS 可显式设置为 true。产品画像只在 SQLite 会话已绑定经核验账户后读写。
+- RETAIL_SEMANTIC_ROUTING 可在中文 Full Multi 显式开启。RETAIL_SEMANTIC_MODEL_PATH 可指向已经准备的工件。 [知识设计](RAG_DESIGN.md) · [Agent 与记忆设计](AGENT_DESIGN.md)
+
 
 ## 监听端口与服务暴露
 

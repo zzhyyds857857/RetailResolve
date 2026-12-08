@@ -79,6 +79,21 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const reset = useCallback(() => rawDispatch({ type: "reset" }), []);
   const [source, setSource] = useState<Source>(() => readPref("ow.source", "replay"));
   const [agentMode, setAgentMode] = useState<string>(() => readPref<string>("ow.mode", "multi"));
+  const [profile, setProfile] = useState<"lite" | "full">("lite");
+  const chosenProfile = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.profiles(controller.signal).then((defaults) => {
+      if (!chosenProfile.current && !sessionRef.current) {
+        setProfile(defaults.profile);
+        if (readPref<string>("ow.mode", "") === "") setAgentMode(defaults.mode);
+        if (readPref<string>("ow.lang", "") === "") setLang(defaults.language);
+      }
+    }).catch(() => undefined);
+    return () => controller.abort();
+  // Product defaults are loaded once; saved choices and established sessions take precedence.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const [replays, setReplays] = useState<ReplayItem[]>([]);
@@ -190,7 +205,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     if (sessionRef.current) return sessionRef.current;
     setStarting(true);
     try {
-      const s = await api.createSession(agentMode, lang);
+      const s = await api.createSession(agentMode, lang, profile);
       sessionRef.current = s.id;
       rawDispatch({ type: "session", session: s, snapshot: s.snapshot });
       return s.id;
@@ -245,6 +260,15 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     setAgentMode(mode); writePref("ow.mode", mode);
   }
 
+  function chooseProfile(next: "lite" | "full") {
+    if (inFlight.current || next === profile) return;
+    chosenProfile.current = true;
+    newSession();
+    setProfile(next);
+    if (next === "full") setLang("zh");
+  }
+
+  const capabilities = state.session?.capabilities;
   const turns = state.turns;
   const last = turns[turns.length - 1];
   const traceTurn = turns.find((x) => x.n === pinnedTurn) || last;
@@ -314,6 +338,16 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
               <button className={source === "replay" ? "on" : ""} aria-pressed={source === "replay"} disabled={busy} onClick={() => switchSource("replay")}>{t("replay")}</button>
             </div>
           </div>
+          {source === "live" && (
+            <label className="control">
+              <span>{t("runtimeProfile")}</span>
+              <select className="select" value={profile} disabled={busy}
+                onChange={(event) => chooseProfile(event.target.value === "full" ? "full" : "lite")}>
+                <option value="lite">Lite</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+          )}
           <div className="control">
             <span>{t("agentMode")}</span>
             {source === "live" ? (
@@ -354,6 +388,20 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           {source === "live" && <button className="btn primary" disabled={busy} onClick={() => newSession()}>+ {t("newSession")}</button>}
         </div>
         <p className="control-hint" id="architecture-hint">{t(source === "live" ? "liveArchitectureHint" : "replayArchitectureHint")}</p>
+        {source === "live" && capabilities && (
+          <dl className="runtime-capabilities">
+            <div><dt>{t("runtimeProfile")}</dt><dd>{capabilities.profile.toUpperCase()} · {t(capabilities.agent_mode === "single" ? "single" : "multi")}</dd></div>
+            <div><dt>{t("runtimePipeline")}</dt><dd>LangGraph · {capabilities.context} · {capabilities.skills}</dd></div>
+            {capabilities.retrieval && (
+              <div><dt>{t("runtimeRetrieval")}</dt><dd>{Object.values(capabilities.retrieval).join(" / ")}</dd></div>
+            )}
+            <div><dt>{t("runtimeConfigured")}</dt><dd>{Object.keys(capabilities.configured).filter((key) => capabilities.configured[key]).join(", ") || "—"}</dd></div>
+            <div><dt>{t("runtimeInitialized")}</dt><dd>{Object.keys(capabilities.initialized).filter((key) => capabilities.initialized[key]).join(", ") || "—"}</dd></div>
+            <div><dt>{t("runtimeUsed")}</dt><dd>{traceTurn?.capabilitiesUsed?.join(", ") || "—"}</dd></div>
+            {!!traceTurn?.capabilitiesDegraded?.length &&
+              <div><dt>{t("runtimeDegraded")}</dt><dd>{traceTurn.capabilitiesDegraded.join(", ")}</dd></div>}
+          </dl>
+        )}
         {source === "replay" && showReplayFallback && <p className="recording-error" role="status">{t("recordingFallback")}</p>}
         {source === "replay" && replayError && (
           <p className="recording-error" role="alert">

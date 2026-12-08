@@ -74,9 +74,12 @@ class KnowledgeBase:
         load_demo_documents: bool = True,
         embedding_function: Optional[Any] = None,
         v2_corpus_sha: Optional[str] = None,
+        require_server: bool = False,
+        owns_embedding: bool = True,
     ):
         # 向量在客户端编码，Chroma 服务只存储和查询向量。
         self._use_server = False
+        self._owns_embedding = owns_embedding
         try:
             self._client = chromadb.HttpClient(
                 host=chroma_host,
@@ -87,6 +90,8 @@ class KnowledgeBase:
             self._use_server = True
             logger.info(f"知识库 ChromaDB 已连接: {chroma_host}:{chroma_port}")
         except Exception:
+            if require_server:
+                raise
             logger.info(f"知识库 ChromaDB 服务不可用，使用本地模式: {chroma_path}")
             self._client = chromadb.PersistentClient(
                 path=chroma_path,
@@ -117,11 +122,30 @@ class KnowledgeBase:
             if len(self._collection_name) > 63:
                 raise ValueError("Qwen 知识集合基础名称过长，请使用不超过 45 字符的名称")
             metadata.update(embedding_identity=identity, **{"hnsw:space": "l2"})
-        self._collection = self._client.get_or_create_collection(
-            name=self._collection_name,
-            metadata=metadata,
-            embedding_function=embedding_function,
-        )
+        if require_server:
+            # get_or_create historically may apply supplied metadata to an existing
+            # collection. Open first so identity validation cannot rewrite it.
+            from chromadb.errors import InvalidCollectionException, NotFoundError, UniqueConstraintError
+
+            try:
+                self._collection = self._client.get_collection(
+                    self._collection_name, embedding_function=embedding_function,
+                )
+            except (InvalidCollectionException, NotFoundError):
+                try:
+                    self._collection = self._client.create_collection(
+                        self._collection_name, metadata=metadata, embedding_function=embedding_function,
+                    )
+                except UniqueConstraintError:
+                    self._collection = self._client.get_collection(
+                        self._collection_name, embedding_function=embedding_function,
+                    )
+        else:
+            self._collection = self._client.get_or_create_collection(
+                name=self._collection_name,
+                metadata=metadata,
+                embedding_function=embedding_function,
+            )
         stored_metadata = self._collection.metadata or {}
         if v2_corpus_sha is not None and any(
             stored_metadata.get(key) != metadata[key]
@@ -359,7 +383,7 @@ class KnowledgeBase:
 
     def close(self) -> None:
         """释放本知识库拥有的编码进程；Chroma 数据保留。"""
-        close = getattr(self._embedding_function, "close", None)
+        close = getattr(self._embedding_function, "close", None) if self._owns_embedding else None
         if close is not None:
             close()
 

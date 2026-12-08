@@ -17,13 +17,14 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import uvicorn
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-load_dotenv(pathlib.Path(_ROOT) / ".env")
+from agents.runtime_profiles import load_product_env
+
+load_product_env(pathlib.Path(_ROOT) / ".env")
 
 logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
@@ -42,13 +43,15 @@ _retail_runtime: Any = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    from agents.retail_runtime import build_retail_runtime
+    from agents.retail_runtime import RetailRuntimeConfig, start_product_runtime
+    from agents.runtime_resources import PublicRetailResources
 
     global _retail_runtime
     print(BANNER, flush=True)
-    runtime = build_retail_runtime()
+    resources = PublicRetailResources()
+    runtime = None
     try:
-        await runtime.start()
+        runtime = await start_product_runtime(RetailRuntimeConfig.from_product_env(), resources)
         _retail_runtime = runtime
         logger.info(
             "零售运行时已就绪: model=%s db=%s collection=%s budget=%.2f CNY",
@@ -60,7 +63,11 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         _retail_runtime = None
-        await runtime.close()
+        try:
+            if runtime is not None:
+                await runtime.close()
+        finally:
+            await resources.close()
         logger.info("RetailResolve 零售运行时已关闭")
 
 
@@ -135,6 +142,7 @@ async def health():
     body = {
         "status": "ok",
         "mode": "retail",
+        "runtime_profile": config.product_profile,
         "agent_mode": summary.get("agent_mode", config.agent_mode),
         "agents": summary["agent"],
         "store": runtime.store.stats(),
@@ -291,20 +299,22 @@ async def knowledge_stats():
 
 async def _cli() -> None:
     """零售模式 CLI；与 API 共用 RetailService 和同一账本。"""
-    from agents.retail_runtime import build_retail_runtime
+    from agents.retail_runtime import RetailRuntimeConfig, start_product_runtime
+    from agents.runtime_resources import PublicRetailResources
 
     print(BANNER)
     print("RetailResolve CLI · 输入 quit 退出\n")
-    runtime = build_retail_runtime()
+    resources = PublicRetailResources()
+    runtime = None
     user_id = os.getenv("RETAIL_CLIENT_USER", "").strip() or "cli_user"
     conv_id = os.getenv("RETAIL_CONV_ID", "").strip() or str(uuid.uuid4())
-    print(
-        f"零售模式：会话 {conv_id}，客户端用户 {user_id}；"
-        f"Agent 模式 {runtime.config.agent_mode}；数据库 {runtime.config.db_path}；"
-        f"有限支持 {'开启' if runtime.config.support_enabled else '关闭'}"
-    )
     try:
-        await runtime.start()
+        runtime = await start_product_runtime(RetailRuntimeConfig.from_product_env(), resources)
+        print(
+            f"零售模式：会话 {conv_id}，客户端用户 {user_id}；"
+            f"Agent 模式 {runtime.config.agent_mode}；数据库 {runtime.config.db_path}；"
+            f"有限支持 {'开启' if runtime.config.support_enabled else '关闭'}"
+        )
         while True:
             try:
                 message = input("你: ").strip()
@@ -324,7 +334,11 @@ async def _cli() -> None:
             roles = ",".join(result.agent_types) or "retail"
             print(f"\nRetailResolve [retail:{roles}]: {result.response}\n")
     finally:
-        await runtime.close()
+        try:
+            if runtime is not None:
+                await runtime.close()
+        finally:
+            await resources.close()
 
 
 if __name__ == "__main__":

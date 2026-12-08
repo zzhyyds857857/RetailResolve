@@ -125,9 +125,7 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "offline-demo-unused-key")
     monkeypatch.setattr(retail_runtime, "build_budgeted_client", build_client)
-    monkeypatch.setattr(config, "model_settings", lambda: {
-        "model": "scripted-zh-demo", "base_url": "http://127.0.0.1:1", "settlement_policy": "legacy",
-    })
+    monkeypatch.setenv("LLM_MODEL", "scripted-zh-demo")
     monkeypatch.setattr(web_console, "asset_paths", lambda: (config.SEED_PATH, config.POLICY_PATH))
     manager = web_console.SessionManager(tmp_path / "sessions")
 
