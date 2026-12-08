@@ -8,6 +8,8 @@ RetailResolve is a multi-agent customer support system for e-commerce after-sale
 
 The API, CLI, and live Web sessions use Retail Runtime. The defaults are Multi Agent, LangGraph, compiled context, on-demand skills, Request Plan, Response Guard, and Publish Revision. Retail Single Agent retains retail execution for lightweight use, ablations, and historical reproduction. The public default is Lite. Chinese Full sessions on Web, API, and CLI enable public Knowledge V2, hybrid retrieval, Qwen reranking, Memory, and scoped earbud troubleshooting. Full Web sessions share the public index and inference workers within the app. [Configuration reference](docs/GETTING_STARTED.md#配置参考)
 
+P2 adds local tokenizer observation of final SDK requests and an opt-in context-selection comparison. Lite and Full default to the established compiled context policy. The evaluation separates historical provider Usage from predicted synthetic context lengths. [P2 evaluation](evaluation/RESULTS.md#p2-token-估算与上下文专项)
+
 ![Recorded Chinese cancellation conversation](assets/real-model-demo-zh.gif)
 
 The built-in recording plays without provider credentials. [Replay guide](docs/GETTING_STARTED.md#回放与零费用复现) · [Recording metadata](web/replays/06-real-cancel-order-zh.meta.json)

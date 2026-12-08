@@ -42,6 +42,8 @@
 !/evaluation/evaluator.py
 !/evaluation/retail_budget.py
 !/evaluation/retail_ledger.py
+!/evaluation/token_estimation_eval.py
+!/evaluation/context_selection_eval.py
 !/evaluation/retail_metrics.py
 !/evaluation/tau_bridge.py
 !/evaluation/tau_eval_bridge.py
@@ -81,6 +83,7 @@
 !/tests/test_public_release.py
 !/tests/test_web_console.py
 !/tests/test_runtime_profiles.py
+!/tests/test_token_context.py
 !/tests/test_demo_zh.py
 !/tests/test_retail_task11_replay.py
 !/tests/data/

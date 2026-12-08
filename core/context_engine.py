@@ -88,6 +88,8 @@ class ContextEngine:
         keep_recent_turns: int = 2,
         summarizer: Optional[Callable[[str, int], Any]] = None,
         preserve_history: bool = False,
+        adaptive: bool = False,
+        soft_estimator=None,
     ):
         self.store = store
         self.language = language
@@ -96,6 +98,8 @@ class ContextEngine:
         # summarizer(transcript_text, upto_turn) -> 摘要文本（可为协程）；为空时只做工具结果省略。
         self.summarizer = summarizer
         self.preserve_history = preserve_history
+        self.adaptive = adaptive
+        self.soft_estimator = soft_estimator
 
     # ── 本轮输入 ──────────────────────────────────────────────────────────────
 
@@ -113,7 +117,8 @@ class ContextEngine:
     # ── 渲染 ────────────────────────────────────────────────────────────────
 
     def _render(self, rows: List[Dict[str, Any]], cstate: Dict[str, Any], tool_names: Iterable[str],
-                historical_states: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+                historical_states: Optional[List[Dict[str, Any]]] = None,
+                public_candidates=None, before_turn=0) -> List[Dict[str, Any]]:
         names = set(tool_names)
         summary = cstate.get("summary") or {}
         # 前多少轮已经被摘要覆盖
@@ -146,6 +151,10 @@ class ContextEngine:
                     results = [self._elide(r, by_id.get(r.get("tool_use_id"))) for r in results]
                 # 如果当前角色拥有历史中涉及的全部工具，就尽量保留原生工具消息；否则把历史调用与结果转换为文本。
                 if result_row and calls and all(c.get("name") in names for c in calls):
+                    if public_candidates is not None and row["turn"] < before_turn:
+                        from core.context_selection import projection_candidates
+
+                        public_candidates.update(projection_candidates(row, result_row))
                     messages.append({"role": "assistant", "content": row["content"]})
                     messages.append({"role": "user", "content": results})
                 else:
@@ -186,10 +195,12 @@ class ContextEngine:
 
     def view(self, client: str, conv: str, current: List[Dict[str, Any]], tool_names: Iterable[str],
              extra: Optional[List[Dict[str, Any]]] = None,
-             historical_states: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+             historical_states: Optional[List[Dict[str, Any]]] = None,
+             public_candidates=None, before_turn=0) -> List[Dict[str, Any]]:
         """某角色本次调用的起始消息：历史＋本轮用户消息（extra 为仅本次调用可见的临时块）。"""
         cstate = {} if self.preserve_history else self.store.context_state(client, conv)
-        messages = self._render(self.store.conversation_log(client, conv), cstate, tool_names, historical_states)
+        messages = self._render(self.store.conversation_log(client, conv), cstate, tool_names,
+                                historical_states, public_candidates, before_turn)
         messages.append({"role": "user", "content": list(current) + list(extra or [])})
         return _merge(messages)
 

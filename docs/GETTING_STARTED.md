@@ -204,3 +204,11 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
 三轮输入与前面的固定演示相同。第 1 轮核验沙箱身份、加载取消 Skill、读取订单并展示待确认操作，SQLite 订单保持 `pending`。第 2 轮记录后续明确确认，订单只取消一次。第 3 轮经 MCP 查询到 `cancelled` 与一笔沙箱退款，最终答复明确实际到账无法核实。126 条公开事件保留原始顺序、工具输入和结果、已发布回复与 SQLite 差异，并省略模型系统提示、最近请求上下文和供应商响应 ID。原始事件、SQLite 与预算账本在本地保留。回放只读取公开事件。 [DeepSeek 官方模型及计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
 
 首次尝试使用录制代码 `ed7ef8d0902032721a6ad723b5785a59340ff414`。第二轮 Request Plan 遇到一次连接错误，业务取消完成后停止验收，第三轮未发送。首次尝试账本计入 ¥0.02457472，其中 ¥0.011270 为失败请求的保守预留扣记。两次账本合计 ¥0.04314396，首次尝试原始证据保留本地。两次尝试只覆盖该固定沙箱场景。
+
+## P2 上下文与 Token 估算
+
+API、CLI 和实时 Web 共用 `RETAIL_CONTEXT_STRATEGY`。`legacy` 为 Lite 和 Full 默认策略。`shadow` 在实际发送边界记录估算值，原上下文策略继续决定请求内容。显式 `tokenizer` 允许已验证范围内的校准值参与 Compiled Context 的快照去重。`adaptive` 增加历史公共商品投影，当前角色和任务满足条件且请求超过软预算时才执行。历史 Eval 配置继续使用各自的冻结策略。
+
+如需试用分词器，准备固定版本的本地 `tokenizer.json`，将路径写入 `RETAIL_TOKENIZER_PATH`，用 `deepseek-flash` 和官方 Anthropic 兼容入口 `https://api.deepseek.com/anthropic`。文件 SHA-256 为 `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`。运行时只读本地文件。无路径、哈希不匹配和不匹配的服务均可从影子轨迹看到回退原因。 [固定版本 tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json)
+
+`RETAIL_CONTEXT_BUDGET_TOKENS` 是产品软预算，默认 32,000。估算的独立测试上限为 12,473 个实际输入 Token，对应分词器原始估算上限 12,785。超出观察范围时使用保守的上下文回退策略。费用仍由原请求字节上界和账本计算。 [P2 数据与结果](../evaluation/RESULTS.md#p2-token-估算与上下文专项)

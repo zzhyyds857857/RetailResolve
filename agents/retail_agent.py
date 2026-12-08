@@ -789,8 +789,17 @@ class RetailService:
                     # 主执行角色看到的附加块随本轮用户消息写入日志，使其下一轮前缀与本轮一致。
                     turn_extra[:] = extra
                 historical_states = []
+                public_candidates = {} if engine.adaptive else None
                 messages = engine.view(client_user_id, conv_id, user_content, tools.keys(), extra=extra,
-                                       historical_states=historical_states)
+                                       historical_states=historical_states, public_candidates=public_candidates,
+                                       before_turn=turn - engine.keep_recent_turns)
+                if engine.adaptive or engine.soft_estimator is not None:
+                    from core.context_selection import select_request, selected_product
+
+                    product = selected_product(message, state, agent.agent_type.value) if engine.adaptive else None
+                    request.select_context = lambda payload: select_request(
+                        engine, payload, state, historical_states, public_candidates, product, engine.soft_estimator,
+                    )
                 request.compact_context = lambda payload, project, ceiling: engine.compact_request(
                     payload, state, historical_states, project, ceiling)
                 return messages

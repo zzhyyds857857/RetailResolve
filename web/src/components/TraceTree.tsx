@@ -55,7 +55,10 @@ function summary(node: TraceNode, turn: Turn, t: Translate): ReactNode {
       return findings.length ? <><b>{findings.length}</b> finding(s) · {findings.join(", ")}</> : <>mode {s.record?.mode || "pass"} · no findings</>;
     }
     case "check": return `${(s.accepted || []).length} accepted · ${(s.rejected || []).length} rejected`;
-    case "context": return `${(s.user_blocks || []).length} user blocks · turn ${s.state?.turn ?? ""}`;
+    case "context":
+      if (node.name === "task_selection") return `${s.input_before} → ${s.input_after} est. · ${s.estimator}`;
+      if (node.name === "compile" && !s.user_blocks) return s.compaction?.tokens_before ? `${s.compaction.tokens_before} → ${s.compaction.tokens_after} est.` : "";
+      return `${(s.user_blocks || []).length} user blocks · turn ${s.state?.turn ?? ""}`;
     case "step":
       if (node.name === "confirmation_judge") {
         const d: any[] = e.decisions || [];
@@ -84,6 +87,13 @@ function Details({ node }: { node: TraceNode }) {
           {e.cost_cny != null && <span>{t("ledgerCharge")} <b>¥{e.cost_cny.toFixed(6)}</b></span>}
           {s.tools?.length ? <span>{t("tools")} <b>{s.tools.length}</b></span> : null}
         </div>
+        {e.token_estimate && (
+          <div className="sec usage">
+            {e.token_estimate.tokens != null && <span>{t("estimatedInput")} <b>{e.token_estimate.tokens.toLocaleString()}</b></span>}
+            <span>{t("costUpperBound")} <b>{e.token_estimate.conservative_upper_tokens.toLocaleString()}</b></span>
+            <span>{e.token_estimate.estimator} {e.token_estimate.fallback && t("estimateFallback")}</span>
+          </div>
+        )}
         {e.error && <Code title={t("error")} value={e.error} />}
       </>
     );
@@ -139,8 +149,9 @@ function Details({ node }: { node: TraceNode }) {
   if (node.kind === "context") {
     return (
       <>
-        <Code title="state" value={s.state} fold />
-        <Code title="user blocks" value={s.user_blocks} fold />
+        {node.name === "task_selection" && <Code title={t("estimatedInput")} value={s} fold />}
+        {s.state && <Code title="state" value={s.state} fold />}
+        {s.user_blocks && <Code title="user blocks" value={s.user_blocks} fold />}
         {s.compaction && Object.keys(s.compaction).length > 0 && <Code title="compaction" value={s.compaction} fold />}
       </>
     );

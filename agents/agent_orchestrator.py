@@ -192,6 +192,7 @@ class Request:
     # 零售路径：上下文编排器给出的起始消息（按角色与工具集生成）、本轮工具往返与追踪片段。
     context_view: Optional[Any] = None
     compact_context: Optional[Any] = None
+    select_context: Optional[Any] = None
     transcript: Optional[List[Dict[str, Any]]] = None
     spans: Optional[List[Dict[str, Any]]] = None
     # 按需 Skill：技能库与本会话此前已加载的 Skill 名称（来自消息日志）。

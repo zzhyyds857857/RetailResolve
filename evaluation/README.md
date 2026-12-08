@@ -181,3 +181,25 @@ export RETAIL_QWEN_MODEL_DIR=/path/to/models
 V2 Support 使用同一 46 段冻结语料和独立集合身份，排障证据属于 `RRV2.SUP.*`。留空语料选择时，旧工作流继续检查 29+6 段语料和旧 Support manifest。仅明确商品及问题可以建立 V2 排障范围，省略式续接来自服务端已发布工作记录。排障及手段咨询不授予交易资格。支持建议和可见回复在同一次 SQLite 发布提交中持久化。
 
 验收入口需要独立的 R6 实验目录、公开种子与政策、本机 Redis、HTTP Chroma（8002）及已校验的 Qwen 环境。在阻断外网且仅转发上述本机服务的环境中先运行 `python -B -m evaluation.retail_support_v2_agent prepare --assets /path/to/verified-retail-assets --out /path/to/new-run --namespace support-unique-run`，退出后以同一参数运行独立的 `resume` 进程。通过环境提供本机 Redis URL（`RR_REDIS_URL`）和 Qwen 路径。测试生成使用 SDK MockTransport，按实际工具、记录与交易状态验收。该 R6 历史批次的 C02 定向撤回为 **NOT_TESTED**。当前修复和覆盖见[矩阵](../docs/TESTING.md#当前功能与有效证据)。 [V2 语料与许可](../knowledge/retail_v2/README.md) · [Semantic Routing 归档](semantic_routing/README.md)
+
+
+## P2 离线对照方法
+
+采用 DeepSeek 官方 V4.1 Flash 文本词表，使用 system、messages、tools 的规范化输入字段近似计算。Anthropic 兼容服务会执行自己的消息渲染。用供应商已返回的未缓存、缓存读和缓存写之和作为输入实际量，输出单列。原 UTF-8 保守上界继续用于账本。
+
+### 冻结评测规则
+
+只接受 SDK 发送轨迹中能以同会话序号明确配对的完整请求对象及有效 Usage。历史轨迹写出时排序了键，无法恢复原始线缆字节顺序。硬上界对照使用排序后的请求对象和原有函数。以场景 ID 分组，把 ID 的 SHA-256 首字节能被 4 整除的场景放入独立测试集，其余放入校准集。场景身份不明的样本从主要评测排除。
+
+T0 为默认 3 字符每 Token，T1 为按会话已结束回合角色请求 Usage 复算的指数移动平均，T2 为原保守字节上界，T3 为本地分词，T4 用校准集的实际输入与 T3 比值的中位数修正，软预算余量使用同组比值的 99 分位。独立测试集目标为 MAPE ≤ 10%，绝对相对误差 P95 ≤ 20%，余量覆盖 ≥ 99%，MAPE 低于 T1。运行前固定 32,000 软预算，检查实际量落在 80% 至 120% 的样本。低样本分组只报告观察值。
+
+上下文使用 4、8、16、32 轮受控的公开商品回执和最新订单事务证据。C0 采用可见窗口，C1 采用未改变的 compiled 视图，C2 单独测 tokenizer 软预算，C3 测选择前后同口径分词。Tokenizer 无法通过准入时，C2 不改决策，C3 另以原字符软预算显式对照。验证当前消息、历史用户表述、待确认和业务回执、工具协议与持久化原件。任何预测降幅均按离线预测报告。
+
+准备本地 UTF-8 JSONL，每行含 `batch`、`session`、`seq`、`task`、`turn`、`stage`、SDK `body` 及配对的返回 `usage`。先在同一 SDK 会话文件内按唯一 `seq` 关联请求与 HTTP 200 响应，检查请求体与 Usage 完整性，保留不同实际发送尝试。对可用的供应商响应标识做重复检查。原始明细保存在受控目录。
+
+```bash
+uv run --locked --offline python -B -m evaluation.token_estimation_eval /private/paired.jsonl /local/tokenizer.json
+uv run --locked --offline python -B -m evaluation.context_selection_eval /local/tokenizer.json
+```
+
+上下文命令使用 2,000 的软预算和合成工具结果。C0 为 Window 可见历史前缀对照，C1 为未改写的 Compiled 视图，C2 加校准软预算触发既有快照去重，C3 再加商品回执投影。压缩模型关闭。这个实验测量模型可见视图及协议保真，真实业务通过情况来自独立脚本回归。 [P2 结果](RESULTS.md#p2-token-估算与上下文专项)

@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -621,6 +621,7 @@ class _BudgetedMessages:
         thinking: Optional[Dict[str, Any]] = None,
         *,
         error_types_only: bool = False,
+        wire_observer: Any = None,
     ):
         self._inner = inner
         self._ledger = ledger
@@ -628,6 +629,7 @@ class _BudgetedMessages:
         self._count_turn = count_turn
         self._thinking = thinking
         self._error_types_only = error_types_only
+        self._wire_observer = wire_observer
 
     async def create(self, **kwargs: Any) -> Any:
         # 统一的思考设置在预留前写入请求，账本按实际发送内容计费；调用方显式设置时不覆盖。
@@ -641,8 +643,10 @@ class _BudgetedMessages:
         reservation = self._ledger.reserve(self._stage, kwargs)
         started = time.monotonic()
         with live_events.span("model", self._stage, **_live_request(kwargs)) as live:
+            scope = self._wire_observer.sample() if self._wire_observer else nullcontext(None)
             try:
-                response = await self._inner.create(**kwargs)
+                with scope as token_sample:
+                    response = await self._inner.create(**kwargs)
             except Exception as ex:
                 charged = self._ledger.settle_failure(
                     reservation,
@@ -656,6 +660,10 @@ class _BudgetedMessages:
                 getattr(response, "usage", None),
                 (time.monotonic() - started) * 1000,
             )
+            if self._wire_observer is not None:
+                live.set(token_estimate=self._wire_observer.publish(
+                    token_sample, self._stage, reservation, getattr(response, "usage", None)
+                ))
             if live.id is not None:
                 input_main, output, cache_read, cache_write = self._ledger._usage_values(
                     getattr(response, "usage", None))
@@ -684,6 +692,7 @@ class BudgetedClient:
         thinking: Optional[Dict[str, Any]] = None,
         *,
         error_types_only: bool = False,
+        wire_observer: Any = None,
     ):
         self._inner = inner
         self._ledger = ledger
@@ -691,9 +700,10 @@ class BudgetedClient:
         self.count_turn = count_turn
         self.thinking = thinking
         self.error_types_only = error_types_only
+        self.wire_observer = wire_observer
         self.messages = _BudgetedMessages(
             inner.messages, ledger, stage, count_turn=count_turn, thinking=thinking,
-            error_types_only=error_types_only,
+            error_types_only=error_types_only, wire_observer=wire_observer,
         )
 
     def for_stage(
@@ -705,7 +715,7 @@ class BudgetedClient:
             self._ledger,
             stage,
             count_turn=self.count_turn if count_turn is None else count_turn,
-            thinking=self.thinking, error_types_only=self.error_types_only,
+            thinking=self.thinking, error_types_only=self.error_types_only, wire_observer=self.wire_observer,
         )
 
     async def aclose(self) -> None:
@@ -728,6 +738,7 @@ def build_budgeted_client(
     *,
     http_client: Any = None,
     error_types_only: bool = False,
+    wire_observer: Any = None,
 ) -> BudgetedClient:
     """创建禁用 SDK 隐式重试的真实客户端；thinking 为供应商扩展参数，统一下发到所有阶段。"""
     from anthropic import AsyncAnthropic
@@ -735,9 +746,16 @@ def build_budgeted_client(
     kwargs: Dict[str, Any] = {"api_key": api_key, "max_retries": 0}
     if http_client is not None:
         kwargs.update(http_client=http_client, auth_token="")
+    if wire_observer is not None:
+        from anthropic import DefaultAsyncHttpxClient
+
+        if http_client is None:
+            http_client = DefaultAsyncHttpxClient()
+            kwargs["http_client"] = http_client
+        http_client.event_hooks["request"].append(wire_observer.request)
     if base_url:
         kwargs["base_url"] = base_url
     return BudgetedClient(
         AsyncAnthropic(**kwargs), ledger, stage, count_turn=count_turn, thinking=thinking,
-        error_types_only=error_types_only,
+        error_types_only=error_types_only, wire_observer=wire_observer,
     )

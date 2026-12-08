@@ -451,6 +451,8 @@ class RetailRuntimeConfig:
     qwen_python: Optional[Path] = None
     qwen_model_dir: Optional[Path] = None
     product_profile: str = ""
+    context_strategy: str = "legacy"
+    tokenizer_path: Optional[Path] = None
 
     @classmethod
     def from_env(cls, *, product=None, entry=None) -> "RetailRuntimeConfig":
@@ -624,7 +626,13 @@ class RetailRuntimeConfig:
         fields.update(entry)
         fields.update(product_options)
         if product is not None:
-            fields["product_profile"] = product.name
+            from agents.runtime_profiles import ProfileError
+
+            strategy = _env_text("RETAIL_CONTEXT_STRATEGY", "legacy").lower()
+            if strategy not in {"legacy", "shadow", "tokenizer", "adaptive"}:
+                raise ProfileError("RETAIL_CONTEXT_STRATEGY 应设置为 legacy、shadow、tokenizer 或 adaptive。")
+            fields.update(product_profile=product.name, context_strategy=strategy,
+                          tokenizer_path=_env_optional_path("RETAIL_TOKENIZER_PATH"))
         return cls(**fields)
 
     @classmethod
@@ -942,12 +950,21 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if client_factory is None and not api_key:
         raise RuntimeError("未设置 ANTHROPIC_API_KEY")
+    options = {}
+    if config.context_strategy in {"shadow", "tokenizer", "adaptive"}:
+        from core.token_estimator import product_estimator
+        from core.token_observation import WireTokenObserver
+
+        options["wire_observer"] = WireTokenObserver(
+            product_estimator(config.model, config.base_url, config.tokenizer_path)
+        )
     client = (client_factory or build_budgeted_client)(
         api_key=api_key,
         base_url=config.base_url or None,
         ledger=ledger,
         stage="agent",
         thinking={"type": config.model_thinking} if config.model_thinking in {"enabled", "disabled"} else None,
+        **options,
     )
 
     if startup_cleanup is not None:
@@ -1100,12 +1117,22 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         from core.context_engine import ContextEngine, make_llm_summarizer
 
         projection_ceiling = getattr(client, "input_projection_ceiling", None)
-        preserve_history = type(projection_ceiling) is int and projection_ceiling > 0
+        adaptive = config.context_strategy == "adaptive"
+        tokenizer_budget = config.context_strategy in {"tokenizer", "adaptive"}
+        soft_estimator = None
+        if tokenizer_budget and options:
+            from core.token_estimator import qualified_estimator
+
+            soft_estimator = qualified_estimator(options["wire_observer"].estimator)
+        preserve_history = adaptive or soft_estimator is not None or (
+            type(projection_ceiling) is int and projection_ceiling > 0
+        )
         summarizer = None if preserve_history else make_llm_summarizer(
             client.for_stage("compact", count_turn=True), config.model)
         context_engine = ContextEngine(
             store, language=language, budget_tokens=config.context_budget_tokens,
             summarizer=summarizer, preserve_history=preserve_history,
+            adaptive=adaptive, soft_estimator=soft_estimator,
         )
 
     # 负责协调把很多不同的组件组合到了一起

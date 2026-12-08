@@ -204,6 +204,8 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
     from test_final_live import Script
 
     monkeypatch.setenv("RETAIL_RUNTIME_PROFILE", "full")
+    strategy = os.getenv("P2_FULL_CONTEXT_STRATEGY", "legacy")
+    monkeypatch.setenv("RETAIL_CONTEXT_STRATEGY", strategy)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-offline-test-key")
     monkeypatch.setenv("LLM_MODEL", "scripted")
     monkeypatch.setenv("RETAIL_SEED_PATH", str(harness.SEED_PATH))
@@ -252,16 +254,18 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
             self.gate.turn = turn
             self.script.begin(self.gate, turn)
 
-        def stage_client(self, stage, *, api_key, base_url, ledger, count_turn=False, thinking=None):
+        def stage_client(self, stage, *, api_key, base_url, ledger, count_turn=False, thinking=None, wire_observer=None):
             def send(request):
                 self.gate.stage = stage
                 return self.script(request)
             http = httpx.AsyncClient(transport=httpx.MockTransport(send), trust_env=False)
             self.all_http.append(http)
-            bounded = build_budgeted_client(api_key, base_url, ledger, stage, count_turn, thinking, http_client=http)
+            bounded = build_budgeted_client(
+                api_key, base_url, ledger, stage, count_turn, thinking, http_client=http, wire_observer=wire_observer,
+            )
             bounded.for_stage = lambda name, count_turn=None: self.stage_client(
                 name, api_key=api_key, base_url=base_url, ledger=ledger,
-                count_turn=bool(count_turn), thinking=thinking,
+                count_turn=bool(count_turn), thinking=thinking, wire_observer=wire_observer,
             )
             original_close = bounded.aclose
 
@@ -329,10 +333,14 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         search_elapsed = []
         scripted_a, scripted_b = clients[-2:]
 
+        observed_selection = False
+        observed_shadow = False
         for turn, message in enumerate(messages, 1):
             scripted_a.begin(turn)
             before = time.monotonic()
             event, events = send(client, a.id, message)
+            observed_selection |= any(node.get("name") == "task_selection" for node in events)
+            observed_shadow |= any(bool((node.get("data") or {}).get("token_estimate")) for node in events)
             if turn in (1, 2):
                 query_elapsed.append(time.monotonic() - before)
                 trace, = [node for node in events if node.get("kind") == "tool"
@@ -348,6 +356,8 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
                 pending, = a.runtime.store.active_pending(a.client_id, a.conv_id)
                 assert pending["status"] == "displayed" and pending["op_id"] in event["response"]
                 assert a.runtime.store.business_snapshot()["orders"][oid]["status"] == "delivered"
+        if strategy == "adaptive":
+            assert observed_selection and observed_shadow
         assert a.runtime.store.business_snapshot()["orders"][oid]["status"] == "return requested"
         support = a.runtime.store.load_support_state(a.client_id, a.conv_id)
         assert support["return_flow"]["status"] == "submitted"
