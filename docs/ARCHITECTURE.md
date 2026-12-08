@@ -1,6 +1,6 @@
 # 系统架构
 
-RetailResolve 是一套本地虚构零售售后沙箱。模型负责理解、规划和调用工具，订单与会话事实落在 SQLite。文档以 PR #59 合并后的[业务基线](TESTING.md#最终业务基线)描述当前实现。启用条件见[配置矩阵](GETTING_STARTED.md#配置参考)。
+RetailResolve 是运行在本地合成数据与 SQLite 沙箱中的电商售后系统。Multi Agent 是主架构，Retail Single Agent 提供轻量执行和评测对照，两者复用 RetailService、AgentLoop、MCP 工具、确认和发布链路。无线耳机排障转退货是一个跨角色案例，其余商品仍可使用通用商品查询及订单售后。 [入口配置](GETTING_STARTED.md#配置参考) · [历史业务基线](TESTING.md#最终业务基线)
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ flowchart LR
 
 ### 兼容路径
 
-普通 API 和 CLI 在未启用 `RETAIL_MODE` 时使用旧通用客服路径。零售运行时内另有 `RETAIL_WORKFLOW_MODE=legacy`，这是零售回合执行方式的兼容选项。Web 实时会话固定使用零售 LangGraph，历史固定回放无需实例化模型或业务工具。
+普通 API、CLI 和 Web 实时会话统一装配 Retail Runtime。普通入口接受缺省的 RETAIL_MODE，显式设置为 false 会提示迁移。Web 固定使用零售 LangGraph，内置与历史回放走独立读取路径，无需实例化模型或业务工具。零售 legacy 工作流、window 上下文、inline Skill 和 Single Agent 继续支持历史复现和消融。 [入口迁移](GETTING_STARTED.md#普通-api-与-cli) · [评测配置](../evaluation/README.md#一条命令的评测-harness)
 
 ## 典型业务流程
 

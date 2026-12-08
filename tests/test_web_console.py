@@ -223,6 +223,22 @@ def web_mcp_runtime(tmp_path, monkeypatch):
     return web_console.SessionManager(tmp_path / "sessions", runtime_factory=factory), runtimes, processes
 
 
+def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkeypatch):
+    manager, runtimes, _ = web_mcp_runtime
+    monkeypatch.delenv("RETAIL_MODE", raising=False)
+    monkeypatch.setenv("RETAIL_AGENT_MODE", "single")
+    monkeypatch.setenv("RETAIL_SUPPORT_ENABLED", "true")
+    with TestClient(web_console.create_app(manager)) as client:
+        response = client.post("/api/web/sessions", json={})
+        assert response.status_code == 200
+        assert response.json()["mode"] == "multi"
+        config = runtimes[0].config
+        assert (config.agent_mode, config.workflow_mode) == ("multi", "langgraph")
+        assert (config.context_mode, config.skill_mode) == ("compiled", "on_demand")
+        assert config.request_plan and config.publish_revision
+        assert not config.support_enabled and not config.enable_knowledge
+
+
 def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog):
     manager, runtimes, processes = web_mcp_runtime
     with TestClient(web_console.create_app(manager)) as client:
@@ -405,7 +421,10 @@ def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, mon
         "internal": "never return extra manifest fields",
     }
     manifest = recording.with_suffix(".meta.json")
+    monkeypatch.setenv("RETAIL_MODE", "false")
     with TestClient(web_console.create_app(web_console.SessionManager(tmp_path / "sessions"))) as client:
+        live = client.post("/api/web/sessions", json={})
+        assert live.status_code == 503 and "RETAIL_AGENT_MODE=single" in live.json()["detail"]
         assert "origin" not in client.get("/api/web/replays").json()["items"][0]
         manifest.write_text(json.dumps(metadata), encoding="utf-8")
         [item] = client.get("/api/web/replays").json()["items"]

@@ -1,5 +1,7 @@
 # Agent 运行、路由与请求清单
 
+正式默认架构由 General、Technical、Billing 和 Escalation 组成。早期通用客服的角色、路由和工具已经退出产品。零售 Single Agent 和 Multi Agent 继续复用 AgentLoop、MCP、SQLite、权限和发布机制，运行差异可用于消融。Technical 的排障知识集中于固定的无线耳机语料，其他商品仍依据目录和订单记录处理售后。 [入口差异](GETTING_STARTED.md#配置参考)
+
 ### Agent Loop 与评测 harness
 
 [AgentLoop](../agents/agent_loop.py) 把状态和工具 schema 发给模型，解析 tool use，调用相应处理器，再把 tool result 回填给模型。轮次、调用预算、可用工具和钩子限制下一步。每轮模型和工具调用进入事件轨迹。写入确认、授权和数据库事务由零售层执行。

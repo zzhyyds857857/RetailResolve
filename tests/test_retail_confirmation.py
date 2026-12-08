@@ -66,6 +66,8 @@ class _ScriptedModel:
                 ]})
             elif stage == "intent":
                 text = '{"intent":"refund","confidence":1,"reasoning":"scripted test"}'
+            elif stage == "plan":
+                text = "{}"
             elif self.tool is not None:
                 block = SimpleNamespace(type="tool_use", id=f"tool-{self.sequence}",
                                         name=self.tool_name, input=self.tool)
@@ -1120,6 +1122,72 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(
     asyncio.run(run())
 
 
+def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from api import main as api_main
+
+    _, model, _, email = cancellation_runtime
+    for key in ("RETAIL_MODE", "RETAIL_AGENT_MODE", "RETAIL_WORKFLOW_MODE",
+                "RETAIL_CONTEXT_MODE", "RETAIL_SKILL_MODE", "RETAIL_REQUEST_PLAN",
+                "RETAIL_PUBLISH_REVISION"):
+        monkeypatch.delenv(key, raising=False)
+
+    with TestClient(api_main.app) as client:
+        health = client.get("/health").json()
+        assert (health["mode"], health["agent_mode"]) == ("retail", "multi")
+        runtime = api_main._retail_runtime
+        assert runtime.config.workflow_mode == "langgraph"
+        assert runtime.config.context_mode == "compiled"
+        assert runtime.service.skill_library is not None
+        assert runtime.service.plan_client is not None
+        assert runtime.config.publish_revision
+        model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
+        response = client.post("/chat", json={"message": f"My email is {email}.", "user_id": "client"})
+        assert response.status_code == 200
+        chat = response.json()
+        assert chat["intent_group"] == "retail"
+        assert "find_user_id_by_email" in chat["tools_used"]
+        assert client.get(f"/trace/tool/{chat['request_id']}").json()["found"]
+        assert client.get("/monitor").status_code == 200
+        assert client.get("/trace/tools").json()["items"]
+        assert client.get("/metrics").status_code == 200
+        for path in ("/eval/run", "/knowledge/add", "/knowledge/upload"):
+            assert client.post(path).status_code == 404
+
+
+def test_cli_defaults_to_retail_multi(cancellation_runtime, monkeypatch, capsys):
+    from api import main as api_main
+
+    _, model, _, email = cancellation_runtime
+    monkeypatch.delenv("RETAIL_MODE", raising=False)
+    monkeypatch.delenv("RETAIL_AGENT_MODE", raising=False)
+    typed = iter((f"My email is {email}.", "quit"))
+    monkeypatch.setattr("builtins.input", lambda _: next(typed))
+    model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
+    asyncio.run(api_main._cli())
+    output = capsys.readouterr().out
+    assert "multi" in output
+    assert "RetailResolve [retail:" in output and model.reply in output
+    assert model.tool is None
+
+
+@pytest.mark.parametrize("setting", ["false", "0", "off", "no", "unexpected"])
+def test_retired_retail_mode_fails_before_entrypoint_initializes(monkeypatch, setting):
+    from fastapi.testclient import TestClient
+
+    from api import main as api_main
+
+    monkeypatch.setenv("RETAIL_MODE", setting)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    migration = "RETAIL_AGENT_MODE=single"
+    with pytest.raises(RuntimeError, match=migration):
+        with TestClient(api_main.app):
+            pytest.fail("The retired mode reached application startup")
+    with pytest.raises(RuntimeError, match=migration):
+        asyncio.run(api_main._cli())
+
+
 @pytest.mark.parametrize("mode", ["single", "multi"])
 def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, monkeypatch, mode):
     from fastapi.testclient import TestClient
@@ -1199,8 +1267,7 @@ def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, mo
         assert name in prompt
         assert "## Cancel pending order" in prompt and "## Exchange delivered order" in prompt
         manager = api_main._retail_runtime.skill_manager
-        legacy = [skill.name for skill in manager.skills if "retail" not in skill.agents]
-        assert len(legacy) == 3 and all(skill not in prompt for skill in legacy)
+        assert {skill.name for skill in manager.skills} == {name}
         assert "load_skill" not in agent.get_tools()
         assert client.post("/skills/reload").json() == catalog
 

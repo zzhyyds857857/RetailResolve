@@ -11,14 +11,12 @@ import monitor.performance_monitor as performance_monitor
 from agents.agent_orchestrator import (
     AgentOrchestrator,
     AgentType,
-    BillingAgent,
-    EscalationAgent,
-    GeneralAgent,
     OrchestratorResult,
     Request,
     ResponseComposer,
-    TechnicalAgent,
+    RoutingDecision,
 )
+from agents.retail_multi_agent import RetailBillingAgent, RetailTechnicalAgent
 from core.intent_recognizer import IntentCategory, UrgencyLevel
 from evaluation.evaluator import EndToEndEvaluator, LLMJudge
 from mcp_tools.tool_manager import MCPToolManager, Tool, ToolStats
@@ -417,10 +415,8 @@ def test_agent_execution_count_follows_real_multi_agent_run(monkeypatch):
     client = _ReplyClient()
     orchestrator = AgentOrchestrator.__new__(AgentOrchestrator)
     orchestrator._pool = {
-        AgentType.GENERAL: [GeneralAgent(client, "test-model")],
-        AgentType.TECHNICAL: [TechnicalAgent(client, "test-model")],
-        AgentType.BILLING: [BillingAgent(client, "test-model")],
-        AgentType.ESCALATION: [EscalationAgent(client, "test-model")],
+        AgentType.TECHNICAL: [RetailTechnicalAgent(client, "test-model")],
+        AgentType.BILLING: [RetailBillingAgent(client, "test-model")],
     }
     orchestrator._recent_tool_traces = deque(maxlen=20)
     orchestrator._skill_manager = None
@@ -436,7 +432,11 @@ def test_agent_execution_count_follows_real_multi_agent_run(monkeypatch):
         entities={"error_code": ["401"]},
     )
 
-    asyncio.run(orchestrator.run(request))
+    decision = RoutingDecision(
+        primary_agent=AgentType.TECHNICAL, supporting_agents=[AgentType.BILLING],
+        reason="test collaboration", confidence=1.0,
+    )
+    asyncio.run(orchestrator.run_parallel(request, decision))
 
     assert sum(
         stats["total"] for stats in orchestrator.get_stats().values()

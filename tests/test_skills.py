@@ -10,27 +10,12 @@ def test_skills_load_and_match_their_agents():
 
     skills = manager.load()
 
-    assert {skill.name for skill in skills} == {
-        "通用客服接待规范",
-        "技术支持处理规范",
-        "账单退款处理规范",
-        "零售售后处理规范",
-    }
+    assert {skill.name for skill in skills} == {"零售售后处理规范"}
     assert manager.errors == []
-    assert manager.summary()["count"] == 4
-
-    assert "通用客服接待规范" in manager.prompt_for("你好，我想咨询一下", "general")
-    assert "技术支持处理规范" in manager.prompt_for("接口报 500 错误", "technical")
-    assert "账单退款处理规范" in manager.prompt_for("我要申请退款", "billing")
-
-    # 零售 Skill 每轮注入，且不混入旧账单审核规则。
-    retail_prompt = manager.prompt_for("你好", "retail")
-    assert "零售售后处理规范" in retail_prompt
-    assert "账单退款处理规范" not in retail_prompt
+    assert manager.summary()["count"] == 1
+    assert "零售售后处理规范" in manager.prompt_for("你好", "retail")
     assert "零售售后处理规范" not in manager.prompt_for("你好", "general")
 
-    # 限定给其他 Agent 的 Skills 不得泄漏进当前 Agent 的 prompt。
-    assert "技术支持处理规范" not in manager.prompt_for("接口报 500 错误", "general")
 
 
 def test_skills_dir_env_override_and_reload(tmp_path, monkeypatch):

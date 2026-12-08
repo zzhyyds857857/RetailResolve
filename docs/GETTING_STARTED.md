@@ -37,7 +37,7 @@ Web 的每会话本地预算默认 0.5 元。需要调整时，在启动前设�
 
 ## 普通 API 与 CLI
 
-普通 API 和 CLI 通过 `RETAIL_MODE=true` 进入零售流程。使用示例中的显式数据路径，填写正值 `RETAIL_INPUT_CNY_PER_MTOK`、`RETAIL_OUTPUT_CNY_PER_MTOK` 和适用的 `RETAIL_BUDGET_CNY`。本地账本在发送前预留，供应商实际计费独立核对。
+普通 API 和 CLI 默认进入零售流程。旧配置若显式设置了 `RETAIL_MODE=false`，请删除该配置或设为 true。若原本需要轻量路径，使用 `RETAIL_AGENT_MODE=single`。Web 实时会话也会提示迁移，历史回放仍可直接播放。使用示例中的显式数据路径，填写正值 `RETAIL_INPUT_CNY_PER_MTOK`、`RETAIL_OUTPUT_CNY_PER_MTOK` 和适用的 `RETAIL_BUDGET_CNY`。本地账本在发送前预留，供应商实际计费独立核对。
 
 ```bash
 # 启动普通 API。健康探针只查询运行状态
@@ -56,7 +56,9 @@ curl http://127.0.0.1:8000/health
 uv run --locked python -m api.main --cli
 ```
 
-API 与 CLI 同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。旧通用模式与当前零售能力不同。 [入口源码](../api/main.py) · [数据路径](#模型资产和数据路径)
+API 与 CLI 同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。[入口源码](../api/main.py) · [数据路径](#模型资产和数据路径)
+
+API 保留 `GET /health`、`/monitor`、`/trace/tools`、`/trace/tool/{request_id}`、`/metrics` 和 Skill 目录。启用知识组件时可调用 `POST /search` 和 `GET /knowledge/stats`。旧客服的 `POST /eval/run`、`/knowledge/add` 和 `/knowledge/upload` 已退役。评测通过 harness 运行，零售知识材料按固定语料装配。 [评测入口](../evaluation/README.md) · [知识配置](#检索与画像可选项)
 
 ## 启用可选 RAG 和 Memory
 
@@ -78,7 +80,6 @@ uv pip sync --python data/embedding-env/bin/python \
 在专用本地 `.env` 使用以下能力开关，另行填写正确的模型路径、Redis URL 和预算。关闭不使用的可选能力。
 
 ```dotenv
-RETAIL_MODE=true
 RETAIL_LANGUAGE=zh
 RETAIL_ENABLE_KNOWLEDGE=true
 RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2
@@ -100,8 +101,8 @@ RETAIL_SEMANTIC_ROUTING=false
 
 | 能力或设置 | 普通 API / CLI 示例 | 零售解析器在变量缺省时 | Web 实时会话 |
 | --- | --- | --- | --- |
-| 零售模式 `RETAIL_MODE` | `true` | 未设时 API / CLI 进入旧通用模式 | 固定零售 |
-| `RETAIL_AGENT_MODE`、`RETAIL_LANGUAGE` | `multi`、`zh` | `multi`、`zh` | 会话界面选择 `single` / `multi` 与 `zh` / `en` |
+| 零售模式 `RETAIL_MODE` | 省略 | 缺省进入零售，显式旧值报迁移错误 | 固定零售，回放独立 |
+| `RETAIL_AGENT_MODE`、`RETAIL_LANGUAGE` | `multi`、`zh` | `multi`、`zh` | 默认 `multi`、`zh`，可按会话选择 `single` 或 `en` |
 | `RETAIL_WORKFLOW_MODE` | `langgraph` | `langgraph`，兼容 `legacy` | 固定 `langgraph` |
 | `RETAIL_CONTEXT_MODE`、`RETAIL_SKILL_MODE` | `compiled`、`on_demand` | 同示例，另支持 `window`、`inline` | 固定 `compiled`、`on_demand` |
 | `RETAIL_REQUEST_PLAN`、`RETAIL_PUBLISH_REVISION` | 均 `true` | 均 `true` | 固定开启 |
@@ -113,6 +114,8 @@ RETAIL_SEMANTIC_ROUTING=false
 | 预算及费率 | `RETAIL_BUDGET_CNY=1`，两项每百万 Token 费率需填写 | 本地预算 5 元，`RETAIL_INPUT_CNY_PER_MTOK` 与 `RETAIL_OUTPUT_CNY_PER_MTOK` 必须为正值 | `ORDERWEAVE_WEB_SESSION_BUDGET_CNY` 缺省 0.5 元。费率固定，见[费用估算与结算策略](#费用估算与结算策略) |
 | MCP 超时 | 可设置 `RETAIL_MCP_TIMEOUT_SECONDS` | 30 秒 | 固定 60 秒 |
 
+Response Guard 由零售服务统一执行。Publish Revision 与 Request Plan 可通过普通入口配置，Request Plan 依赖 compiled 上下文。legacy 工作流、window 上下文和 inline Skill 供零售兼容和对照使用。Web 的会话配置与独立评测配置仍分别装配。
+
 Web 的资产、模型凭据和入口选项可配置，零售能力开关不覆盖其固定 profile。最终真实 L3 使用独立 F2 profile，包含 Support、Hybrid、Qwen、Memory、Profile 和 Task Facts。真实 L2/L1 的 F0 及官方 harness 的各种 profile 按各自装配逻辑解释。 [评测配置](../evaluation/harness/config.py) · [实际覆盖](TESTING.md#当前功能与有效证据)
 
 ## 模型、资产和数据路径
@@ -121,7 +124,7 @@ Web 的资产、模型凭据和入口选项可配置，零售能力开关不覆�
 - 普通 API/CLI 会读取仓库根 `.env`，已有进程变量优先。Web lifespan 通过 harness 读取 `HARNESS_ENV_FILE`（缺省仓库根 `.env`），覆盖已读取的同名进程配置。Web 的监听、会话目录、容量上限和预算有模块加载期读取项，应在启动命令的环境中预先设置。
 - 示例种子及政策位于 `data/retail-assets/`，使用 `RETAIL_SEED_PATH` 和 `RETAIL_POLICY_PATH`。零售解析器两项缺省指向历史 `evaluation/data/retail_sandbox/`。Web 缺省走 harness 的 `HARNESS_SEED_PATH`、`HARNESS_POLICY_PATH` 和 τ² 目录。建议保留示例的显式路径。
 - API/CLI 的 `RETAIL_DB_PATH`、`RETAIL_CHECKPOINT_PATH`、`RETAIL_BUDGET_LEDGER` 和 `RETAIL_EVENT_LOG` 用于隔离业务和账本。Web 在 `ORDERWEAVE_WEB_SESSIONS` 下按会话创建，默认 `data/web-sessions`。并行会话容量默认 4（`ORDERWEAVE_WEB_MAX_SESSIONS`）。
-- `ORDERWEAVE_RETAIL_SKILLS_DIR` 可替换零售按需 Skill 目录。`ORDERWEAVE_SKILLS_DIR` 属于旧加载器或 inline 兼容路径。 `RETAIL_CONTEXT_BUDGET_TOKENS` 缺省 32,000，是拼装输入的预算。
+- `ORDERWEAVE_RETAIL_SKILLS_DIR` 可替换零售按需 Skill 目录。`ORDERWEAVE_SKILLS_DIR` 用于零售 Single Agent 的 inline Skill 加载。 `RETAIL_CONTEXT_BUDGET_TOKENS` 缺省 32,000，是拼装输入的预算。
 
 ## 费用估算与结算策略
 

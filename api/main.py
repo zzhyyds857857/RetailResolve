@@ -4,7 +4,6 @@
 ChromaDB 或付费模型端点。
 """
 import asyncio
-import json
 import logging
 import os
 import pathlib
@@ -19,7 +18,7 @@ if _ROOT not in sys.path:
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -38,294 +37,31 @@ BANNER = r"""
   ==========================================
 """
 
-_orchestrator: Any = None
-_memory: Any = None
-_tool_manager: Any = None
-_monitor: Any = None
-_evaluator: Any = None
-_skill_manager: Any = None
-_knowledge_base: Any = None
 _retail_runtime: Any = None
-_background_tasks: set[asyncio.Task] = set()
-
-
-def _retail_mode() -> bool:
-    """零售模式采用显式开关；关闭时旧客服路径保持不变。"""
-    return os.getenv("RETAIL_MODE", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
-def _project_path(*parts: str) -> pathlib.Path:
-    return pathlib.Path(_ROOT).joinpath(*parts)
-
-
-def _anthropic_cfg() -> Dict[str, Any]:
-    key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("未设置 ANTHROPIC_API_KEY")
-    model = (
-        os.getenv("LLM_MODEL", "").strip()
-        or os.getenv("ANTHROPIC_MODEL", "").strip()
-    )
-    if not model:
-        raise RuntimeError("未设置 LLM_MODEL")
-    cfg: Dict[str, Any] = {"api_key": key, "model": model}
-    base_url = os.getenv("ANTHROPIC_BASE_URL", "").strip()
-    if base_url:
-        cfg["base_url"] = base_url
-    return cfg
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.getenv(name, "").strip()
-    return int(raw) if raw else default
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name, "").strip()
-    return float(raw) if raw else default
-
-
-def _build_knowledge_tooling(
-    cfg: Dict[str, Any],
-    chroma_host: str,
-    chroma_port: int,
-    chroma_path: str,
-):
-    """构造 API 与 CLI 共用的知识检索工具链。"""
-    from mcp_tools.knowledge_base import KnowledgeBase
-    from mcp_tools.tool_manager import MCPToolManager, Tool
-
-    tool_manager = MCPToolManager(
-        api_key=cfg["api_key"],
-        base_url=cfg.get("base_url"),
-        model=cfg["model"],
-    )
-    knowledge_base = KnowledgeBase(
-        chroma_host=chroma_host,
-        chroma_port=chroma_port,
-        chroma_path=chroma_path,
-    )
-
-    def knowledge_fallback(
-        params: Dict[str, Any],
-        context: Optional[Dict[str, Any]],
-        error: str,
-    ) -> List[Dict[str, Any]]:
-        query = params.get("query", "")
-        return [
-            {
-                "title": "知识库降级结果",
-                "content": (
-                    f"知识库暂时不可用，未能完成对“{query}”的语义检索。"
-                    "请稍后重试，或转人工客服确认。"
-                ),
-                "score": 0.0,
-                "fallback": True,
-                "error": error,
-            }
-        ]
-
-    tool_manager.register(
-        Tool(
-            name="knowledge_search",
-            description="搜索知识库（基于 ChromaDB 向量检索）",
-            handler=knowledge_base.search_handler,
-            schema={
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string"},
-                    "top_k": {"type": "integer"},
-                },
-                "required": ["query"],
-            },
-            cache_ttl=300.0,
-            supports_rerank=True,
-            fallback=knowledge_fallback,
-        )
-    )
-    return tool_manager, knowledge_base
-
-
-def _spawn_background(coro) -> None:
-    task = asyncio.create_task(coro)
-    _background_tasks.add(task)
-    task.add_done_callback(_background_done)
-
-
-def _background_done(task: asyncio.Task) -> None:
-    _background_tasks.discard(task)
-    if task.cancelled():
-        return
-    try:
-        error = task.exception()
-    except Exception:
-        return
-    if error:
-        logger.warning(f"后台任务失败: {error}")
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    global _orchestrator, _memory, _tool_manager, _monitor
-    global _evaluator, _skill_manager, _knowledge_base, _retail_runtime
+async def lifespan(_app: FastAPI):
+    from agents.retail_runtime import build_retail_runtime
 
+    global _retail_runtime
     print(BANNER, flush=True)
-    if _retail_mode():
-        from agents.retail_runtime import build_retail_runtime
-
-        try:
-            # 创建并启动整个零售 Agent 系统
-            _retail_runtime = build_retail_runtime()
-            await _retail_runtime.start()
-            _skill_manager = _retail_runtime.skill_manager
-            _tool_manager = _retail_runtime.tool_manager
-            _knowledge_base = _retail_runtime.knowledge_base
-            logger.info(
-                "零售模式已就绪: model=%s db=%s collection=%s budget=%.2f CNY",
-                _retail_runtime.config.model,
-                _retail_runtime.config.db_path,
-                (_retail_runtime.knowledge_base.collection_name
-                 if _retail_runtime.knowledge_base is not None else "disabled"),
-                _retail_runtime.config.budget_cny,
-            )
-            yield
-        finally:
-            if _retail_runtime is not None:
-                await _retail_runtime.close()
-            pending = list(_background_tasks)
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            _retail_runtime = None
-            _tool_manager = None
-            _skill_manager = None
-            _knowledge_base = None
-            logger.info("RetailResolve 零售模式已关闭")
-        return
-
+    runtime = build_retail_runtime()
     try:
-        from agents.agent_orchestrator import AgentOrchestrator
-        from core.skill_loader import SkillManager
-        from evaluation.evaluator import EndToEndEvaluator
-        from memory.conversation_memory import MemoryManager
-        from monitor.performance_monitor import PerformanceMonitor
-        from core.intent_recognizer import IntentRecognizer
-
-        cfg = _anthropic_cfg()
+        await runtime.start()
+        _retail_runtime = runtime
         logger.info(
-            f"模型: {cfg['model']}  base_url: {cfg.get('base_url', '(官方)')}"
+            "零售运行时已就绪: model=%s db=%s collection=%s budget=%.2f CNY",
+            runtime.config.model,
+            runtime.config.db_path,
+            runtime.knowledge_base.collection_name if runtime.knowledge_base is not None else "disabled",
+            runtime.config.budget_cny,
         )
-
-        recognizer = IntentRecognizer(
-            api_key=cfg["api_key"],
-            base_url=cfg.get("base_url"),
-            model=cfg["model"],
-        )
-
-        skills_dir = (os.getenv("ORDERWEAVE_SKILLS_DIR") or os.getenv("ECHOMIND_SKILLS_DIR", "")).strip() or str(
-            _project_path("skills")
-        )
-        _skill_manager = SkillManager(
-            root_dir=skills_dir,
-            max_prompt_chars=_env_int("ORDERWEAVE_SKILLS_MAX_PROMPT_CHARS", _env_int("ECHOMIND_SKILLS_MAX_PROMPT_CHARS", 5000)),
-        )
-        _skill_manager.load()
-
-        redis_url = os.getenv("REDIS_URL", "").strip() or (
-            "redis://:agentecommerce123@127.0.0.1:6380/0"
-        )
-        chroma_host = os.getenv("CHROMA_HOST", "").strip() or "127.0.0.1"
-        chroma_port = _env_int("CHROMA_PORT", 8002)
-        chroma_path = os.getenv("CHROMA_PERSIST_DIRECTORY", "").strip() or str(
-            _project_path("data", "chroma")
-        )
-
-        _memory = MemoryManager(
-            redis_url=redis_url,
-            chroma_host=chroma_host,
-            chroma_port=chroma_port,
-            chroma_path=chroma_path,
-            api_key=cfg["api_key"],
-            base_url=cfg.get("base_url"),
-            model=cfg["model"],
-        )
-
-        _tool_manager, _knowledge_base = _build_knowledge_tooling(
-            cfg, chroma_host, chroma_port, chroma_path
-        )
-        logger.info(
-            f"知识库已加载: {await _knowledge_base.doc_count_async()} 个文档片段"
-        )
-
-        _orchestrator = AgentOrchestrator(
-            api_key=cfg["api_key"],
-            base_url=cfg.get("base_url"),
-            model=cfg["model"],
-            skill_manager=_skill_manager,
-            rag_tool_manager=_tool_manager,
-        )
-
-        monitor_interval = _env_float(
-            "MONITOR_INTERVAL_S",
-            _env_float("MONITOR_INTERVAL", 10.0),
-        )
-        prometheus_port = _env_int(
-            "MONITOR_PROMETHEUS_PORT",
-            _env_int("PROMETHEUS_PORT", 0),
-        ) or None
-        webhook_url = (
-            os.getenv("MONITOR_WEBHOOK_URL", "").strip()
-            or os.getenv("ALERT_WEBHOOK_URL", "").strip()
-            or None
-        )
-        _monitor = PerformanceMonitor(
-            orchestrator=_orchestrator,
-            tool_manager=_tool_manager,
-            interval_s=monitor_interval,
-            webhook_url=webhook_url,
-            prometheus_port=prometheus_port,
-        )
-        await _monitor.start()
-
-        baseline_path = os.getenv("EVAL_BASELINE_PATH", "").strip() or str(
-            _project_path("data", "eval", "baseline.json")
-        )
-        report_dir = os.getenv("EVAL_REPORT_DIR", "").strip() or str(
-            _project_path("data", "eval", "reports")
-        )
-        _evaluator = EndToEndEvaluator(
-            orchestrator=_orchestrator,
-            recognizer=recognizer,
-            api_key=cfg["api_key"],
-            base_url=cfg.get("base_url"),
-            model=cfg["model"],
-            baseline_path=baseline_path,
-            report_dir=report_dir,
-        )
-
-        logger.info("RetailResolve 已就绪")
         yield
     finally:
-        if _monitor is not None:
-            await _monitor.stop()
-        pending = list(_background_tasks)
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        if _memory is not None:
-            await _memory.close()
-
-        _orchestrator = None
-        _memory = None
-        _tool_manager = None
-        _monitor = None
-        _evaluator = None
-        _skill_manager = None
-        _knowledge_base = None
-        logger.info("RetailResolve 已关闭")
+        _retail_runtime = None
+        await runtime.close()
+        logger.info("RetailResolve 零售运行时已关闭")
 
 
 app = FastAPI(
@@ -385,221 +121,109 @@ class RecentToolTracesResponse(BaseModel):
     items: List[Dict[str, Any]] = Field(default_factory=list)
 
 
-class DocInput(BaseModel):
-    title: str
-    content: str
-
-
-class BatchDocInput(BaseModel):
-    documents: List[DocInput]
-
-
-class EvalIntentInput(BaseModel):
-    message: str
-    expected_intent: str
-    context: Optional[Dict[str, Any]] = None
-
-
-class EvalDialogInput(BaseModel):
-    question: Optional[str] = None
-    turns: Optional[List[str]] = None
-    user_id: Optional[str] = None
-    conv_id: Optional[str] = None
-
-
-class EvalRunInput(BaseModel):
-    intent_cases: Optional[List[EvalIntentInput]] = None
-    dialog_cases: Optional[List[EvalDialogInput]] = None
-
-
-def _require_orchestrator() -> None:
-    if _orchestrator is None:
-        raise HTTPException(503, "服务未就绪")
+def _require_runtime():
+    if _retail_runtime is None:
+        raise HTTPException(503, "零售运行时尚未启动")
+    return _retail_runtime
 
 
 @app.get("/health")
 async def health():
-    if _retail_runtime is not None:
-        summary = _retail_runtime.service.summary()
-        body = {
-            "status": "ok",
-            "mode": "retail",
-            "agent_mode": summary.get("agent_mode", _retail_runtime.config.agent_mode),
-            "agents": summary["agent"],
-            "store": _retail_runtime.store.stats(),
-            "budget": _retail_runtime.ledger.summary(),
-            "embedding_model": (_retail_runtime.config.embedding_model
-                                if _retail_runtime.knowledge_base is not None else "disabled"),
-            "retrieval_mode": (_retail_runtime.config.retrieval_mode
-                               if _retail_runtime.knowledge_base is not None else "disabled"),
-            "reranker_model": (_retail_runtime.config.reranker_model
-                               if _retail_runtime.knowledge_base is not None else "disabled"),
-            "retrieval_strategy": getattr(_retail_runtime.config, "retrieval_strategy", "relevance"),
+    runtime = _require_runtime()
+    config = runtime.config
+    summary = runtime.service.summary()
+    body = {
+        "status": "ok",
+        "mode": "retail",
+        "agent_mode": summary.get("agent_mode", config.agent_mode),
+        "agents": summary["agent"],
+        "store": runtime.store.stats(),
+        "budget": runtime.ledger.summary(),
+        "embedding_model": config.embedding_model if runtime.knowledge_base is not None else "disabled",
+        "retrieval_mode": config.retrieval_mode if runtime.knowledge_base is not None else "disabled",
+        "reranker_model": config.reranker_model if runtime.knowledge_base is not None else "disabled",
+        "retrieval_strategy": getattr(config, "retrieval_strategy", "relevance"),
+    }
+    if config.support_enabled:
+        body["support"] = {
+            "enabled": True,
+            "collection": runtime.knowledge_base.collection_name,
+            "language": config.language,
         }
-        if _retail_runtime.config.support_enabled:
-            body["support"] = {
-                "enabled": True,
-                "collection": _retail_runtime.knowledge_base.collection_name,
-                "language": _retail_runtime.config.language,
-            }
-        return body
-    _require_orchestrator()
-    return {"status": "ok", "agents": _orchestrator.get_stats()}
+    return body
 
 
 @app.get("/skills", tags=["Skills"])
 async def skills_summary():
-    if _retail_runtime is not None:
-        library = _retail_runtime.service.skill_library
-        if library is not None:
-            return library.summary()
-        if _skill_manager is None:
-            return {"mode": "inline", "count": 0, "skills": [], "errors": []}
-        summary = _skill_manager.summary()
-        skills = [
-            skill for skill in summary["skills"]
-            if skill["enabled"] and (not skill["agents"] or "retail" in skill["agents"])
-        ]
-        return {**summary, "mode": "inline", "count": len(skills), "skills": skills}
-    if _skill_manager is None:
-        raise HTTPException(503, "Skills 未初始化")
-    return _skill_manager.summary()
+    runtime = _require_runtime()
+    library = runtime.service.skill_library
+    if library is not None:
+        return library.summary()
+    if runtime.skill_manager is None:
+        return {"mode": "inline", "count": 0, "skills": [], "errors": []}
+    summary = runtime.skill_manager.summary()
+    skills = [
+        skill for skill in summary["skills"]
+        if skill["enabled"] and (not skill["agents"] or "retail" in skill["agents"])
+    ]
+    return {**summary, "mode": "inline", "count": len(skills), "skills": skills}
 
 
 @app.post("/skills/reload", tags=["Skills"])
 async def reload_skills():
-    if _skill_manager is None:
+    manager = _require_runtime().skill_manager
+    if manager is None:
         raise HTTPException(503, "Skills 未初始化")
-    _skill_manager.reload()
-    if _orchestrator is not None:
-        _orchestrator.set_skill_manager(_skill_manager)
+    manager.reload()
     return await skills_summary()
 
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
-    if _retail_runtime is not None:
-        conv_id = req.conv_id or str(uuid.uuid4())
-        try:
-            result = await _retail_runtime.service.handle_turn(
-                req.message, req.user_id, conv_id
-            )
-        except ValueError as ex:
-            raise HTTPException(400, str(ex))
-        return ChatResponse(
-            conv_id=conv_id,
-            request_id=result.request_id,
-            response=result.response,
-            intent="retail_support",
-            intent_group="retail",
-            agent_type=result.agent_type.value,
-            agent_types=result.agent_types or [result.agent_type.value],
-            primary_agent=result.primary_agent or result.agent_type.value,
-            supporting_agents=result.supporting_agents,
-            tools_used=result.tools_used,
-            escalated=result.escalated,
-            latency_ms=result.latency_ms,
-            knowledge_used=result.knowledge_hits > 0,
-            entities={},
-            intent_confidence=1.0,
-            intent_source_scores={},
-            support_enabled=result.support_enabled,
-            support_scope=result.support_scope,
-            support_stage=result.support_stage,
-            support_state_error=result.support_state_error,
-            support_context_limit=result.support_context_limit,
-        )
-
-    if _orchestrator is None or _memory is None:
-        raise HTTPException(503, "服务未就绪")
-
-    from agents.agent_orchestrator import Request as OrcRequest
-    from memory.conversation_memory import MsgRole
-
+    runtime = _require_runtime()
     conv_id = req.conv_id or str(uuid.uuid4())
-    mem_ctx = await _memory.get_context(req.user_id, conv_id, query=req.message)
-    history = (
-        [
-            {"role": message.role.value, "content": message.content}
-            for message in mem_ctx.recent_messages[-5:]
-        ]
-        if mem_ctx.recent_messages
-        else None
-    )
-
-    intent_result = await _orchestrator.recognize_intent(
-        req.message, history=history
-    )
-    orch_request = OrcRequest(
-        message=req.message,
-        user_id=req.user_id,
-        conv_id=conv_id,
-        context=mem_ctx.to_prompt_text(),
-        history=history,
-        entities=intent_result.entities,
-        intent=intent_result.intent,
-        intent_group=intent_result.intent_group,
-        urgency=intent_result.urgency,
-        intent_confidence=intent_result.confidence,
-    )
-    result = await _orchestrator.run(orch_request)
-
-    await _memory.add_message(req.user_id, conv_id, MsgRole.USER, req.message)
-    await _memory.add_message(
-        req.user_id, conv_id, MsgRole.ASSISTANT, result.response
-    )
-    _spawn_background(_memory.update_profile(req.user_id, conv_id))
-
+    try:
+        result = await runtime.service.handle_turn(
+            req.message, req.user_id, conv_id
+        )
+    except ValueError as ex:
+        raise HTTPException(400, str(ex)) from ex
     return ChatResponse(
         conv_id=conv_id,
         request_id=result.request_id,
         response=result.response,
-        intent=result.intent.value if result.intent else "other",
-        intent_group=intent_result.intent_group,
+        intent="retail_support",
+        intent_group="retail",
         agent_type=result.agent_type.value,
-        agent_types=[agent.value for agent in result.agent_types],
-        primary_agent=(
-            result.primary_agent.value
-            if result.primary_agent
-            else result.agent_type.value
-        ),
-        supporting_agents=[agent.value for agent in result.supporting_agents],
+        agent_types=result.agent_types or [result.agent_type.value],
+        primary_agent=result.primary_agent or result.agent_type.value,
+        supporting_agents=result.supporting_agents,
         tools_used=result.tools_used,
-        routing_reason=result.routing_reason,
-        routing_confidence=result.routing_confidence,
         escalated=result.escalated,
-        latency_ms=round(result.latency_ms, 1),
+        latency_ms=result.latency_ms,
         knowledge_used=result.knowledge_hits > 0,
-        entities=intent_result.entities,
-        intent_confidence=round(intent_result.confidence, 4),
-        intent_source_scores=intent_result.source_scores,
+        entities={},
+        intent_confidence=1.0,
+        intent_source_scores={},
+        support_enabled=result.support_enabled,
+        support_scope=result.support_scope,
+        support_stage=result.support_stage,
+        support_state_error=result.support_state_error,
+        support_context_limit=result.support_context_limit,
     )
 
 
 @app.get("/monitor")
 async def monitor_summary():
-    if _retail_runtime is not None:
-        summary = _retail_runtime.service.summary()
-        summary["recent_traces"] = _retail_runtime.service.get_recent_tool_traces(
-            limit=20
-        )
-        return summary
-    if _monitor is None:
-        raise HTTPException(503, "服务未就绪")
-    return _monitor.summary()
+    service = _require_runtime().service
+    summary = service.summary()
+    summary["recent_traces"] = service.get_recent_tool_traces(limit=20)
+    return summary
 
 
 @app.get("/trace/tool/{request_id}", response_model=ToolTraceResponse)
 async def get_tool_trace(request_id: str):
-    if _retail_runtime is not None:
-        trace = _retail_runtime.service.get_tool_trace(request_id)
-        return ToolTraceResponse(
-            request_id=request_id,
-            found=trace is not None,
-            trace=trace or {},
-        )
-    _require_orchestrator()
-    trace = _orchestrator.get_tool_trace(request_id)
+    trace = _require_runtime().service.get_tool_trace(request_id)
     return ToolTraceResponse(
         request_id=request_id,
         found=trace is not None,
@@ -609,13 +233,8 @@ async def get_tool_trace(request_id: str):
 
 @app.get("/trace/tools", response_model=RecentToolTracesResponse)
 async def list_recent_tool_traces(limit: int = 20):
-    if _retail_runtime is not None:
-        return RecentToolTracesResponse(
-            items=_retail_runtime.service.get_recent_tool_traces(limit=limit)
-        )
-    _require_orchestrator()
     return RecentToolTracesResponse(
-        items=_orchestrator.get_recent_tool_traces(limit=limit)
+        items=_require_runtime().service.get_recent_tool_traces(limit=limit)
     )
 
 
@@ -626,195 +245,56 @@ async def prometheus_metrics():
 
 @app.post("/search")
 async def search(query: str, top_k: int = 5):
-    extra = {}
-    if _retail_runtime is not None:
-        top_k = max(1, min(int(top_k), 10))
-        from agents.retail_tools import retail_evidence_applicable
-        from agents.retail_support import analyze_message, build_support_packet
-        packet = None
-        if _retail_runtime.config.support_enabled:
-            analysis = analyze_message(query, None, None, False)
-            packet = build_support_packet(None, analysis, query, 0, None, [])
-        extra = {
-            "item_filter": lambda item: retail_evidence_applicable(item, packet, query),
-            # 独立搜索保留原候选数；会话支持工具的20条预算由工具适配器控制。
-            "expand_filtered_recall": False,
-        }
-        if getattr(_tool_manager, "retrieval_strategy", "relevance") != "relevance":
-            extra.update(original_query=query, coverage_context=packet)
-    if _tool_manager is None:
-        raise HTTPException(503, "服务未就绪")
-    result = await _tool_manager.search_with_rewrite(
-        "knowledge_search", query, top_k=top_k, **extra
-    )
-    return {
-        "query": query,
-        "results": result.data,
-        "reranked": result.reranked,
+    from agents.retail_support import analyze_message, build_support_packet
+    from agents.retail_tools import retail_evidence_applicable
+
+    runtime = _require_runtime()
+    manager = runtime.tool_manager
+    if manager is None:
+        raise HTTPException(503, "零售知识查询未启用")
+    top_k = max(1, min(int(top_k), 10))
+    packet = None
+    if runtime.config.support_enabled:
+        analysis = analyze_message(query, None, None, False)
+        packet = build_support_packet(None, analysis, query, 0, None, [])
+    extra = {
+        "item_filter": lambda item: retail_evidence_applicable(item, packet, query),
+        # 与会话检索保持相同的候选限制。
+        "expand_filtered_recall": False,
     }
-
-
-@app.post("/knowledge/add", tags=["知识库"])
-async def add_knowledge(body: BatchDocInput):
-    if _retail_runtime is not None:
-        raise HTTPException(
-            409, "零售模式使用冻结知识集合，禁止在线导入或修改"
-        )
-    if _knowledge_base is None:
-        raise HTTPException(503, "知识库未初始化")
-    count = await _knowledge_base.add_documents_async(
-        [
-            {"title": document.title, "content": document.content}
-            for document in body.documents
-        ]
-    )
-    total = await _knowledge_base.doc_count_async()
-    return {
-        "message": f"成功导入 {count} 个文档片段",
-        "added_chunks": count,
-        "total_chunks": total,
-    }
-
-
-@app.post("/knowledge/upload", tags=["知识库"])
-async def upload_knowledge(file: UploadFile = File(...)):
-    if _retail_runtime is not None:
-        raise HTTPException(
-            409, "零售模式使用冻结知识集合，禁止在线导入或修改"
-        )
-    if _knowledge_base is None:
-        raise HTTPException(503, "知识库未初始化")
-
-    content = await file.read()
-    if len(content) > 10 * 1024 * 1024:
-        raise HTTPException(413, "文件大小超过 10MB 限制")
-
-    text = content.decode("utf-8", errors="ignore")
-    filename = file.filename or "unknown"
-
-    if filename.lower().endswith(".json"):
-        try:
-            documents = json.loads(text)
-        except json.JSONDecodeError as ex:
-            raise HTTPException(400, f"JSON 解析失败: {ex}")
-        if not isinstance(documents, list) or not all(
-            isinstance(item, dict)
-            and isinstance(item.get("title"), str)
-            and isinstance(item.get("content"), str)
-            for item in documents
-        ):
-            raise HTTPException(
-                400,
-                "JSON 文件应为数组格式: [{title, content}, ...]",
-            )
-    else:
-        title = filename.rsplit(".", 1)[0] if "." in filename else filename
-        documents = [{"title": title, "content": text}]
-
-    count = await _knowledge_base.add_documents_async(documents)
-    total = await _knowledge_base.doc_count_async()
-    return {
-        "message": f"文件 {filename} 导入成功",
-        "added_chunks": count,
-        "total_chunks": total,
-    }
+    if getattr(manager, "retrieval_strategy", "relevance") != "relevance":
+        extra.update(original_query=query, coverage_context=packet)
+    result = await manager.search_with_rewrite("knowledge_search", query, top_k=top_k, **extra)
+    return {"query": query, "results": result.data, "reranked": result.reranked}
 
 
 @app.get("/knowledge/stats", tags=["知识库"])
 async def knowledge_stats():
-    if _knowledge_base is None:
+    runtime = _require_runtime()
+    knowledge = runtime.knowledge_base
+    if knowledge is None:
         raise HTTPException(503, "知识库未初始化")
-    total = await _knowledge_base.doc_count_async()
-    if _retail_runtime is not None:
-        config = _retail_runtime.config
-        if not config.support_enabled:
-            return {
-                "total_chunks": total,
-                "collection": _knowledge_base.collection_name,
-                "embedding_model": config.embedding_model,
-                "retrieval_mode": config.retrieval_mode,
-                "reranker_model": config.reranker_model,
-                "frozen": True,
-                "mode": "retail",
-            }
-        return {
-            "total_chunks": total,
-            "collection": _knowledge_base.collection_name,
-            "embedding_model": config.embedding_model,
-            "retrieval_mode": config.retrieval_mode,
-            "reranker_model": config.reranker_model,
-            "frozen": True,
-            "mode": "retail",
-            "support_enabled": True,
-            "support_material": "project_authored_sandbox",
-        }
-    return {"total_chunks": total}
-
-
-@app.post("/eval/run")
-async def run_eval(body: Optional[EvalRunInput] = None):
-    if _retail_runtime is not None:
-        raise HTTPException(
-            409, "零售模式不运行旧评测、模型用户模拟器或付费 Judge"
-        )
-    if _evaluator is None:
-        raise HTTPException(503, "服务未就绪")
-
-    from evaluation.evaluator import (
-        DEFAULT_DIALOG_CASES,
-        DEFAULT_INTENT_CASES,
-        IntentTestCase,
-    )
-
-    if body and body.intent_cases is not None:
-        intent_cases = [
-            IntentTestCase(
-                message=case.message,
-                expected_intent=case.expected_intent,
-                context=case.context,
-            )
-            for case in body.intent_cases
-        ]
-    else:
-        intent_cases = DEFAULT_INTENT_CASES
-
-    if body and body.dialog_cases is not None:
-        dialog_cases = [
-            case.model_dump(exclude_none=True) for case in body.dialog_cases
-        ]
-    else:
-        dialog_cases = DEFAULT_DIALOG_CASES
-
-    report = await _evaluator.run(
-        intent_cases=intent_cases,
-        dialog_cases=dialog_cases,
-    )
-    return {
-        "pass_rate": report.pass_rate,
-        "total": report.total,
-        "passed": report.passed,
-        "grader_errors": report.grader_errors,
-        "judge_summary": report.judge_summary,
-        "avg_scores": report.avg_scores,
-        "regressions": report.regressions,
-        "recommendations": report.recommendations,
-        "results": [
-            {
-                "test_id": result.test_id,
-                "passed": result.passed,
-                "scores": result.scores,
-                "detail": result.detail,
-                "metadata": result.metadata,
-            }
-            for result in report.results
-        ],
+    config = runtime.config
+    result = {
+        "total_chunks": await knowledge.doc_count_async(),
+        "collection": knowledge.collection_name,
+        "embedding_model": config.embedding_model,
+        "retrieval_mode": config.retrieval_mode,
+        "reranker_model": config.reranker_model,
+        "frozen": True,
+        "mode": "retail",
     }
+    if config.support_enabled:
+        result.update(support_enabled=True, support_material="project_authored_sandbox")
+    return result
 
 
-async def _retail_cli() -> None:
+async def _cli() -> None:
     """零售模式 CLI；与 API 共用 RetailService 和同一账本。"""
     from agents.retail_runtime import build_retail_runtime
 
+    print(BANNER)
+    print("RetailResolve CLI · 输入 quit 退出\n")
     runtime = build_retail_runtime()
     user_id = os.getenv("RETAIL_CLIENT_USER", "").strip() or "cli_user"
     conv_id = os.getenv("RETAIL_CONV_ID", "").strip() or str(uuid.uuid4())
@@ -845,105 +325,6 @@ async def _retail_cli() -> None:
             print(f"\nRetailResolve [retail:{roles}]: {result.response}\n")
     finally:
         await runtime.close()
-
-
-async def _cli() -> None:
-    print(BANNER)
-    print("RetailResolve CLI — 输入 quit 退出\n")
-
-    if _retail_mode():
-        await _retail_cli()
-        return
-
-    from agents.agent_orchestrator import AgentOrchestrator, Request
-    from core.skill_loader import SkillManager
-    from memory.conversation_memory import MemoryManager, MsgRole
-
-    cfg = _anthropic_cfg()
-    skills_dir = (os.getenv("ORDERWEAVE_SKILLS_DIR") or os.getenv("ECHOMIND_SKILLS_DIR", "")).strip() or str(
-        _project_path("skills")
-    )
-    skill_manager = SkillManager(
-        root_dir=skills_dir,
-        max_prompt_chars=_env_int("ORDERWEAVE_SKILLS_MAX_PROMPT_CHARS", _env_int("ECHOMIND_SKILLS_MAX_PROMPT_CHARS", 5000)),
-    )
-    skill_manager.load()
-
-    redis_url = os.getenv("REDIS_URL", "").strip() or (
-        "redis://:agentecommerce123@127.0.0.1:6380/0"
-    )
-    chroma_host = os.getenv("CHROMA_HOST", "").strip() or "127.0.0.1"
-    chroma_port = _env_int("CHROMA_PORT", 8002)
-    chroma_path = os.getenv("CHROMA_PERSIST_DIRECTORY", "").strip() or str(
-        _project_path("data", "chroma")
-    )
-    # CLI 需要与 API 相同的知识链，否则手工验证时工具调用会静默
-    # 退化为“找不到工具”。
-    tool_manager, _knowledge_base = _build_knowledge_tooling(
-        cfg, chroma_host, chroma_port, chroma_path
-    )
-
-    orchestrator = AgentOrchestrator(
-        api_key=cfg["api_key"],
-        base_url=cfg.get("base_url"),
-        model=cfg["model"],
-        skill_manager=skill_manager,
-        rag_tool_manager=tool_manager,
-    )
-    memory = MemoryManager(
-        redis_url=redis_url,
-        chroma_host=chroma_host,
-        chroma_port=chroma_port,
-        chroma_path=chroma_path,
-        api_key=cfg["api_key"],
-        base_url=cfg.get("base_url"),
-        model=cfg["model"],
-    )
-
-    user_id, conv_id = "cli_user", str(uuid.uuid4())
-    try:
-        while True:
-            try:
-                message = input("你: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\n再见")
-                break
-            if not message or message.lower() in ("quit", "exit", "退出"):
-                print("再见")
-                break
-
-            context = await memory.get_context(
-                user_id, conv_id, query=message
-            )
-            history = (
-                [
-                    {"role": item.role.value, "content": item.content}
-                    for item in context.recent_messages[-5:]
-                ]
-                if context.recent_messages
-                else None
-            )
-            request = Request(
-                message=message,
-                user_id=user_id,
-                conv_id=conv_id,
-                context=context.to_prompt_text(),
-                history=history,
-            )
-            result = await orchestrator.run(request)
-
-            await memory.add_message(
-                user_id, conv_id, MsgRole.USER, message
-            )
-            await memory.add_message(
-                user_id, conv_id, MsgRole.ASSISTANT, result.response
-            )
-            print(
-                f"\nRetailResolve [{result.agent_type.value}]: "
-                f"{result.response}\n"
-            )
-    finally:
-        await memory.close()
 
 
 if __name__ == "__main__":

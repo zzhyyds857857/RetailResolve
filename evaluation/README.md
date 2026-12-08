@@ -73,6 +73,8 @@ uv run python -m evaluation.harness.run --run-id my-run --report-only
 
 报告给出计划／运行／有效／成功、官方定义的 pass^k、按任务 bootstrap 的 pass^1 95% 区间、写入安全（未展示即写入、重复写入）、按系统／模拟用户／Judge 分列的费用和轮延迟 P50／P95。缺结果的会话计入分母；无效会话不算成功并单列原因。`calibrate.py` 导出断言判定供人工标注并计算 Judge 一致率。
 
+Harness 的 Profile 固定各自的被测配置。legacy-single 与 legacy-multi 都运行零售 LangGraph，使用 window、inline 并关闭 Request Plan 和 Publish Revision。legacy 工作流是独立的零售兼容选项。普通入口的默认值不参与这些 Profile 的装配。Response Guard 由零售服务执行，F0/F1/F2 等专门评测的能力仍以各自快照为准。 [Profile 定义](harness/config.py)
+
 ## τ-retail与官方组件
 
 历史任务来源为[τ²-bench固定提交](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)。已记录的历史能力子集是 13 道零售题，不是全量 τ² 成绩，也不是上面 `tau-core` 命令示例的 14 题分母。不能用仓库历史数字代替新执行。
@@ -166,7 +168,7 @@ Qwen Embedding 和 Reranker 共用独立推理环境。通过 `RETAIL_QWEN_PYTHO
 通过显式配置选择公开的 `retail-knowledge-v2@2.0.0` 和有限 Support。沙箱范围为 Wireless Earbuds（9924732112）的蓝牙发现、配对和连接，建议限于 PAIR-01 至 PAIR-03。下列为质量优先的 R6 验收配置，使用已校验的独立 Qwen 解释器与缓存。
 
 ```bash
-export RETAIL_MODE=true RETAIL_LANGUAGE=zh RETAIL_AGENT_MODE=multi
+export RETAIL_LANGUAGE=zh RETAIL_AGENT_MODE=multi
 export RETAIL_ENABLE_KNOWLEDGE=true RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2
 export RETAIL_SUPPORT_ENABLED=true RETAIL_SEMANTIC_ROUTING=false
 export RETAIL_SUPPORT_COLLECTION=retail-v2-support-sandbox

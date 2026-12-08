@@ -16,6 +16,38 @@ from evaluation.tau_bridge import UserSimulatorBridge
 from evaluation.tau_eval_bridge import EvalBridge
 
 
+@pytest.mark.parametrize(("profile", "agent_mode", "context", "skills", "plan"), [
+    ("legacy-single", "single", "window", "inline", False),
+    ("legacy-multi", "multi", "window", "inline", False),
+    ("plan-multi", "multi", "compiled", "on_demand", True),
+])
+def test_harness_keeps_explicit_retail_profiles(tmp_path, monkeypatch, profile, agent_mode, context, skills, plan):
+    from argparse import Namespace
+
+    from agents import retail_runtime
+    from evaluation.harness.session import run_session
+
+    monkeypatch.setenv("RETAIL_MODE", "false")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
+    monkeypatch.setenv("LLM_MODEL", "scripted")
+
+    class ReachedRuntime(Exception):
+        pass
+
+    def inspect_config(config):
+        assert config.agent_mode == agent_mode
+        assert config.workflow_mode == "langgraph"
+        assert (config.context_mode, config.skill_mode) == (context, skills)
+        assert (config.request_plan, config.publish_revision) == (plan, plan)
+        assert not config.enable_knowledge and not config.support_enabled
+        raise ReachedRuntime
+
+    monkeypatch.setattr(retail_runtime, "build_retail_runtime", inspect_config)
+    with pytest.raises(ReachedRuntime):
+        asyncio.run(run_session(Namespace(case_dir=tmp_path / "case", profile=profile,
+                                          task_id="test", trial=1, run_id="test")))
+
+
 def test_pass_hat_k_matches_tau_definition():
     # 3 次中 2 次成功：pass^1=2/3，pass^2=C(2,2)/C(3,2)=1/3，pass^3=0。
     assert pass_hat_k({"a": 2}, 3, 1) == pytest.approx(2 / 3)

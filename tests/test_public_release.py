@@ -85,6 +85,31 @@ def test_disabled_knowledge_does_not_require_private_assets(tmp_path, monkeypatc
         runtime._build_retail_runtime(replace(config, enable_knowledge=True), None)
 
 
+def test_optional_retail_configuration_without_legacy_switch(monkeypatch):
+    from agents.retail_runtime import RetailRuntimeConfig
+
+    monkeypatch.delenv("RETAIL_MODE", raising=False)
+    for key, value in {
+        "ANTHROPIC_API_KEY": "unused-test-key",
+        "LLM_MODEL": "scripted",
+        "RETAIL_INPUT_CNY_PER_MTOK": "1",
+        "RETAIL_OUTPUT_CNY_PER_MTOK": "1",
+        "RETAIL_LANGUAGE": "zh",
+        "RETAIL_AGENT_MODE": "single",
+        "RETAIL_ENABLE_MEMORY": "true",
+        "RETAIL_ENABLE_KNOWLEDGE": "true",
+        "RETAIL_PROFILE_ENABLED": "true",
+        "RETAIL_TASK_FACTS": "true",
+        "RETAIL_SEMANTIC_ROUTING": "true",
+        "RETAIL_SUPPORT_ENABLED": "true",
+    }.items():
+        monkeypatch.setenv(key, value)
+    config = RetailRuntimeConfig.from_env()
+    assert config.agent_mode == "single"
+    assert config.enable_memory and config.enable_knowledge and config.profile_enabled
+    assert config.task_facts and config.semantic_routing and config.support_enabled
+
+
 def test_skills_use_public_brand_and_keep_legacy_setting_compatible(tmp_path, monkeypatch):
     from core.skill_loader import SkillManager
     monkeypatch.setenv("ORDERWEAVE_SKILLS_DIR", str(tmp_path))

@@ -81,9 +81,14 @@ RETRIEVAL_TOP_K = 5
 _COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
 
 
-def retail_mode_enabled() -> bool:
+def validate_retail_mode() -> None:
+    """在正式入口识别仍指向已退出业务模式的历史配置。"""
     raw = os.getenv("RETAIL_MODE", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    if raw and raw not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            f"RETAIL_MODE={raw!r} 无效。旧通用客服模式已退出，请删除 RETAIL_MODE "
+            "或设为 true。零售单 Agent 使用 RETAIL_AGENT_MODE=single。"
+        )
 
 
 def _env_text(name: str, default: str = "") -> str:
@@ -447,6 +452,7 @@ class RetailRuntimeConfig:
 
     @classmethod
     def from_env(cls) -> "RetailRuntimeConfig":
+        validate_retail_mode()
         api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError("未设置 ANTHROPIC_API_KEY")
@@ -478,10 +484,6 @@ class RetailRuntimeConfig:
         )
         enable_knowledge = _env_bool("RETAIL_ENABLE_KNOWLEDGE", True)
         if support_enabled:
-            if not retail_mode_enabled():
-                raise RuntimeError(
-                    "RETAIL_SUPPORT_ENABLED=true 需要 RETAIL_MODE=true"
-                )
             if language != "zh":
                 raise RuntimeError(
                     "RETAIL_SUPPORT_ENABLED 只支持中文零售 profile（RETAIL_LANGUAGE=zh）"
@@ -984,12 +986,9 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             composer=ResponseComposer(
                 client.for_stage("composer", count_turn=True),
                 config.model,
-                None,
                 language=language,
-                retail_mode=True,
             ),
             language=language,
-            retail_mode=True,
             policy_text=policy_text,
             retail_role_classes={
                 "general": RetailGeneralAgent,
