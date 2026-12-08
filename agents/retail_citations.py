@@ -5,6 +5,7 @@ import re
 
 from agents.retail_tools import retail_v2_evidence_applicable, retail_v2_pairing_question
 from mcp_tools.adaptive_retrieval import adaptive_scope, frozen_evidence, pairing_scope, plan_query
+from mcp_tools.retail_evidence import ground_policy, policy_topic, risky_unverified_claim
 
 _CITATION = re.compile(r"(?<![\w.])RRV2\.[a-z0-9_.-]*", re.I | re.ASCII)
 _SOURCE = re.compile(r"(RRV2\.[A-Z0-9_.-]+)[ \t]*(?:[|,，][ \t]*)?(?:来源|source)[ \t]*[:：][ \t]*([a-z0-9_./-]+)", re.I)
@@ -96,19 +97,42 @@ def protect_citations(text, req, traces, *, role=None, language="zh"):
     matches = [m.group().rstrip(".").upper() for m in _CITATION.finditer(text)]
     action = "default"
     reason = ""
+    allowed = _allowed(req, traces, role) if matches else None
     if matches:
-        allowed = _allowed(req, traces, role)
         if any(key not in allowed for key in matches):
             reason = "unverified_evidence_id"
         for key, claimed in _SOURCE.findall(text):
             row = allowed.get(key.upper().rstrip("."))
             if row and claimed not in {ref.get(field) for ref in row["source_refs"] for field in ("source_id", "path")}:
                 reason = "evidence_source_mismatch"
-    elif not any(t.get("tool_name") in _AUTH_READS and t.get("result_success") is True for t in traces):
+    topic = policy_topic(req.message)
+    if not reason and language != "en" and topic in {"return", "return_method", "cancel", "refund_estimate"}:
+        has_v31_retrieval = any(
+            _knowledge(t) and isinstance(t.get("result"), dict)
+            and "required_groups" in (t["result"].get("retrieval") or {})
+            for t in traces
+        )
+        if has_v31_retrieval or getattr(req, "retail_citation_guard", None):
+            packet = getattr(req, "retail_support", None)
+            plan = plan_query(req.message, packet, technical=role == "technical",
+                              allow_pairing=pairing_scope(packet))
+            grounded = ground_policy(topic, allowed if allowed is not None else _allowed(req, traces, role),
+                                     pairing=plan.pairing)
+            if grounded is not None:
+                if grounded == text:
+                    return grounded, ""
+                return grounded, "policy_grounded" if " [RRV2." in grounded else "policy_evidence_missing"
+    if not reason and (topic == "external_refund" or risky_unverified_claim(text)):
+        action = "refuse_external" if topic == "external_refund" else "default"
+        reason = "unverified_high_risk_claim"
+    if not reason and not matches and not any(
+            t.get("tool_name") in _AUTH_READS and t.get("result_success") is True for t in traces):
         outcomes = [(t.get("result") or {}).get("retrieval") for t in traces
                     if _knowledge(t) and isinstance(t.get("result"), dict)]
         outcomes = [outcome for outcome in outcomes if isinstance(outcome, dict)]
-        if outcomes and all(o.get("evidence_status") == "insufficient" for o in outcomes):
+        if outcomes and all(o.get("evidence_status") in {"insufficient", "unknown"} for o in outcomes) and not any(
+            _knowledge(t) and _valid_result(t) for t in traces
+        ):
             action = outcomes[-1].get("action") or "default"
             reason = "insufficient_evidence"
         elif outcomes and any(_knowledge(t) and _valid_result(t) for t in traces):

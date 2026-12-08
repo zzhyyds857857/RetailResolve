@@ -593,12 +593,17 @@ class RetailService:
             support_record = {**support_record, "v2_pairing_active": False,
                               "suggestions": [], "retrieved_evidence": [], "taken_steps": []}
         support_analyzer = analyze_v2_support_turn if self.support_v2 else analyze_message
+        analyzer_options = {}
+        if self.support_v2 and self.adaptive_rag:
+            from mcp_tools.retail_evidence import policy_topic
+            analyzer_options["policy_only"] = policy_topic(message) in {"return", "return_method", "refund_estimate"}
         analysis = (
             support_analyzer(
                 message,
                 support_record,
                 bound_user_id,
                 has_pending=bool(pending_before),
+                **analyzer_options,
             )
             if self.support_enabled
             else SupportAnalysis()

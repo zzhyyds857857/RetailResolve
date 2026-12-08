@@ -182,6 +182,7 @@ def build_shared_rag_tools(
                 "rerank_candidates", "rerank_status", "initial_count", "candidate_count", "supplement_queries",
                 "supplement_added", "evidence_status", "coverage_is_proxy", "fallback", "selected_missing",
                 "recall_ms", "rerank_ms", "total_ms", "final_ids",
+                "required_groups", "covered_groups", "required_missing",
             ) if key in details}
             visible["tool_query_differs"] = str(args.get("query") or "").strip() not in ("", query)
             live_events.emit("retrieval", "adaptive_rag", **visible)

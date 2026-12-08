@@ -109,3 +109,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 `tests/test_adaptive_rag.py` 覆盖原话、商品切换、条件重排、补检上限、引用伪造与来源。现有 Full Web 专项可加 `P3_FULL_RETRIEVAL=adaptive`，以本机 Chroma、Redis、stdio MCP、SQLite、Qwen 和 SDK MockTransport 比对八轮排障转退货、第二会话隔离、普通商品工具和重排超时恢复。
 
 `evaluation.retail_p3_eval` 的检索结果由真实本地模型生成。P3-R0 的改写响应来自 SDK MockTransport。`evaluation.retail_p3_agent` 使用固定稿件验证发布层，不作为生成模型质量评测。 [独立对照入口](../evaluation/README.md#p3-adaptive-rag)
+
+## P3.1 证据可靠性
+
+新增 tests/test_p31_evidence.py，验证必要组组合、缺组、辅助证据、补检预算、商品切换、实际订单未知、错误政策结论和越权引用。历史 H09 另作两轮永久回归。`evaluation.retail_p31_eval` 使用真实 Qwen 和 Chroma、stdio MCP 与 SQLite，生成由 SDK MockTransport 提供。完整 Full Web 专项另验证 Redis、共享 Worker、超时恢复、确认和交易隔离。 [P3.1 数据集协议](../evaluation/p31_data/manifest.json)

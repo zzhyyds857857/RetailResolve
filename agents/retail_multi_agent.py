@@ -223,6 +223,10 @@ class RetailRoleMixin:
 
     def _tools_for_request(self, req: Request) -> Dict[str, Any]:
         allowed = set(self.retail_allowed_tools) | {"load_skill"}
+        if getattr(req, "retail_citation_guard", None):
+            from mcp_tools.retail_evidence import policy_topic
+            if policy_topic(req.message) in {"return", "return_method", "refund_estimate", "cancel", "external_refund"}:
+                allowed.difference_update(RETAIL_WRITE_TOOLS)
         if not self._is_primary(req):
             allowed &= self._supporting_read_only()
         if self._awaiting_return_order(req):

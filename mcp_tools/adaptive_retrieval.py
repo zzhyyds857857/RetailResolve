@@ -9,6 +9,7 @@ from functools import lru_cache
 
 from mcp_tools.evidence_coverage import SPEC, extract_needs, support_map
 from mcp_tools.hybrid_retrieval import CANDIDATE_K
+from mcp_tools.retail_evidence import EvidenceGroup, needs_order_facts, policy_topic, requirements, unmet
 from mcp_tools.retail_knowledge_v2 import load_corpus
 
 MODE = "adaptive"
@@ -51,6 +52,7 @@ class Plan:
     mixed: bool
     needs: tuple[dict, ...]
     complex: bool
+    required: tuple[EvidenceGroup, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -86,8 +88,11 @@ def _mentions(query: str, alias: str) -> bool:
 
 def product_scope(query: str, packet=None) -> frozenset[str]:
     text = normalize_query(query).casefold()
-    matches = {pid for pid, aliases in _product_aliases().items()
-               if _mentions(text, pid) or any(_mentions(text, alias) for alias in aliases)}
+    def matching(fragment):
+        return {pid for pid, aliases in _product_aliases().items()
+                if _mentions(fragment, pid) or any(_mentions(fragment, alias) for alias in aliases)}
+    current = re.split(r"改问|转问|现在问|这次问|这次想问|现在是", text)[-1]
+    matches = matching(current) or matching(text)
     if not matches and pairing_scope(packet):
         matches.add(_EARBUDS)
     return frozenset(matches)
@@ -106,18 +111,22 @@ def plan_query(original: str, packet=None, *, technical=False, allow_pairing=Fal
     products = product_scope(normalized, packet)
     pairing = (allow_pairing and products == {_EARBUDS} and not _UNKNOWN.search(normalized)
                and (not _CATALOG.search(normalized) or bool(_AMBIGUOUS.search(normalized))))
-    policy = not technical and bool(_POLICY.search(normalized))
+    topic = policy_topic(normalized)
+    policy = not technical and bool(_POLICY.search(normalized) or topic)
     catalog = bool(products and _CATALOG.search(normalized))
     plan_terms = bool(_TRACKING.search(normalized) and re.search(r"解释|是否|属于|字段|意味着", normalized))
     live = bool(_BALANCE.search(normalized) or _TRACKING.search(normalized)
                 or _SETTLEMENT.search(normalized) or _ORDER_LOOKUP.search(normalized))
-    mixed = (plan_terms and bool(re.search(r"查|我的|当前", normalized))
-             or catalog and bool(re.search(r"当前|现在|现价|售价|卖多少|库存", normalized)))
+    order_live = needs_order_facts(normalized, topic) or plan_terms and bool(re.search(r"查|我的|当前", normalized))
+    catalog_live = catalog and bool(re.search(r"现价|售价|卖多少|库存|(?:当前|现在).{0,8}(?:价格|报价|有货|在售)", normalized))
+    mixed = order_live or catalog_live
     if not query or len(query) > MAX_QUERY:
         action = "clarify"
     elif _UNKNOWN.search(normalized) and not (policy and pairing):
         action = "out_of_scope"
-    elif _BALANCE.search(normalized):
+    elif topic == "external_refund":
+        action = "refuse_external"
+    elif _BALANCE.search(normalized) or topic == "actual_amount":
         action = "business_tool"
     elif live and not mixed and not _POLICY_EXPLANATION.search(normalized):
         action = "refuse_external" if _SETTLEMENT.search(normalized) else "business_tool"
@@ -130,8 +139,11 @@ def plan_query(original: str, packet=None, *, technical=False, allow_pairing=Fal
     needs = tuple(extract_needs(normalized, packet if pairing else None))
     # Clause count is based on content, not a single trailing question mark.
     clauses = [part for part in _MULTIPLE.split(normalized) if part.strip()]
+    required = requirements(topic, pairing=pairing, products=products, catalog=catalog,
+                            live=action == "business_tool" or order_live, product_live=catalog_live)
     return Plan(query, products, pairing, action, mixed, needs,
-                len(products) > 1 or len(needs) > 1 or len(clauses) > 1)
+                len(products) > 1 or len(needs) > 1 or len(clauses) > 1 or len(required) > 1,
+                required)
 
 
 def catalog_product_id(item: dict) -> str:
@@ -153,6 +165,21 @@ def _gaps(plan, items):
     products = {catalog_product_id(item) for item in items if item.get("scope") == "public_catalog"}
     missing_products = sorted(plan.products - products) if _CATALOG.search(plan.query) else []
     return [need for need in plan.needs if need["key"] not in covered], missing_products
+
+
+def _select_required(groups, items, top_k):
+    """Reserve slots for required evidence, preferring the existing ranking on ties."""
+    selected = []
+    remaining = tuple(g for g in groups if g.ids)
+    while remaining and len(selected) < top_k:
+        choices = (item for item in items if item not in selected)
+        best = max(choices, key=lambda item: sum(item["evidence_id"] in g.ids for g in remaining),
+                   default=None)
+        if best is None or not any(best["evidence_id"] in g.ids for g in remaining):
+            break
+        selected.append(best)
+        remaining = unmet(remaining, {best["evidence_id"]})
+    return (selected + [item for item in items if item not in selected])[:top_k]
 
 
 def _select(plan, items, top_k):
@@ -178,8 +205,13 @@ async def retrieve_adaptive(plan, recall, score, *, top_k, options=Options()):
                    rerank_calls=0, rerank_candidates=0, rerank_status="skipped",
                    recall_ms=0.0, rerank_ms=0.0, supplement_queries=0, supplement_added=0,
                    coverage_is_proxy=True, evidence_status="insufficient", fallback=[], ranking_ids=[])
+    groups = plan.required if options.coverage else ()
+    details.update(required_groups=[g.key for g in groups], covered_groups=[],
+                   required_missing=[g.key for g in groups])
     top_k = min(CANDIDATE_K, max(1, top_k))
     if not plan.query or len(plan.query) > MAX_QUERY or options.coverage and plan.action != "retrieve":
+        if plan.action in {"clarify", "business_tool"}:
+            details["evidence_status"] = "unknown"
         return [], details
 
     async def fetch(query, k):
@@ -197,18 +229,22 @@ async def retrieve_adaptive(plan, recall, score, *, top_k, options=Options()):
     for item in await fetch(plan.query, CANDIDATE_K):
         pool.setdefault(item["evidence_id"], item)
     details["initial_count"] = len(pool)
+    initial_group_gaps = len(unmet(groups, pool.keys()))
     missing, products = _gaps(plan, list(pool.values())[:top_k])
     details["initial_missing"] = [n["key"] for n in missing] + products
     expansions = []
     if options.expand:
-        if options.coverage:
-            expansions.extend(n["query"] for n in missing)
-            expansions.extend(product for product in products)
         normalized = normalize_query(plan.query)
-        if plan.complex or not pool:
-            expansions.extend(segment.strip() for segment in re.split(r"[；;？?。]", normalized) if segment.strip())
-        if normalized != plan.query:
-            expansions.append(normalized)
+        if groups:
+            expansions.extend(group.query for group in unmet(groups, pool.keys()) if group.query)
+        else:
+            if options.coverage:
+                expansions.extend(n["query"] for n in missing)
+                expansions.extend(product for product in products)
+            if plan.complex or not pool:
+                expansions.extend(segment.strip() for segment in re.split(r"[；;？?。]", normalized) if segment.strip())
+            if normalized != plan.query:
+                expansions.append(normalized)
     tried = {normalize_query(plan.query).casefold()}
     for query in expansions:
         key = normalize_query(query).casefold()
@@ -226,6 +262,7 @@ async def retrieve_adaptive(plan, recall, score, *, top_k, options=Options()):
                 details["supplement_added"] += 1
 
     items = list(pool.values())
+    details["supplement_helped"] = len(unmet(groups, pool.keys())) < initial_group_gaps
     ranks = items[0].get("channel_ranks", {}) if items else {}
     top_agreement = ranks.get("dense") == ranks.get("bm25") == 1
     if options.rerank_limit and len(items) > 1 and (options.force_rerank or plan.complex or not top_agreement):
@@ -243,11 +280,26 @@ async def retrieve_adaptive(plan, recall, score, *, top_k, options=Options()):
         finally:
             details["rerank_ms"] = (time.perf_counter() - now) * 1000
 
-    selected = _select(plan, items, top_k) if options.coverage else items[:top_k]
+    selected = (_select_required(groups, items, top_k) if groups else
+                _select(plan, items, top_k) if options.coverage else items[:top_k])
     missing, products = _gaps(plan, selected)
+    gaps = unmet(groups, {item["evidence_id"] for item in selected})
+    details.update(covered_groups=[g.key for g in groups if g not in gaps],
+                   required_missing=[g.key for g in gaps])
     details.update(candidate_count=len(items), ranking_ids=[i["evidence_id"] for i in items],
                    selected_missing=[n["key"] for n in missing] + products,
                    total_ms=(time.perf_counter() - start) * 1000)
+    if groups:
+        if not gaps:
+            details["evidence_status"] = "complete"
+        elif len(gaps) < len(groups):
+            details["evidence_status"] = "partial"
+        elif not any(group.ids for group in groups):
+            details["evidence_status"] = "unknown"
+            selected = []
+        else:
+            selected = []
+        return selected, details
     if selected:
         corroborated = any(item.get("channel_ranks", {}).get("bm25") for item in selected)
         covered = bool(plan.pairing or plan.products or corroborated
@@ -257,5 +309,5 @@ async def retrieve_adaptive(plan, recall, score, *, top_k, options=Options()):
         elif options.coverage and (missing or products or plan.mixed):
             details["evidence_status"] = "partial"
         else:
-            details["evidence_status"] = "complete"
+            details["evidence_status"] = "unknown" if options.coverage else "complete"
     return selected, details

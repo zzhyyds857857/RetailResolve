@@ -80,3 +80,5 @@ V4 冻结版本在两段中取得 36 个有效槽，包含一个新的 S01.R1 �
 ## Adaptive RAG
 
 Full 默认使用 `relevance`。通过 `RETAIL_RETRIEVAL_STRATEGY=adaptive` 显式启用原话优先检索、有限补检、条件本地重排和引用校验。设置 `RETAIL_ADAPTIVE_RERANK=false` 可独立停用重排。Lite 保持轻量。 [检索设计](docs/RAG_DESIGN.md) · [离线评测](evaluation/README.md#p3-adaptive-rag)
+
+Adaptive 的 P3.1 专项使用必要证据组处理排障转退货咨询，并约束高风险政策解释。 [设计与边界](docs/RAG_DESIGN.md#p31-必要证据与高风险解释)
