@@ -1,15 +1,5 @@
-"""多 Agent 路由与编排。
-
-路由分三层：
-  1. 意图路由：把 IntentCategory 映射到专属 Agent。
-  2. 性能路由：按成功率和延迟选择最佳实例。
-  3. 降级路由：专属 Agent 不可用时退回 GeneralAgent。
-
-复杂请求可并行分派给多个 Agent。升级请求直接产生确定性的交接回复，
-不再调用一次 LLM。
-"""
+"""零售多 Agent 的角色基类、编排和响应合成。"""
 import asyncio
-import inspect
 import json
 import logging
 import os
@@ -24,16 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from anthropic import AsyncAnthropic
 
-from agents.tools import (
-    AgentToolSpec,
-    build_shared_rag_tools,
-    billing_tools,
-    escalation_tools,
-    general_tools,
-    technical_tools,
-    validate_tool_input,
-)
 from agents.agent_loop import LoopError, LoopHook, MethodHook, run_tool_loop
+from agents.tools import AgentToolSpec, validate_tool_input
 from core.intent_recognizer import IntentCategory, IntentRecognizer, UrgencyLevel
 from core.llm_utils import extract_text_content
 from mcp_tools.retail_domain import WRITE_KINDS
@@ -545,163 +527,6 @@ class BaseAgent:
         return any(kw in content for kw in keywords)
 
 
-class GeneralAgent(BaseAgent):
-    agent_type    = AgentType.GENERAL
-    profile = AgentProfile(
-        role="通用客服分诊与首轮接待",
-        mission="快速回答基础问题，澄清不完整需求，并识别是否需要专业 Agent 或人工处理。",
-        workflow=("复述诉求", "判断业务范围", "直接回答或补充必要信息", "给出下一步"),
-        input_contract=("对话历史", "用户画像", "意图与紧急度", "知识库上下文"),
-        output_contract=("先回应核心问题", "信息不足时只询问必要字段", "明确下一步和边界"),
-        handoff_conditions=("涉及权限、资金、隐私或复杂投诉", "用户明确要求人工"),
-        tool_scope=("search_knowledge_base", "inspect_request_context", "suggest_required_fields"),
-        temperature=0.3,
-        # 真实模型会把推理写入输出，900 会在答复中途截断。
-        max_tokens=1600,
-    )
-    system_prompt = (
-        "你是 RetailResolve 兼容模式的通用客服，负责接待、说明、澄清和分流。"
-        "当前无法核实或执行账户、会员和业务后台操作时，说明边界并建议用户使用正式服务渠道。"
-    )
-
-    def _build_role_packet(self, req: Request) -> str:
-        packet = json.loads(super()._build_role_packet(req))
-        packet["triage_targets"] = ["technical", "billing", "escalation"]
-        packet["response_mode"] = "answer_or_clarify"
-        return json.dumps(packet, ensure_ascii=False)
-
-    def get_tools(self) -> Dict[str, AgentToolSpec]:
-        tools = super().get_tools()
-        tools.update(general_tools())
-        return tools
-
-
-class TechnicalAgent(BaseAgent):
-    agent_type    = AgentType.TECHNICAL
-    profile = AgentProfile(
-        role="技术故障诊断与排障",
-        mission="基于错误码、环境和复现信息缩小根因范围，给出低风险、可验证的排查步骤。",
-        workflow=("确认现象", "判断影响范围", "按网络/权限/配置/依赖排查", "给出验证方式", "判断升级条件"),
-        input_contract=("错误码", "问题发生时间", "运行环境", "影响范围", "最近变更", "知识库上下文"),
-        output_contract=("现象复述", "可能原因", "编号排查步骤", "验证结果", "需要补充的信息"),
-        handoff_conditions=("生产大面积不可用", "数据丢失或权限异常", "需要后台日志、数据库或人工操作"),
-        tool_scope=("search_knowledge_base", "lookup_error_code", "build_diagnostic_plan"),
-        temperature=0.1,
-        # 排查步骤较长，1200 会在答复中途截断。
-        max_tokens=2000,
-    )
-    system_prompt = (
-        "你是 RetailResolve 兼容模式的技术客服，解释常见故障和错误码并提供配置排查建议。"
-        "提供可验证的排查步骤。你无法直接查阅后台或修改配置，需要服务方处理时说明原因和下一步。"
-    )
-
-    def _build_role_packet(self, req: Request) -> str:
-        packet = json.loads(super()._build_role_packet(req))
-        packet["diagnostic_fields"] = {
-            "error_codes": req.entities.get("error_code", []),
-            "environment_hint": "请从用户消息和背景中确认设备、系统、版本、网络",
-            "risk_boundary": "不得要求密码、验证码、完整密钥；不得建议破坏性操作",
-        }
-        return json.dumps(packet, ensure_ascii=False)
-
-    def get_tools(self) -> Dict[str, AgentToolSpec]:
-        tools = super().get_tools()
-        tools.update(technical_tools())
-        return tools
-
-
-class BillingAgent(BaseAgent):
-    agent_type    = AgentType.BILLING
-    profile = AgentProfile(
-        role="账单说明与核验字段提示",
-        mission="区分常见资金问题，解释一般规则并说明正式核验及办理渠道。",
-        workflow=("确认账单场景", "收集必要核验字段", "区分订单/实付/退款金额", "说明处理路径与时效", "判断是否升级"),
-        input_contract=("订单号", "金额与币种", "支付时间", "支付渠道", "用户期望", "知识库上下文"),
-        output_contract=("需要核验的信息", "当前可判断内容", "下一步处理路径", "时效边界"),
-        handoff_conditions=("实际退款或补偿", "重复扣款或支付成功但订单未生效", "发票作废/重开", "企业合同或大额订单"),
-        tool_scope=("search_knowledge_base", "check_billing_fields", "compare_amounts"),
-        temperature=0.0,
-        # 核验字段与退款边界说明较长，1100 会在答复中途截断。
-        max_tokens=2000,
-    )
-    system_prompt = (
-        "你是 RetailResolve 兼容模式的账单客服，只做一般解释、澄清与核验字段提示。"
-        "你无法查询实时账单或执行退款、开票、订阅变更及财务审批。需要处理时请用户通过正式渠道核实。"
-    )
-
-    def _build_role_packet(self, req: Request) -> str:
-        packet = json.loads(super()._build_role_packet(req))
-        packet["verification_fields"] = {
-            "order_id": req.entities.get("order_id", []),
-            "amount": req.entities.get("amount", []),
-            "date": req.entities.get("date", []),
-            "missing_fields": [
-                field for field, values in (
-                    ("订单号或交易号", req.entities.get("order_id", [])),
-                    ("支付金额", req.entities.get("amount", [])),
-                ) if not values
-            ],
-            "risk_boundary": "不得承诺退款成功、立即到账或直接修改账单",
-        }
-        return json.dumps(packet, ensure_ascii=False)
-
-    def get_tools(self) -> Dict[str, AgentToolSpec]:
-        tools = super().get_tools()
-        tools.update(billing_tools())
-        return tools
-
-
-class EscalationAgent(BaseAgent):
-    """人工升级节点。
-
-    升级不是普通的问答提示：它产出标准化的交接内容，并阻止其他 Agent
-    凭空编造答案。生产环境可在此接入工单系统、人工队列或 webhook。
-    """
-
-    agent_type = AgentType.ESCALATION
-    profile = AgentProfile(
-        role="人工升级建议与摘要",
-        mission="确认升级原因，整理已知上下文，告知用户下一步，不执行未经授权的业务操作。",
-        workflow=("确认升级原因", "整理已知信息", "标记优先级", "生成交接摘要"),
-        input_contract=("用户消息", "意图", "紧急度", "结构化实体", "对话背景"),
-        output_contract=("升级原因", "已知信息摘要", "还需补充的信息", "保守的后续说明"),
-        handoff_conditions=("用户明确要求人工", "紧急或高风险场景"),
-        tool_scope=("search_knowledge_base", "create_handoff_summary"),
-        temperature=0.0,
-        max_tokens=500,
-    )
-    system_prompt = "你负责 RetailResolve 兼容模式的人工升级建议和摘要。当前仅提供摘要和正式渠道建议。"
-
-    def get_tools(self) -> Dict[str, AgentToolSpec]:
-        tools = super().get_tools()
-        tools.update(escalation_tools())
-        return tools
-
-    async def handle(self, req: Request) -> AgentResponse:
-        t0 = time.monotonic()
-        self.stats.total += 1
-        intent = req.intent.value if req.intent else "unknown"
-        urgency = req.urgency.name if req.urgency else "UNKNOWN"
-        entities = json.dumps(req.entities or {}, ensure_ascii=False)
-        content = (
-            "建议通过相关服务的正式渠道申请人工升级。以下为可供提交的摘要，当前未创建工单或转接真人。\n\n"
-            f"升级原因：意图={intent}，紧急度={urgency}\n"
-            f"已记录信息：{entities}\n"
-            "请勿在摘要中附上密码、短信验证码或完整支付凭证。"
-        )
-        ms = (time.monotonic() - t0) * 1000
-        self.stats.success += 1
-        self.stats.total_ms += ms
-        return AgentResponse(
-            agent_type=self.agent_type,
-            content=content,
-            success=True,
-            latency_ms=ms,
-            escalate=True,
-            tools_used=[],
-        )
-
-
 @dataclass
 class ComposerResult:
     content: str
@@ -725,15 +550,11 @@ class ResponseComposer:
         self,
         client: AsyncAnthropic,
         model: str,
-        skill_manager: Optional[Any] = None,
         language: Optional[str] = None,
-        retail_mode: bool = False,
     ):
         self._client = client
         self._model = model
-        self._skill_manager = skill_manager
         self.language = str(language or "zh").lower()
-        self.retail_mode = bool(retail_mode)
 
     async def compose(self, req: Request, responses: List[AgentResponse]) -> str:
         """保留原有字符串返回入口。"""
@@ -773,7 +594,7 @@ class ResponseComposer:
             )
         # 零售模式下，涉及身份、退货准备／提交或交接的轮次不做二次改写，
         # 直接按主次拼接，避免订单事实、确认内容和交接事实被改述。
-        if self.retail_mode and self._retail_must_skip(req, successful):
+        if self._retail_must_skip(req, successful):
             return ComposerResult(
                 content=self._deterministic_merge(successful),
                 used_llm=False,
@@ -816,30 +637,13 @@ class ResponseComposer:
                 f"用户问题：{req.message}\n"
                 f"候选结果：\n{evidence}"
             )
-        if not self.retail_mode:
-            prompt += ("\n\nRetailResolve 兼容模式只提供说明、澄清和分流。"
-                       "不得声称已核验或已办理尚未接入的业务，也不得声称已转接真人或创建工单。")
-        if self._skill_manager is not None:
-            skill = self._skill_manager.prompt_for(req.message, "general")
-            if skill:
-                prompt += f"\n\n[通用客服输出边界]\n{skill}"
         try:
-            if self.retail_mode:
-                # 零售对照冻结温度与输出预算，不使用环境变量覆盖。
-                response = await self._client.messages.create(
-                    model=self._model,
-                    max_tokens=8192,
-                    temperature=0.1,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-            else:
-                response = await self._client.messages.create(
-                    model=self._model,
-                    # 两个完整 Agent 答复较长时，模型会先输出推理，3000 仍可能只产生 reasoning。
-                    max_tokens=_env_int("ECHOMIND_COMPOSER_MAX_TOKENS", 8192),
-                    temperature=_env_float("ECHOMIND_COMPOSER_TEMPERATURE", 0.1),
-                    messages=[{"role": "user", "content": prompt}],
-                )
+            response = await self._client.messages.create(
+                model=self._model,
+                max_tokens=8192,
+                temperature=0.1,
+                messages=[{"role": "user", "content": prompt}],
+            )
             content = extract_text_content(response.content).strip()
             if content:
                 return ComposerResult(
@@ -892,173 +696,62 @@ class ResponseComposer:
 # ── 编排器 ────────────────────────────────────────────────────────────────────
 
 class AgentOrchestrator:
-    """多 Agent 编排器。
+    """组织 General、Technical、Billing 与 Escalation 的零售执行。"""
 
-    路由层次：
-      1. 意图到 Agent 类型的映射。
-      2. 同一类型有多个实例时，按 routing_score() 选最佳实例。
-      3. 专属 Agent 失败或不可用时退回 GeneralAgent。
-    """
-
-    # 静态的意图到 Agent 路由表。
-    _INTENT_ROUTING: Dict[IntentCategory, AgentType] = {
-        IntentCategory.TECHNICAL:  AgentType.TECHNICAL,
-        IntentCategory.TECHNICAL_LOGIN: AgentType.TECHNICAL,
-        IntentCategory.TECHNICAL_CRASH: AgentType.TECHNICAL,
-        IntentCategory.BILLING:    AgentType.BILLING,
-        IntentCategory.REFUND:     AgentType.BILLING,
-        IntentCategory.INVOICE:    AgentType.BILLING,
-        IntentCategory.PAYMENT_ISSUE: AgentType.BILLING,
-        IntentCategory.ACCOUNT:    AgentType.BILLING,
-        IntentCategory.ACCOUNT_SECURITY: AgentType.BILLING,
-        IntentCategory.ESCALATION: AgentType.ESCALATION,
-        IntentCategory.HUMAN_HANDOFF: AgentType.ESCALATION,
-        # 其余意图默认走 GENERAL。
-    }
-
-    # 专属 Agent 的监控惩罚达到该值时，新请求退回 GeneralAgent。
-    # 默认值与监控模块的严重惩罚上限一致。
     MONITOR_FALLBACK_PENALTY = 0.5
 
     def __init__(
         self,
-        api_key:  Optional[str] = None,
-        base_url: Optional[str] = None,
-        model:    Optional[str] = None,
-        skill_manager: Optional[Any] = None,
-        rag_tool_manager: Optional[Any] = None,
         *,
-        client: Optional[Any] = None,
+        client: Any,
+        model: str,
+        retail_role_classes: Dict[str, type],
         intent_recognizer: Optional[IntentRecognizer] = None,
         composer: Optional[ResponseComposer] = None,
         language: Optional[str] = None,
-        retail_mode: bool = False,
         policy_text: str = "",
-        retail_role_classes: Optional[Dict[str, type]] = None,
         retail_role_clients: Optional[Dict[str, Any]] = None,
         retail_support_enabled: bool = False,
         retail_semantic_router: Optional[Any] = None,
     ):
         if not model:
             raise ValueError("model is required")
-        owns_client = client is None
-        if client is None:
-            if not api_key:
-                raise ValueError("api_key or client is required")
-            kwargs: Dict[str, Any] = {"api_key": api_key}
-            if base_url:
-                kwargs["base_url"] = base_url
-            client = AsyncAnthropic(**kwargs)
-
-        self._client = client
-        self._owns_client = owns_client
-        self._model = model
         self.language = str(language or "zh").lower()
-        self.retail_mode = bool(retail_mode)
-        self.retail_support_enabled = bool(retail_support_enabled and retail_mode)
-        self._retail_semantic_router = retail_semantic_router if retail_mode else None
-        self.policy_text = policy_text
-
-        if intent_recognizer is not None:
-            self._intent_recognizer = intent_recognizer
-        elif self.retail_mode:
-            # 零售对照注入同一预算客户端与语言，避免自建未受控连接。
-            self._intent_recognizer = IntentRecognizer(
-                model=model, client=client, language=self.language
-            )
-        else:
-            self._intent_recognizer = IntentRecognizer(
-                api_key=api_key, base_url=base_url, model=model
-            )
+        self.retail_support_enabled = retail_support_enabled
+        self._retail_semantic_router = retail_semantic_router
+        self._intent_recognizer = intent_recognizer or IntentRecognizer(
+            model=model, client=client, language=self.language
+        )
         if isinstance(self._intent_recognizer, IntentRecognizer):
-            self._intent_recognizer.retail_mode = self.retail_mode
-        self._skill_manager = None if self.retail_mode else skill_manager
-        if composer is not None:
-            self._composer = composer
-        elif self.retail_mode:
-            self._composer = ResponseComposer(
-                client,
-                model,
-                None,
-                language=self.language,
-                retail_mode=True,
-            )
-        else:
-            self._composer = ResponseComposer(client, model, skill_manager)
+            self._intent_recognizer.retail_mode = True
+        self._composer = composer or ResponseComposer(client, model, language=self.language)
         self._shared_tools: Dict[str, AgentToolSpec] = {}
         self._recent_tool_traces = deque(maxlen=_env_int("ECHOMIND_TOOL_TRACE_MAX", 200))
 
-        if self.retail_mode:
-            classes = dict(retail_role_classes or {})
-            required = ("general", "technical", "billing", "escalation")
-            missing = [name for name in required if name not in classes]
-            if missing:
-                raise ValueError(
-                    "零售多 Agent 模式缺少角色类: " + ", ".join(missing)
-                )
-            self._pool = {}
-            for name, agent_type in (
-                ("general", AgentType.GENERAL),
-                ("technical", AgentType.TECHNICAL),
-                ("billing", AgentType.BILLING),
-                ("escalation", AgentType.ESCALATION),
-            ):
-                agent_cls = classes[name]
-                profile = replace(
-                    agent_cls.profile,
-                    model=None,
-                    temperature=0.1,
-                    max_tokens=2048,
-                )
-                role_client = (retail_role_clients or {}).get(name, client)
-                self._pool[agent_type] = [
-                    agent_cls(
-                        role_client,
-                        model,
-                        profile=profile,
-                        language=self.language,
-                        policy_text=self.policy_text,
-                        support_enabled=self.retail_support_enabled,
-                    )
-                ]
-            # 零售模式的工具由运行时经 MCP 发现后统一注入。
-            self.set_shared_tools({})
-            return
-
-        # Agent 池：每种类型可包含多个实例以支持横向扩展。
-        self._pool: Dict[AgentType, List[BaseAgent]] = {
-            AgentType.GENERAL: [self._make_agent(GeneralAgent, client, model, skill_manager)],
-            AgentType.TECHNICAL: [self._make_agent(TechnicalAgent, client, model, skill_manager)],
-            AgentType.BILLING: [self._make_agent(BillingAgent, client, model, skill_manager)],
-            AgentType.ESCALATION: [self._make_agent(EscalationAgent, client, model, skill_manager)],
+        role_names = {
+            "general": AgentType.GENERAL,
+            "technical": AgentType.TECHNICAL,
+            "billing": AgentType.BILLING,
+            "escalation": AgentType.ESCALATION,
         }
-        self.set_shared_tools(build_shared_rag_tools(rag_tool_manager))
-
-    @staticmethod
-    def _make_agent(
-        agent_cls: type[BaseAgent],
-        client: AsyncAnthropic,
-        default_model: str,
-        skill_manager: Optional[Any],
-    ) -> BaseAgent:
-        """创建角色 Agent，允许通过环境变量覆盖其模型。
-
-        可用更强的模型服务专属角色，而通用接待使用更快的模型；
-        升级节点不调用 LLM。
-        """
-        profile = agent_cls.profile
-        env_name = f"ECHOMIND_{agent_cls.agent_type.value.upper()}_MODEL"
-        model = os.getenv(env_name, "").strip() or profile.model
-        configured_profile = replace(profile, model=model) if model else profile
-        return agent_cls(client, default_model, skill_manager, profile=configured_profile)
-
-    def set_skill_manager(self, skill_manager: Optional[Any]) -> None:
-        """运行时重载后替换 SkillManager 引用。"""
-        self._skill_manager = skill_manager
-        self._composer._skill_manager = skill_manager
-        for agents in self._pool.values():
-            for agent in agents:
-                agent._skill_manager = skill_manager
+        missing = [name for name in role_names if name not in retail_role_classes]
+        if missing:
+            raise ValueError("零售多 Agent 模式缺少角色类: " + ", ".join(missing))
+        self._pool: Dict[AgentType, List[BaseAgent]] = {}
+        role_clients = retail_role_clients or {}
+        for name, agent_type in role_names.items():
+            agent_cls = retail_role_classes[name]
+            profile = replace(agent_cls.profile, model=None, temperature=0.1, max_tokens=2048)
+            self._pool[agent_type] = [
+                agent_cls(
+                    role_clients.get(name, client),
+                    model,
+                    profile=profile,
+                    language=self.language,
+                    policy_text=policy_text,
+                    support_enabled=retail_support_enabled,
+                )
+            ]
 
     def set_shared_tools(self, tools: Optional[Dict[str, AgentToolSpec]]) -> None:
         """更新所有 Agent 共用的工具白名单。"""
@@ -1071,17 +764,6 @@ class AgentOrchestrator:
     def shared_tools(self) -> Dict[str, AgentToolSpec]:
         """返回当前共享工具的快照，供外层包装器报告能力范围。"""
         return dict(self._shared_tools)
-
-    async def aclose(self) -> None:
-        """只关闭编排器自己创建的客户端；注入连接由调用方负责。"""
-        if not self._owns_client:
-            return
-        closer = getattr(self._client, "close", None)
-        if closer is None:
-            return
-        result = closer()
-        if hasattr(result, "__await__"):
-            await result
 
     async def recognize_intent(
         self,
@@ -1136,10 +818,9 @@ class AgentOrchestrator:
     async def prepare_route(self, req: Request):
         """识别并选择原有角色；澄清结果不执行角色。"""
         t0 = time.monotonic()
-        retail_mode = bool(getattr(self, "retail_mode", False))
         language = str(getattr(self, "language", "zh"))
         pending_reply = False
-        if retail_mode and req.retail_pending:
+        if req.retail_pending:
             from agents.retail_support import analyze_message
             from mcp_tools.retail_store import evaluate_confirmation
             action = ((req.retail_support or {}).get("return_flow") or {}).get("action")
@@ -1164,10 +845,10 @@ class AgentOrchestrator:
                 req.intent_confidence = 1.0
                 req.retail_routing = {"path": "rule", "reason": "pending", "encoder_calls": 0}
             else:
-                intent_result = await self._retail_selective_intent(req) if retail_mode else None
+                intent_result = await self._retail_selective_intent(req)
                 if intent_result is None:
                     recognition_history = req.history
-                    if retail_mode and getattr(self, "_retail_semantic_router", None) is not None and language == "zh":
+                    if getattr(self, "_retail_semantic_router", None) is not None and language == "zh":
                         # 状态标明服务端来源并进入原识别缓存键，不能冒作用户确认。
                         recognition_history = list((req.history or [])[-2:]) + [{
                             "role": "system",
@@ -1189,9 +870,9 @@ class AgentOrchestrator:
 
         if self._needs_clarification(req):
             # 零售会话已有身份或对话上下文时，单句低置信度不代表需求不明，交给 General 结合上下文判断。
-            if retail_mode and (getattr(req, "retail_user_id", None) or req.history):
+            if getattr(req, "retail_user_id", None) or req.history:
                 pass
-            elif retail_mode and (self._support_routing(req) is not None or self._information_followup(req)):
+            elif self._support_routing(req) is not None or self._information_followup(req):
                 # 支持范围的澄清由 General 结合 Host 上下文完成，避免通用
                 # 低置信度分支先截断用户已说明的耳机问题。
                 pass
@@ -1202,7 +883,7 @@ class AgentOrchestrator:
                         "I cannot tell which issue you want to handle yet. Please "
                         "clarify whether it is about an order or delivery, a return "
                         "or billing issue, account details, or a technical problem."
-                        if retail_mode and language == "en"
+                        if language == "en"
                         else "我还不能确定您要处理的是哪类问题。请补充一下是订单物流、退款账单、账户资料，还是技术故障？"
                     ),
                     agent_type=AgentType.GENERAL,
@@ -1215,7 +896,7 @@ class AgentOrchestrator:
                     routing_confidence=req.intent_confidence,
                 )
                 previous = [h.get("content", "") for h in (req.history or []) if h.get("role") == "assistant"]
-                if retail_mode and result.response in previous:
+                if result.response in previous:
                     result.response = ("I still need your request and identification details together to continue. "
                         "Please state what you want to do and provide your email, or full name and zip code. "
                         "You may also ask for a human. No business action was taken."
@@ -1234,8 +915,7 @@ class AgentOrchestrator:
             "support_user_requested_human_handoff",
         }
         if (
-            retail_mode
-            and pending_reply
+            pending_reply
             and req.intent not in (
                 IntentCategory.ESCALATION,
                 IntentCategory.HUMAN_HANDOFF,
@@ -1255,8 +935,7 @@ class AgentOrchestrator:
                 confidence=1.0,
             )
         if (
-            retail_mode
-            and decision.primary_agent == AgentType.ESCALATION
+            decision.primary_agent == AgentType.ESCALATION
             and any(not g.get("nudged") for g in getattr(req, "retail_plan", None) or [])
             and self._pool.get(AgentType.BILLING)
         ):
@@ -1268,8 +947,7 @@ class AgentOrchestrator:
                 reason="handoff_request_with_open_items",
                 confidence=1.0,
             )
-        if retail_mode:
-            req.retail_primary = decision.primary_agent.value
+        req.retail_primary = decision.primary_agent.value
         return decision
 
     async def _retail_selective_intent(self, req):
@@ -1309,19 +987,7 @@ class AgentOrchestrator:
 
     def finish_single(self, req, decision, response, t0):
         """单角色结果沿用原升级核验与轨迹。"""
-        retail_mode = bool(getattr(self, "retail_mode", False))
-        # 3. 检查升级。零售模式只认实际记录成功的 MCP 交接。
-        if retail_mode:
-            escalated = self._escalation_recorded([response])
-        else:
-            escalated = False
-            if response.escalate or req.urgency == UrgencyLevel.CRITICAL or req.intent in (
-                IntentCategory.ESCALATION,
-                IntentCategory.HUMAN_HANDOFF,
-            ):
-                escalated = True
-                logger.warning(f"请求 {req.request_id} 触发升级: urgency={req.urgency}")
-                # 生产环境：在此创建工单并通知人工客服。
+        escalated = self._escalation_recorded([response])
 
         result = OrchestratorResult(
             request_id=req.request_id,
@@ -1348,63 +1014,40 @@ class AgentOrchestrator:
     async def run_parallel(self, req: Request, decision: RoutingDecision) -> OrchestratorResult:
         """分派给多个 Agent 并合并响应。"""
         t0 = time.monotonic()
-        agent_types = decision.agent_types
-        retail_mode = bool(getattr(self, "retail_mode", False))
-        if retail_mode:
-            # 零售模式串行执行：辅助角色只读并先完成，主执行者最后执行，
-            # 避免同一请求内的写入与辅助读取并行交互。
-            supporting = [
-                at for at in decision.supporting_agents if at != decision.primary_agent
-            ][:2]
-            req.retail_primary = decision.primary_agent.value
-            supporting_responses = [
-                await self._execute(req, at) for at in supporting
-            ]
-            if getattr(self, "retail_support_enabled", False):
-                from agents.retail_support import merge_role_handoff
+        # 零售模式串行执行：辅助角色只读并先完成，主执行者最后执行，
+        # 避免同一请求内的写入与辅助读取并行交互。
+        supporting = [
+            at for at in decision.supporting_agents if at != decision.primary_agent
+        ][:2]
+        req.retail_primary = decision.primary_agent.value
+        supporting_responses = [
+            await self._execute(req, at) for at in supporting
+        ]
+        if getattr(self, "retail_support_enabled", False):
+            from agents.retail_support import merge_role_handoff
 
-                for agent_type, response in zip(supporting, supporting_responses):
-                    req.retail_support = merge_role_handoff(
-                        req.retail_support,
-                        agent_type.value,
-                        decision.primary_agent.value,
-                        req.turn,
-                        response,
-                    )
-            primary_response = await self._execute(req, decision.primary_agent)
-            valid_responses = supporting_responses + [primary_response]
-            # Composer 以主角色结论为主，辅助内容附后。
-            ordered_responses = [primary_response] + supporting_responses
-        else:
-            tasks = [self._execute(req, at) for at in agent_types]
-            responses = await asyncio.gather(*tasks, return_exceptions=True)
-            valid_responses = [r for r in responses if isinstance(r, AgentResponse)]
-            ordered_responses = valid_responses
-            primary_response = next(
-                (
-                    r for r in valid_responses
-                    if r.agent_type == decision.primary_agent
-                ),
-                None,
-            )
-
+            for agent_type, response in zip(supporting, supporting_responses):
+                req.retail_support = merge_role_handoff(
+                    req.retail_support,
+                    agent_type.value,
+                    decision.primary_agent.value,
+                    req.turn,
+                    response,
+                )
+        primary_response = await self._execute(req, decision.primary_agent)
+        valid_responses = supporting_responses + [primary_response]
+        # Composer 以主角色结论为主，辅助内容附后。
+        ordered_responses = [primary_response] + supporting_responses
         return await self.finish_parallel(
             req, decision, valid_responses, ordered_responses, primary_response, t0
         )
 
     async def finish_parallel(self, req, decision, valid_responses, ordered_responses, primary_response, t0):
         """共享主辅结果合成；角色工作图与原调度保持同一口径。"""
-        retail_mode = bool(getattr(self, "retail_mode", False))
         agent_types = decision.agent_types
         composer_result = await self._compose(req, ordered_responses)
         combined = composer_result.content
-        if retail_mode:
-            escalated = self._escalation_recorded(valid_responses)
-        else:
-            escalated = any(
-                isinstance(r, AgentResponse) and r.escalate
-                for r in valid_responses
-            )
+        escalated = self._escalation_recorded(valid_responses)
         tools_used = list(dict.fromkeys(
             tool_name
             for response in valid_responses
@@ -1441,7 +1084,7 @@ class AgentOrchestrator:
             routing_confidence=decision.confidence,
             success=(
                 bool(primary_response.success)
-                if retail_mode and primary_response is not None
+                if primary_response is not None
                 else True
             ),
             fallback_used=any(r.fallback_used for r in valid_responses),
@@ -1493,19 +1136,6 @@ class AgentOrchestrator:
         }
 
     # ── 路由 ──────────────────────────────────────────────────────────────────
-
-    def _route(self, intent: Optional[IntentCategory], urgency: Optional[UrgencyLevel]) -> AgentType:
-        """三层路由：意图映射、紧急度覆盖，最后回退到 GENERAL。"""
-        if urgency == UrgencyLevel.CRITICAL:
-            return AgentType.ESCALATION
-
-        if intent and intent in self._INTENT_ROUTING:
-            target = self._INTENT_ROUTING[intent]
-            # 仅当目标类型存在可用实例时才使用它。
-            if target in self._pool and self._pool[target]:
-                return target
-
-        return AgentType.GENERAL
 
     def _support_routing(self, req: Request) -> Optional[RoutingDecision]:
         """有限支持模式由 Host 按当前诉求选择下一步，不扩成固定流水线。"""
@@ -1641,14 +1271,6 @@ class AgentOrchestrator:
         协作 Agent，表达“主处理加辅助诊断”的关系，避免把命中的每个
         关键词都不分优先级地拼在一起。
         """
-        # 零售政策只在用户要求人工或请求超出能力时转人工；紧急程度不构成转人工理由。
-        if req.urgency == UrgencyLevel.CRITICAL and not getattr(self, "retail_mode", False):
-            return RoutingDecision(
-                primary_agent=AgentType.ESCALATION,
-                reason="紧急度为 CRITICAL，触发升级路由",
-                confidence=1.0,
-            )
-
         if req.intent in (IntentCategory.ESCALATION, IntentCategory.HUMAN_HANDOFF):
             return RoutingDecision(
                 primary_agent=AgentType.ESCALATION,
@@ -1656,57 +1278,7 @@ class AgentOrchestrator:
                 confidence=max(req.intent_confidence, 0.8),
             )
 
-        if getattr(self, "retail_mode", False):
-            return self._retail_default_route(req)
-
-        scores = self._domain_scores(req)
-        degraded_agents = {
-            agent_type
-            for agent_type in (AgentType.TECHNICAL, AgentType.BILLING)
-            if scores.get(agent_type, 0.0) > 0 and self._monitor_degraded(agent_type)
-        }
-        available_scores = {
-            agent_type: score
-            for agent_type, score in scores.items()
-            if agent_type == AgentType.GENERAL
-            or (self._pool.get(agent_type) and agent_type not in degraded_agents)
-        }
-        if not available_scores:
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                reason="无可用专属 Agent，降级到 GeneralAgent",
-                confidence=0.1,
-            )
-
-        ordered = sorted(available_scores.items(), key=lambda item: item[1], reverse=True)
-        primary_agent, primary_score = ordered[0]
-
-        collaboration_targets = self._collaboration_targets(req)
-        supporting_agents = [
-            agent_type
-            for agent_type in collaboration_targets
-            if agent_type != primary_agent and agent_type in available_scores
-        ]
-
-        if not supporting_agents:
-            supporting_agents = [
-                agent_type
-                for agent_type, score in ordered[1:]
-                if agent_type != AgentType.GENERAL
-                and score >= 0.45
-                and score >= primary_score * 0.55
-            ]
-
-        reason = self._routing_reason(req, available_scores, primary_agent, supporting_agents)
-        if degraded_agents:
-            degraded_text = ", ".join(sorted(agent.value for agent in degraded_agents))
-            reason += f", monitor_fallback=[{degraded_text}]"
-        return RoutingDecision(
-            primary_agent=primary_agent,
-            supporting_agents=supporting_agents,
-            reason=reason,
-            confidence=round(min(primary_score, 1.0), 3),
-        )
+        return self._retail_default_route(req)
 
     def _retail_default_route(self, req: Request) -> RoutingDecision:
         """Select a role by retail responsibilities after intent recognition."""
@@ -1730,133 +1302,6 @@ class AgentOrchestrator:
                 reason = f"{reason}, monitor_fallback=[{role.value}]"
                 role = AgentType.GENERAL
         return RoutingDecision(primary_agent=role, reason=reason, confidence=req.intent_confidence)
-
-    def _domain_scores(self, req: Request) -> Dict[AgentType, float]:
-        """根据意图、关键词和实体为各领域 Agent 打分。"""
-        msg = req.message.lower()
-        scores = {
-            AgentType.GENERAL: 0.1,
-            AgentType.TECHNICAL: 0.0,
-            AgentType.BILLING: 0.0,
-        }
-
-        if req.intent in (
-            IntentCategory.QUERY,
-            IntentCategory.ORDER_STATUS,
-            IntentCategory.LOGISTICS,
-            IntentCategory.REQUEST,
-            IntentCategory.COMPLAINT,
-            IntentCategory.GREETING,
-            IntentCategory.FEEDBACK,
-            IntentCategory.OTHER,
-        ):
-            scores[AgentType.GENERAL] += 0.55
-
-        if req.intent in (
-            IntentCategory.TECHNICAL,
-            IntentCategory.TECHNICAL_LOGIN,
-            IntentCategory.TECHNICAL_CRASH,
-        ):
-            scores[AgentType.TECHNICAL] += 0.75
-
-        if req.intent in (
-            IntentCategory.BILLING,
-            IntentCategory.ACCOUNT,
-            IntentCategory.ACCOUNT_SECURITY,
-            IntentCategory.REFUND,
-            IntentCategory.INVOICE,
-            IntentCategory.PAYMENT_ISSUE,
-        ):
-            scores[AgentType.BILLING] += 0.75
-
-        technical_kws = [
-            "崩溃", "报错", "error", "crash", "无法登录", "登录失败", "500",
-            "401", "验证码", "bug", "technical", "login",
-        ]
-        billing_kws = [
-            "退款", "退货", "扣款", "发票", "账单", "支付", "订阅", "refund",
-            "invoice", "多扣", "return", "charged", "payment", "billing",
-            "price", "amount", "gift card",
-        ]
-        general_kws = [
-            "订单", "物流", "快递", "配送", "会员", "积分", "咨询", "帮助",
-            "order", "delivery", "shipping", "tracking", "product", "policy",
-            "help",
-        ]
-
-        technical_hits = sum(1 for kw in technical_kws if kw in msg)
-        billing_hits = sum(1 for kw in billing_kws if kw in msg)
-        general_hits = sum(1 for kw in general_kws if kw in msg)
-
-        scores[AgentType.TECHNICAL] += min(0.45, technical_hits * 0.18)
-        scores[AgentType.BILLING] += min(0.45, billing_hits * 0.18)
-        scores[AgentType.GENERAL] += min(0.35, general_hits * 0.12)
-
-        entities = req.entities or {}
-        if entities.get("error_code"):
-            scores[AgentType.TECHNICAL] += 0.2
-        if entities.get("amount"):
-            scores[AgentType.BILLING] += 0.15
-        if entities.get("order_id"):
-            scores[AgentType.GENERAL] += 0.1
-
-        return {agent_type: round(score, 3) for agent_type, score in scores.items()}
-
-    @staticmethod
-    def _routing_reason(
-        req: Request,
-        scores: Dict[AgentType, float],
-        primary_agent: AgentType,
-        supporting_agents: List[AgentType],
-    ) -> str:
-        score_text = ", ".join(
-            f"{agent_type.value}={score:.2f}"
-            for agent_type, score in sorted(scores.items(), key=lambda item: item[1], reverse=True)
-        )
-        support_text = ", ".join(agent.value for agent in supporting_agents) or "none"
-        intent = req.intent.value if req.intent else "unknown"
-        return (
-            f"intent={intent}, group={req.intent_group or 'unknown'}, "
-            f"primary={primary_agent.value}, supporting={support_text}, scores=[{score_text}]"
-        )
-
-    def _collaboration_targets(self, req: Request) -> List[AgentType]:
-        """检测需要多个 Agent 的复合请求。
-
-        意图识别只返回一个主意图，因此用领域关键词补充。例如
-        “登录报错并且重复扣款”需要技术和账单两方处理。
-        """
-        msg = req.message.lower()
-        targets: List[AgentType] = []
-
-        technical_kws = [
-            "崩溃", "报错", "error", "crash", "无法登录", "登录失败", "500",
-            "401", "bug", "technical", "login",
-        ]
-        billing_kws = [
-            "退款", "扣款", "发票", "账单", "支付", "订阅", "refund", "invoice",
-            "return", "charged", "payment", "billing", "gift card",
-        ]
-
-        if req.intent in (
-            IntentCategory.TECHNICAL,
-            IntentCategory.TECHNICAL_LOGIN,
-            IntentCategory.TECHNICAL_CRASH,
-        ) or any(kw in msg for kw in technical_kws):
-            targets.append(AgentType.TECHNICAL)
-        if req.intent in (
-            IntentCategory.BILLING,
-            IntentCategory.ACCOUNT,
-            IntentCategory.ACCOUNT_SECURITY,
-            IntentCategory.REFUND,
-            IntentCategory.INVOICE,
-            IntentCategory.PAYMENT_ISSUE,
-        ) or any(kw in msg for kw in billing_kws):
-            targets.append(AgentType.BILLING)
-
-        # 保留顺序、去重，并且只返回存在实例的类型。
-        deduped = list(dict.fromkeys(targets))
-        return [agent_type for agent_type in deduped if self._pool.get(agent_type)]
 
     @staticmethod
     def _information_followup(req: Request) -> bool:
@@ -1905,7 +1350,7 @@ class AgentOrchestrator:
         """执行 Agent，失败时回退到 GeneralAgent。"""
         response = await self.execute_role(req, agent_type)
         if self.should_fallback(req, agent_type, response):
-            logger.warning(f"{agent_type.value} 失败，降级到 GeneralAgent")
+            logger.warning("%s 失败，降级到零售 General", agent_type.value)
             fallback = self._best_agent(AgentType.GENERAL)
             if fallback:
                 return self.merge_fallback(response, await fallback.handle(req))
@@ -1928,10 +1373,7 @@ class AgentOrchestrator:
     def should_fallback(self, req, agent_type, response):
         """复用原降级条件，任何工具或待确认状态都禁止跨角色重放。"""
         if not response.success and agent_type not in (AgentType.GENERAL, AgentType.ESCALATION):
-            if (
-                getattr(self, "retail_mode", False)
-                and self._retail_fallback_blocked(req, response)
-            ):
+            if self._retail_fallback_blocked(req, response):
                 logger.warning(
                     "%s 失败，但本轮已进入状态操作，禁止跨角色重放",
                     agent_type.value,

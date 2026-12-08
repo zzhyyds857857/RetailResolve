@@ -4,7 +4,9 @@
 
 [中文](README.md) · [Setup](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [Evaluation](evaluation/RESULTS.md)
 
-RetailResolve is a Chinese retail after-sales agent sandbox built on [OrderWeave](https://github.com/zaughterCoding/OrderWeave). It verifies identity, identifies the relevant order, presents a preview, and executes confirmed local transactions through stdio MCP. The web console exposes the model calls, tool results, and SQLite changes by turn.
+RetailResolve is a multi-agent customer support system for e-commerce after-sales service, built on [OrderWeave](https://github.com/zaughterCoding/OrderWeave). Its representative case follows wireless-earbud troubleshooting and user feedback through a Technical-to-Billing handoff, return preview, confirmation, and transaction. It also supports other products and variants, account and order lookups, order cancellations and edits, returns and exchanges, refund registration inquiries, and simulated human handoff. It uses synthetic data and a local SQLite sandbox. External commerce, payment, warehouse, and live support systems are outside the integration scope.
+
+The API, CLI, and live Web sessions use Retail Runtime. The defaults are Multi Agent, LangGraph, compiled context, on-demand skills, Request Plan, Response Guard, and Publish Revision. Retail Single Agent retains retail execution for lightweight use, ablations, and historical reproduction. Web offers Single Agent as a session option and uses a fixed configuration for optional capabilities. [Configuration reference](docs/GETTING_STARTED.md#配置参考)
 
 ![Recorded Chinese cancellation conversation](assets/real-model-demo-zh.gif)
 

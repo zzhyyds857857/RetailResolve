@@ -705,7 +705,10 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.post("/sessions")
     async def create_session(body: SessionInput):
+        from agents.retail_runtime import validate_retail_mode
+
         try:
+            validate_retail_mode()
             session = await manager.create(body.mode, body.language)
         except RuntimeError as ex:
             raise HTTPException(503, str(ex))

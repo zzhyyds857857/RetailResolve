@@ -11,6 +11,8 @@ uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovid
 
 GitHub [Offline checks](../.github/workflows/offline.yml) 运行六个资产无关模块。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
 
+P0 入口回归覆盖缺省零售装配、旧模式迁移提示、Single／Multi、公开监控和 Web 回放。CLI、API 和 Web 执行测试使用脚本模型。需要种子与政策的用例仍执行本地 stdio MCP 与 SQLite。以下历史业务基线对应其各自列明的提交和证据。
+
 ## 最终业务基线
 
 已验收业务代码为 PR #59 合并提交 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。完整本地 pytest 与合并后 main 的 Tree 一致。下表归档已有测试，本次文档交付复核证据，供应商模型请求 0 次，新增费用 ¥0.00。
