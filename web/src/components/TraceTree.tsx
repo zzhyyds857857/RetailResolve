@@ -77,9 +77,6 @@ function Details({ node }: { node: TraceNode }) {
     return (
       <>
         {(e.response_model || s.model) && <p className="sec model-id mono">{e.response_model || s.model}</p>}
-        <Code title={t("systemPrompt")} value={s.system} fold />
-        <Code title={s.messages_total == null ? t("recentMessages") : `${t("recentMessages")} (${s.messages_total})`} value={s.messages_tail} fold />
-        {e.output && <Code title={t("output")} value={e.output} />}
         <div className="sec usage">
           {totalIn != null && <span>{t("in")} <b>{totalIn.toLocaleString()}</b></span>}
           {totalIn != null && totalIn > 0 && u.cache_read != null && <span>{t("cacheHit")} <b>{Math.round(u.cache_read / totalIn * 100)}%</b></span>}

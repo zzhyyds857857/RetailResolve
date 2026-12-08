@@ -8,7 +8,7 @@
 
 ```powershell
 # 与当前 CI 一致的资产无关子集。先执行 uv sync --locked
-uv run --locked --offline python -B -m pytest -q -rs tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py tests/test_final_live.py tests/test_final_live_recovery.py tests/test_retail_plan.py
+uv run --locked --offline python -B -m pytest -q -rs tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py tests/test_final_live.py tests/test_final_live_recovery.py tests/test_retail_plan.py tests/test_runtime_profiles.py
 
 # 对自行准备的私有记录汇总，不发送模型请求
 uv run python -m evaluation.score_results --kind intent --input data/my-run/intents.jsonl --planned 120

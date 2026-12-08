@@ -76,6 +76,8 @@ export interface Turn {
   error?: string;
   cost?: number;
   latency?: number;
+  capabilitiesUsed?: string[];
+  capabilitiesDegraded?: string[];
   changes: Change[];
   startedAt: number;
 }
@@ -86,12 +88,26 @@ export interface GraphSpec {
   edges: { source: string; target: string; label: string }[];
 }
 
+export type RuntimeProfile = "lite" | "full";
+
+export interface RuntimeCapabilities {
+  profile: RuntimeProfile;
+  agent_mode: string;
+  workflow: string;
+  context: string;
+  skills: string;
+  configured: Record<string, boolean>;
+  initialized: Record<string, boolean>;
+  retrieval: { embedding: string; mode: string; reranker: string } | null;
+}
+
 export interface SessionInfo {
   id: string;
   mode: string;
   language: string;
   greeting: string;
   graph: GraphSpec;
+  capabilities?: RuntimeCapabilities;
 }
 
 export interface State {
@@ -209,6 +225,7 @@ export function reducer(state: State, action: Action): State {
       const next = updateTurn(state, ev.turn!, (turn) => ({
         ...turn, running: false, response: ev.response, success: ev.success, replyEvidence: ev.response_guard,
         error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
+        capabilitiesUsed: ev.capabilities_used, capabilitiesDegraded: ev.capabilities_degraded,
       }));
       const snaps = { ...next.snapshots };
       if (!snaps[ev.turn!] && next.snapshot) snaps[ev.turn!] = next.snapshot;

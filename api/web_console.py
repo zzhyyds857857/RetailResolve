@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import sqlite3
 import sys
@@ -30,11 +31,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from anyio import CancelScope  # noqa: E402
-from fastapi import APIRouter, FastAPI, HTTPException  # noqa: E402
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
-from pydantic import AwareDatetime, BaseModel, Field  # noqa: E402
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field  # noqa: E402
 
+from agents.runtime_profiles import ProfileError, resolve_product_profile
+from agents.runtime_resources import PublicRetailResources
 from monitor import live_events  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -270,7 +273,7 @@ def asset_paths() -> tuple:
     seed, policy = pick("RETAIL_SEED_PATH", cfg.SEED_PATH), pick("RETAIL_POLICY_PATH", cfg.POLICY_PATH)
     for path in (seed, policy):
         if not path.is_file():
-            raise RuntimeError(f"sandbox asset not found: {path}; run `uv run python -m evaluation.prepare_assets --download`")
+            raise ProfileError("缺少沙箱种子或政策。请运行 uv run python -m evaluation.prepare_assets --download。")
     return seed, policy
 
 
@@ -332,11 +335,40 @@ class WebSession:
             handle.write(redact_paths(json.dumps(event, ensure_ascii=False, default=str)) + "\n")
 
 
+def runtime_capabilities(runtime) -> dict:
+    config = getattr(runtime, "config", None)
+    if config is None:
+        return {}
+    return {
+        "profile": config.product_profile,
+        "agent_mode": config.agent_mode,
+        "workflow": config.workflow_mode,
+        "context": config.context_mode,
+        "skills": config.skill_mode,
+        "configured": {
+            "knowledge": config.enable_knowledge, "memory": config.enable_memory,
+            "support": config.support_enabled, "profile": config.profile_enabled,
+            "task_facts": config.task_facts, "semantic_routing": config.semantic_routing,
+        },
+        "initialized": {
+            "knowledge": runtime.knowledge_base is not None, "memory": runtime.memory is not None,
+            "support": config.support_enabled and runtime.knowledge_base is not None,
+            "profile": config.profile_enabled and runtime.memory is not None,
+            "task_facts": runtime.service.fact_client is not None,
+            "semantic_routing": getattr(getattr(runtime.agent, "orchestrator", None),
+                                        "_retail_semantic_router", None) is not None,
+        },
+        "retrieval": ({"embedding": config.embedding_model, "mode": config.retrieval_mode,
+                       "reranker": config.reranker_model} if config.enable_knowledge else None),
+    }
+
+
 class SessionManager:
     def __init__(self, root: Path = SESSIONS_DIR, runtime_factory: Optional[Callable[..., Any]] = None):
         self.root = root
         self.sessions: Dict[str, WebSession] = {}
-        self._factory = runtime_factory or build_session_runtime
+        self._factory = runtime_factory
+        self.resources = PublicRetailResources()
         self._create_lock = asyncio.Lock()
         self._closing: Dict[str, asyncio.Task] = {}
 
@@ -351,7 +383,7 @@ class SessionManager:
             RetailStore(path, asset_paths()[0], language=language)
         return path
 
-    async def create(self, mode: str, language: str) -> WebSession:
+    async def create(self, mode: str, language: str, *, profile=None, browser_owner=None) -> WebSession:
         async with self._create_lock:
             while True:
                 closing = [owner for owner in self._closing.values() if not owner.done()]
@@ -362,15 +394,17 @@ class SessionManager:
                 else:
                     oldest = min(self.sessions.values(), key=lambda s: s.created)
                     await self.close(oldest.id)
-            session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+            session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
             folder = self.root / session_id
             folder.mkdir(parents=True)
+            if browser_owner is not None:
+                (folder / "_owner").write_text(owner_hash(browser_owner), encoding="ascii")
             template = await asyncio.to_thread(self.template_for, language)
             shutil.copyfile(template, folder / "retail.sqlite")
             ready = asyncio.get_running_loop().create_future()
             close_requested = asyncio.Event()
             owner = asyncio.create_task(
-                self._own_session(session_id, folder, template, mode, language, ready, close_requested),
+                self._own_session(session_id, folder, template, mode, language, ready, close_requested, profile),
                 name=f"web-session:{session_id}",
             )
             try:
@@ -386,12 +420,16 @@ class SessionManager:
                 raise
             return session
 
-    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested):
+    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested, profile):
         # AnyIO requires the same task to enter and exit the MCP task groups.
         runtime = None
         session = None
         try:
-            runtime = await self._factory(folder, mode, language)
+            if self._factory is None:
+                runtime = await build_session_runtime(folder, mode, language,
+                                                      profile=profile, resources=self.resources)
+            else:
+                runtime = await self._factory(folder, mode, language)
             session = WebSession(id=session_id, mode=mode, language=language, folder=folder, runtime=runtime,
                                  client_id=f"web-{session_id}", conv_id=f"conv-{session_id}", template=template,
                                  close_requested=close_requested)
@@ -459,34 +497,32 @@ class SessionManager:
                 await self.close(session_id)
             for owner in list(self._closing.values()):
                 await asyncio.shield(owner)
+            await self.resources.close()
 
 
-async def build_session_runtime(folder: Path, mode: str, language: str) -> Any:
-    """与评测 plan profile 同款配置：compiled 上下文、按需 Skill、发布校验、请求清单。"""
-    from agents.retail_runtime import RetailRuntimeConfig, build_retail_runtime
+async def build_session_runtime(folder: Path, mode: str, language: str, *, profile=None, resources=None) -> Any:
+    """会话路径和费用由 Web 提供，能力走统一产品解析。"""
+    from agents.retail_runtime import RetailRuntimeConfig, start_product_runtime
     from evaluation.harness import config as cfg
 
-    model = cfg.model_settings()
     seed_path, policy_path = asset_paths()
-    config = RetailRuntimeConfig(
+    model = os.getenv("LLM_MODEL", "").strip() or os.getenv("ANTHROPIC_MODEL", "").strip()
+    settlement = "deepseek_flash_cache_20261024" if model == "deepseek-flash" else "legacy"
+    entry = dict(
         db_path=folder / "retail.sqlite", seed_path=seed_path, policy_path=policy_path,
-        knowledge_path=folder / "unused-knowledge.jsonl", knowledge_collection="web_unused",
         ledger_path=folder / "ledger.sqlite", event_log_path=folder / "service-events.jsonl",
         budget_cny=SESSION_BUDGET_CNY, input_price_cny_per_mtok=cfg.INPUT_CNY_PER_MTOK,
-        output_price_cny_per_mtok=cfg.OUTPUT_CNY_PER_MTOK, model=model["model"], base_url=model["base_url"],
-        redis_url="", chroma_host="127.0.0.1", chroma_port=0, chroma_path=folder / "chroma",
-        case_id=folder.name, run_id=f"web-{folder.name}", profile_enabled=False,
+        output_price_cny_per_mtok=cfg.OUTPUT_CNY_PER_MTOK,
+        case_id=folder.name, run_id=f"web-{folder.name}",
         memory_key_prefix=f"web:{folder.name}:", memory_collection_suffix="_web",
-        max_tokens=2048, max_message_chars=cfg.MAX_MESSAGE_CHARS, max_context_chars=12000,
-        mcp_timeout_seconds=60.0, mcp_stderr_log=folder / "mcp.log", agent_mode=mode,
-        enable_memory=False, enable_knowledge=False, language=language,
-        workflow_mode="langgraph", checkpoint_path=folder / "checkpoints.sqlite",
-        semantic_routing=False, ledger_settlement_policy=model["settlement_policy"],
-        model_thinking="disabled", context_mode="compiled", skill_mode="on_demand",
-        task_facts=False, publish_revision=True, request_plan=True)
-    runtime = build_retail_runtime(config)
-    await runtime.start()
-    return runtime
+        max_message_chars=cfg.MAX_MESSAGE_CHARS, mcp_timeout_seconds=60.0,
+        mcp_stderr_log=folder / "mcp.log", checkpoint_path=folder / "checkpoints.sqlite",
+        ledger_settlement_policy=settlement, model_thinking="disabled",
+    )
+    config = RetailRuntimeConfig.from_product_env(name=profile, agent_mode=mode, language=language, entry=entry)
+    if resources is None and config.product_profile == "full":
+        raise ProfileError("Full Web 会话需要应用级资源所有者。")
+    return await start_product_runtime(config, resources)
 
 
 def _order_ids_in(value: Any) -> List[str]:
@@ -504,10 +540,14 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
     session.turn += 1
     turn = session.turn
 
+    used: set[str] = set()
+    degraded: set[str] = set()
+
     def push(event: Dict[str, Any]) -> None:
         session.seq += 1
         event = {**event, "seq": session.seq, "turn": turn}
         event.setdefault("ts", time.time())
+        event = json.loads(redact_paths(json.dumps(event, ensure_ascii=False, default=str)))
         session.log(event)
         if threading.get_ident() == loop_thread:
             queue.put_nowait(event)
@@ -525,8 +565,21 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             push({"type": "db", "trigger": trigger, "changes": changes, "snapshot": current})
 
     def sink(event: Dict[str, Any]) -> None:
+        kind, name, phase = event.get("kind"), event.get("name"), event.get("type")
+        if kind == "memory" and name in {"memory_read", "memory_write", "profile_read", "memory_unavailable"}:
+            if name == "memory_unavailable":
+                degraded.add("memory")
+            else:
+                used.add("profile" if name == "profile_read" else "memory")
+        if name == "task_facts" and phase == "start":
+            used.add("task_facts")
+        if kind == "model":
+            allowed = {"model", "response_model", "stop_reason", "messages_total", "tool_count",
+                       "max_tokens", "usage", "cost_cny", "request_id", "stage"}
+            event = {**event, "data": {key: value for key, value in (event.get("data") or {}).items()
+                                       if key in allowed}}
         push(event)
-        if event.get("type") == "point" and event.get("kind") == "tool":
+        if phase == "point" and kind == "tool":
             data = event.get("data") or {}
             session.touched_orders.update(_order_ids_in(data.get("input")))
             refresh({"tool": event.get("name"), "event": event.get("id")})
@@ -541,7 +594,25 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             refresh({"turn_end": True})
             session.turn_snapshots[turn] = session.snapshot
             summary = session.runtime.ledger.summary()
+            for trace in getattr(result, "tool_traces", ()):
+                if (trace.get("tool_name") != "search_knowledge_base" or trace.get("blocked_by")
+                        or trace.get("not_executed") or trace.get("skipped")):
+                    continue
+                if trace.get("result_success"):
+                    used.add("knowledge")
+                    if trace.get("reranked"):
+                        used.add("reranker")
+                if not trace.get("result_success") or (trace.get("result") or {}).get("degraded"):
+                    degraded.add("knowledge")
+            if getattr(result, "support_stage", ""):
+                used.add("support")
+            if getattr(result, "support_state_error", ""):
+                degraded.add("support")
+            routing = getattr(result, "semantic_routing", {}) or {}
+            if routing.get("encoder_calls"):
+                used.add("semantic_routing")
             push({"type": "turn_end", "response": result.response, "success": result.success,
+                  "capabilities_used": sorted(used), "capabilities_degraded": sorted(degraded),
                   "tools_used": list(result.tools_used or []), "escalated": bool(result.escalated),
                   "workflow": live_events.clip(getattr(result, "workflow", {}) or {}),
                   "response_guard": live_events.clip(getattr(result, "response_guard", {}) or {}),
@@ -551,7 +622,7 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
         except Exception as ex:
             logger.exception("Web 会话本轮失败")
             session.turn_snapshots[turn] = session.snapshot
-            push({"type": "turn_error", "error": f"{type(ex).__name__}: {ex}"[:1000]})
+            push({"type": "turn_error", "error": type(ex).__name__})
         finally:
             if session.lock.locked():
                 session.lock.release()
@@ -564,25 +635,33 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
 # ---------------------------------------------------------------- 接口
 
 class SessionInput(BaseModel):
-    mode: str = Field("multi", pattern="^(single|multi)$")
-    language: str = Field("zh", pattern="^(en|zh)$")
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Optional[Literal["single", "multi"]] = None
+    language: Optional[Literal["zh", "en"]] = None
+    profile: Optional[Literal["lite", "full"]] = None
 
 
 class TurnInput(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _search_business(path: Path, query: str, limit: int = 30) -> Dict[str, Any]:
+def _search_business(path: Path, query: str, user_id: Optional[str], limit: int = 30) -> Dict[str, Any]:
     pattern = f"%{query.lower()}%"
     with closing(_connect_ro(path)) as connection:
-        users = _payloads(connection, "SELECT payload FROM users WHERE lower(user_id) LIKE ? OR email_lower LIKE ? "
-                          "OR first_lower || ' ' || last_lower LIKE ? LIMIT ?", [pattern, pattern, pattern, limit])
-        orders = _payloads(connection, "SELECT payload FROM orders WHERE lower(order_id) LIKE ? "
-                           "OR lower(user_id) LIKE ? LIMIT ?", [pattern, pattern, limit])
+        users = _payloads(connection, "SELECT payload FROM users WHERE user_id = ? AND "
+                          "(lower(user_id) LIKE ? OR email_lower LIKE ? OR first_lower || ' ' || last_lower LIKE ?)",
+                          [user_id, pattern, pattern, pattern])
+        orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id = ? AND "
+                           "(lower(order_id) LIKE ? OR lower(user_id) LIKE ?) LIMIT ?",
+                           [user_id, pattern, pattern, limit])
         products = _payloads(connection, "SELECT payload FROM products WHERE lower(payload) LIKE ? LIMIT ?",
                              [pattern, limit])
-        counts = {t: connection.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-                  for t in ("users", "orders", "products")}
+        counts = {
+            "users": connection.execute("SELECT COUNT(*) FROM users WHERE user_id = ?", [user_id]).fetchone()[0],
+            "orders": connection.execute("SELECT COUNT(*) FROM orders WHERE user_id = ?", [user_id]).fetchone()[0],
+            "products": connection.execute("SELECT COUNT(*) FROM products").fetchone()[0],
+        }
     return {"counts": counts, "users": users, "orders": orders,
             "products": [{"product_id": p["product_id"], "name": p.get("name"),
                           "variants": len(p.get("variants") or {})} for p in products]}
@@ -667,11 +746,31 @@ def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
     return item
 
 
-def _replay_files(sessions_root: Path) -> List[Dict[str, Any]]:
+OWNER_COOKIE = "retailresolve_owner"
+
+
+def owner_hash(owner: str) -> str:
+    return hashlib.sha256(owner.encode("utf-8")).hexdigest()
+
+
+def allows_recording(folder: Path, owner: Optional[str]) -> bool:
+    marker = folder / "_owner"
+    try:
+        expected = marker.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return True  # Existing replay format has no ownership marker.
+    except (OSError, UnicodeError):
+        return False
+    return owner is not None and secrets.compare_digest(expected, owner_hash(owner))
+
+
+def _replay_files(sessions_root: Path, owner=None) -> List[Dict[str, Any]]:
     items = []
     for source, folder, pattern in (("builtin", BUILTIN_REPLAYS, "*.jsonl"),
                                     ("recorded", sessions_root, "*/events.jsonl")):
         for path in folder.glob(pattern):
+            if source == "recorded" and not allows_recording(path.parent, owner):
+                continue
             if not path.parent.name.startswith("_") and (item := _replay_item(path, source)):
                 items.append(item)
     return sorted(items, key=lambda item: (item["source"] != "builtin",
@@ -690,6 +789,12 @@ def _replay_path(sessions_root: Path, source: str, name: str) -> Path:
 def build_router(manager: SessionManager) -> APIRouter:
     router = APIRouter(prefix="/api/web")
 
+    def authorize(request: Request, session_id: str) -> WebSession:
+        session = manager.get(session_id)
+        if not allows_recording(session.folder, request.cookies.get(OWNER_COOKIE)):
+            raise HTTPException(404, "session not found")
+        return session
+
     @router.get("/scenarios")
     async def scenarios(language: Literal["en", "zh"] = "zh"):
         items = SCENARIOS if language == "en" else [
@@ -703,26 +808,48 @@ def build_router(manager: SessionManager) -> APIRouter:
             raise HTTPException(400, "mode must be single or multi")
         return graph_spec(mode)
 
+    @router.get("/profiles")
+    async def profiles():
+        try:
+            profile = resolve_product_profile()
+        except ProfileError as ex:
+            raise HTTPException(503, str(ex)) from ex
+        return {"profile": profile.name, "mode": profile.agent_mode, "language": profile.language}
+
     @router.post("/sessions")
-    async def create_session(body: SessionInput):
+    async def create_session(body: SessionInput, request: Request, response: Response):
         from agents.retail_runtime import validate_retail_mode
 
         try:
             validate_retail_mode()
-            session = await manager.create(body.mode, body.language)
+            profile = resolve_product_profile(name=body.profile, agent_mode=body.mode, language=body.language)
         except RuntimeError as ex:
-            raise HTTPException(503, str(ex))
-        return {"id": session.id, "mode": session.mode, "language": session.language, "greeting": GREETINGS[session.language],
-                "graph": graph_spec(session.mode), "snapshot": session.snapshot}
+            raise HTTPException(503, str(ex)) from ex
+        browser_owner = request.cookies.get(OWNER_COOKIE) or secrets.token_urlsafe(32)
+        try:
+            session = await manager.create(profile.agent_mode, profile.language, profile=profile.name,
+                                           browser_owner=browser_owner)
+        except ProfileError as ex:
+            raise HTTPException(503, str(ex)) from ex
+        except Exception:
+            logger.exception("Web 会话初始化失败")
+            raise HTTPException(503, "Web 会话初始化失败。请检查服务日志及本地配置。")
+        response.set_cookie(OWNER_COOKIE, browser_owner, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https", path="/api/web")
+        return {"id": session.id, "mode": session.mode, "language": session.language,
+                "greeting": GREETINGS[session.language], "graph": graph_spec(session.mode),
+                "snapshot": session.snapshot, "capabilities": runtime_capabilities(session.runtime)}
 
     @router.delete("/sessions/{session_id}")
-    async def delete_session(session_id: str):
+    async def delete_session(request: Request, session_id: str):
+        if session_id in manager.sessions:
+            authorize(request, session_id)
         await manager.close(session_id)
         return {"closed": session_id}
 
     @router.post("/sessions/{session_id}/turns")
-    async def post_turn(session_id: str, body: TurnInput):
-        session = manager.get(session_id)
+    async def post_turn(request: Request, session_id: str, body: TurnInput):
+        session = authorize(request, session_id)
         if session.lock.locked():
             detail = "当前回合仍在处理，请稍后再试。" if session.language == "zh" else "a turn is already running"
             raise HTTPException(409, detail)
@@ -745,30 +872,34 @@ def build_router(manager: SessionManager) -> APIRouter:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @router.get("/sessions/{session_id}/db")
-    async def database(session_id: str, q: str = ""):
-        session = manager.get(session_id)
+    async def database(request: Request, session_id: str, q: str = ""):
+        session = authorize(request, session_id)
         if q.strip():
-            return await asyncio.to_thread(_search_business, session.db_path, q.strip())
+            return await asyncio.to_thread(_search_business, session.db_path, q.strip(),
+                                           session.snapshot.get("bound_user"))
         return session.snapshot
 
     @router.get("/sessions/{session_id}/snapshots")
-    async def snapshots(session_id: str):
-        return {"turns": sorted(manager.get(session_id).turn_snapshots)}
+    async def snapshots(request: Request, session_id: str):
+        return {"turns": sorted(authorize(request, session_id).turn_snapshots)}
 
     @router.get("/sessions/{session_id}/snapshots/{turn}")
-    async def snapshot(session_id: str, turn: int):
-        session = manager.get(session_id)
+    async def snapshot(request: Request, session_id: str, turn: int):
+        session = authorize(request, session_id)
         if turn not in session.turn_snapshots:
             raise HTTPException(404, "snapshot not found")
         return session.turn_snapshots[turn]
 
     @router.get("/replays")
-    async def replays():
-        return {"items": await asyncio.to_thread(_replay_files, manager.root)}
+    async def replays(request: Request):
+        return {"items": await asyncio.to_thread(_replay_files, manager.root, request.cookies.get(OWNER_COOKIE))}
 
     @router.get("/replays/{source}/{name}")
-    async def replay(source: str, name: str):
-        return FileResponse(_replay_path(manager.root, source, name), media_type="application/x-ndjson")
+    async def replay(request: Request, source: str, name: str):
+        path = _replay_path(manager.root, source, name)
+        if source == "recorded" and not allows_recording(path.parent, request.cookies.get(OWNER_COOKIE)):
+            raise HTTPException(404, "replay not found")
+        return FileResponse(path, media_type="application/x-ndjson")
 
     return router
 
@@ -778,9 +909,10 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app):
-        from evaluation.harness import config as cfg
+        from agents.runtime_profiles import load_product_env
 
-        cfg.load_env()
+        load_product_env(ROOT / ".env")
+        manager.resources = PublicRetailResources()
         manager.root.mkdir(parents=True, exist_ok=True)
         try:
             yield

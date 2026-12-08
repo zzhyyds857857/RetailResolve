@@ -203,9 +203,7 @@ def web_mcp_runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(stdio, "_create_platform_compatible_process", track_process)
     monkeypatch.setattr(web_console, "asset_paths", lambda: (cfg.SEED_PATH, cfg.POLICY_PATH))
-    monkeypatch.setattr(cfg, "model_settings", lambda: {
-        "model": "scripted", "base_url": "", "settlement_policy": "legacy",
-    })
+    monkeypatch.setenv("LLM_MODEL", "scripted")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
 
     def fake_client(**kwargs):
@@ -226,8 +224,7 @@ def web_mcp_runtime(tmp_path, monkeypatch):
 def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkeypatch):
     manager, runtimes, _ = web_mcp_runtime
     monkeypatch.delenv("RETAIL_MODE", raising=False)
-    monkeypatch.setenv("RETAIL_AGENT_MODE", "single")
-    monkeypatch.setenv("RETAIL_SUPPORT_ENABLED", "true")
+    monkeypatch.delenv("RETAIL_AGENT_MODE", raising=False)
     with TestClient(web_console.create_app(manager)) as client:
         response = client.post("/api/web/sessions", json={})
         assert response.status_code == 200
@@ -237,6 +234,7 @@ def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkey
         assert (config.context_mode, config.skill_mode) == ("compiled", "on_demand")
         assert config.request_plan and config.publish_revision
         assert not config.support_enabled and not config.enable_knowledge
+        assert response.json()["capabilities"]["profile"] == "lite"
 
 
 def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog):

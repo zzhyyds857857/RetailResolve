@@ -9,9 +9,15 @@ uv sync --locked
 uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovider
 ```
 
-GitHub [Offline checks](../.github/workflows/offline.yml) 运行六个资产无关模块。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
+GitHub [Offline checks](../.github/workflows/offline.yml) 运行七个资产无关模块。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
 
-P0 入口回归覆盖缺省零售装配、旧模式迁移提示、Single／Multi、公开监控和 Web 回放。CLI、API 和 Web 执行测试使用脚本模型。需要种子与政策的用例仍执行本地 stdio MCP 与 SQLite。以下历史业务基线对应其各自列明的提交和证据。
+产品入口回归覆盖 Lite / Full 配置、冲突提示、共享资源并发初始化和 Web 会话生命周期。完整 pytest 默认跳过本地 Full 专项。配置隔离的回环 Redis、HTTP Chroma、固定 Qwen 环境、模型与 MiniLM 缓存后，可以在禁止外网的环境下运行以下专项。生成模型请求由 SDK MockTransport 处理，其余组件使用真实本地资源。
+
+```bash
+P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s tests/test_runtime_profiles.py
+```
+
+固定历史评测对应各自列明的提交和证据。
 
 ## 最终业务基线
 
@@ -71,7 +77,7 @@ P0 入口回归覆盖缺省零售装配、旧模式迁移提示、Single／Multi
 | 公开 `.env.example` | 核心模式为 multi、LangGraph、compiled、on_demand，Request Plan 与 Publish Revision 开，Task Facts、Memory、Knowledge、Semantic Routing、Support 关。 |
 | 普通 pytest | `tests/conftest.py` 禁用 dotenv 和实际语义编码器。各夹具分别控制功能，`test_retail_confirmation.py` 的写入运行时为 en、single/multi、LangGraph、window、inline，可选模块与 Request Plan 关闭。运行过程中核验实际夹具开关。 |
 | 冻结 AE | 运行时槽位为 en、single、LangGraph、compiled、inline、脚本模型、真实 stdio MCP/SQLite。仅 AE-04 运行时开启 Request Plan。AE-13 单独测组件。可选模型发布修订关闭，基础最终 Response Guard 生效。最终审查 MCP 超时 90 秒。 |
-| Web 实时会话 | `api/web_console.py` 允许选择单/多 Agent 和语言，固定 LangGraph、compiled、on_demand，发布修订与清单开，Task Facts、Memory、Profile、Knowledge、Semantic Routing、Support 关，MCP 超时 60 秒。部分生命周期夹具主动关闭 Plan。 |
+| Web 实时会话 | Lite 和 Full 均可选。默认 Lite，MCP 超时 60 秒，固定禁用 Thinking。Full 本地专项覆盖真实公共检索和私有 Memory，通过脚本化供应商传输验证业务。 |
 | 官方 harness 候选 | `plan-multi` 为 en、multi、LangGraph、compiled、on_demand，发布修订与清单开。Task Facts、Memory、Knowledge、Semantic Routing 关，MCP 超时 60 秒。这是阶段三候选入口的 profile 记录。当前完整官方 τ² 未执行。 |
 
 

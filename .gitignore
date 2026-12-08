@@ -80,6 +80,7 @@
 !/tests/test_qwen_reranker.py
 !/tests/test_public_release.py
 !/tests/test_web_console.py
+!/tests/test_runtime_profiles.py
 !/tests/test_demo_zh.py
 !/tests/test_retail_task11_replay.py
 !/tests/data/

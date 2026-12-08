@@ -6,7 +6,7 @@
 
 RetailResolve 是从 [OrderWeave](https://github.com/zaughterCoding/OrderWeave) 演进的电商售后多 Agent 智能客服系统。无线耳机排障、用户反馈、Technical 向 Billing 交接、退货预览、确认和事务执行组成代表案例。系统也支持其他商品和变体查询、账户和订单查询、取消与修改订单、退换货、退款登记查询及模拟人工交接。业务在本地合成数据和 SQLite 沙箱运行，外部电商、支付、仓库和人工坐席均未接入。
 
-API、CLI 和 Web 实时会话统一运行零售业务，默认采用 Multi Agent、LangGraph、compiled 上下文、按需 Skill、Request Plan、Response Guard 和 Publish Revision。Retail Single Agent 保留完整零售执行能力，可用于轻量运行、消融和历史复现。Web 可选单 Agent，实时会话的可选组件仍按固定配置运行。 [配置参考](docs/GETTING_STARTED.md#配置参考)
+API、CLI 和 Web 实时会话统一运行零售业务，默认采用 Multi Agent、LangGraph、compiled 上下文、按需 Skill、Request Plan、Response Guard 和 Publish Revision。Retail Single Agent 保留完整零售执行能力，可用于轻量运行、消融和历史复现。公开启动默认 Lite。中文 Full 在 Web、API 和 CLI 启用公开 Knowledge V2、Hybrid 检索、Qwen 重排、Memory 与有限耳机排障。Web 的 Full 会话可复用应用内公共索引和推理 Worker。 [配置参考](docs/GETTING_STARTED.md#配置参考)
 
 ![中文取消订单回放](assets/real-model-demo-zh.gif)
 

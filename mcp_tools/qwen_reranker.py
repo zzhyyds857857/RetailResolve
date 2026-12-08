@@ -101,7 +101,6 @@ class QwenReranker(QwenEmbeddingFunction):
 
     def __init__(self, python=None, model_path=None, timeout=180):
         super().__init__(python=python, model_path=model_path or ROOT / "data/models/qwen3-reranker-0.6b", timeout=timeout)
-        self.last_stats = {}
 
     def score(self, query: str, items: list[dict]) -> list[float]:
         if not isinstance(query, str) or not query.strip() or len(query) > 4000:
@@ -133,7 +132,6 @@ class QwenReranker(QwenEmbeddingFunction):
                 self._process.stdin.flush()
                 reply = self._receive()
                 scores = validate_scores(reply.get("scores"), len(items))
-                self.last_stats = reply.get("stats", {})
                 return scores
             except Exception:
                 self._stop()

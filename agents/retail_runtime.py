@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -449,10 +450,18 @@ class RetailRuntimeConfig:
     knowledge_corpus: str = ""
     qwen_python: Optional[Path] = None
     qwen_model_dir: Optional[Path] = None
+    product_profile: str = ""
 
     @classmethod
-    def from_env(cls) -> "RetailRuntimeConfig":
+    def from_env(cls, *, product=None, entry=None) -> "RetailRuntimeConfig":
+        """读取通用资源参数，显式产品 Profile 覆盖固定能力。"""
         validate_retail_mode()
+        entry = dict(entry or {})
+        product_options = product.runtime_options() if product is not None else {}
+
+        def entry_setting(field, parse):
+            return entry[field] if field in entry else parse()
+
         api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError("未设置 ANTHROPIC_API_KEY")
@@ -467,22 +476,22 @@ class RetailRuntimeConfig:
             "RETAIL_COLLECTION",
         )
         suffix = _memory_suffix(
-            _env_text("RETAIL_MEMORY_COLLECTION_SUFFIX", "_retail")
+            _env_text("RETAIL_MEMORY_COLLECTION_SUFFIX", "_api" if product is not None else "_retail")
         )
-        agent_mode = _env_text("RETAIL_AGENT_MODE", "multi").lower()
+        agent_mode = product.agent_mode if product is not None else _env_text("RETAIL_AGENT_MODE", "multi").lower()
         if agent_mode not in {"single", "multi"}:
             raise RuntimeError(
                 "RETAIL_AGENT_MODE 只能是 single 或 multi: " + agent_mode
             )
-        language = _env_text("RETAIL_LANGUAGE", "zh").lower()
+        language = product.language if product is not None else _env_text("RETAIL_LANGUAGE", "zh").lower()
         if language not in {"zh", "en"}:
             raise RuntimeError("RETAIL_LANGUAGE 只能是 zh 或 en: " + language)
-        support_enabled = _env_bool("RETAIL_SUPPORT_ENABLED", False)
+        support_enabled = product.full if product is not None else _env_bool("RETAIL_SUPPORT_ENABLED", False)
         support_collection = _validate_collection_name(
             _env_text("RETAIL_SUPPORT_COLLECTION", DEFAULT_SUPPORT_COLLECTION),
             "RETAIL_SUPPORT_COLLECTION",
         )
-        enable_knowledge = _env_bool("RETAIL_ENABLE_KNOWLEDGE", True)
+        enable_knowledge = product.full if product is not None else _env_bool("RETAIL_ENABLE_KNOWLEDGE", True)
         if support_enabled:
             if language != "zh":
                 raise RuntimeError(
@@ -496,7 +505,7 @@ class RetailRuntimeConfig:
                 raise RuntimeError(
                     "RETAIL_SUPPORT_COLLECTION 不能与 RETAIL_COLLECTION 同名"
                 )
-        return cls(
+        fields = dict(
             db_path=_env_path(
                 "RETAIL_DB_PATH", _PROJECT_ROOT / "data" / "retail" / "retail.db"
             ),
@@ -525,12 +534,12 @@ class RetailRuntimeConfig:
                 "RETAIL_EVENT_LOG",
                 _PROJECT_ROOT / "data" / "retail" / "events.jsonl",
             ),
-            budget_cny=float(_env_text("RETAIL_BUDGET_CNY", "5")),
-            input_price_cny_per_mtok=_env_positive_float(
-                "RETAIL_INPUT_CNY_PER_MTOK"
+            budget_cny=entry_setting("budget_cny", lambda: float(_env_text("RETAIL_BUDGET_CNY", "5"))),
+            input_price_cny_per_mtok=entry_setting(
+                "input_price_cny_per_mtok", lambda: _env_positive_float("RETAIL_INPUT_CNY_PER_MTOK")
             ),
-            output_price_cny_per_mtok=_env_positive_float(
-                "RETAIL_OUTPUT_CNY_PER_MTOK"
+            output_price_cny_per_mtok=entry_setting(
+                "output_price_cny_per_mtok", lambda: _env_positive_float("RETAIL_OUTPUT_CNY_PER_MTOK")
             ),
             model=model,
             base_url=_env_text("ANTHROPIC_BASE_URL"),
@@ -546,18 +555,18 @@ class RetailRuntimeConfig:
             run_id=_env_text("RETAIL_RUN_ID"),
             profile_enabled=_env_bool("RETAIL_PROFILE_ENABLED", False),
             memory_key_prefix=_env_text(
-                "RETAIL_MEMORY_KEY_PREFIX", "retail:"
+                "RETAIL_MEMORY_KEY_PREFIX", "api-retail:" if product is not None else "retail:"
             ),
             memory_collection_suffix=suffix,
             max_tokens=max(256, int(_env_text("RETAIL_AGENT_MAX_TOKENS", "2048"))),
-            max_message_chars=max(
-                200, int(_env_text("RETAIL_MAX_MESSAGE_CHARS", "4000"))
+            max_message_chars=entry_setting(
+                "max_message_chars", lambda: max(200, int(_env_text("RETAIL_MAX_MESSAGE_CHARS", "4000")))
             ),
             max_context_chars=max(
                 2000, int(_env_text("RETAIL_MAX_CONTEXT_CHARS", "12000"))
             ),
-            mcp_timeout_seconds=_env_positive_seconds(
-                "RETAIL_MCP_TIMEOUT_SECONDS", 30.0
+            mcp_timeout_seconds=entry_setting(
+                "mcp_timeout_seconds", lambda: _env_positive_seconds("RETAIL_MCP_TIMEOUT_SECONDS", 30.0)
             ),
             mcp_stderr_log=(
                 _env_optional_path("RETAIL_MCP_STDERR_LOG")
@@ -612,6 +621,26 @@ class RetailRuntimeConfig:
                 ),
             ),
         )
+        fields.update(entry)
+        fields.update(product_options)
+        if product is not None:
+            fields["product_profile"] = product.name
+        return cls(**fields)
+
+    @classmethod
+    def from_product_env(cls, *, name=None, agent_mode=None, language=None, entry=None):
+        from agents.runtime_profiles import ProfileError, resolve_product_profile
+
+        try:
+            validate_retail_mode()
+        except RuntimeError as ex:
+            raise ProfileError(str(ex)) from ex
+        profile = resolve_product_profile(name=name, agent_mode=agent_mode, language=language)
+        if not os.getenv("ANTHROPIC_API_KEY", "").strip() or not (
+            _env_text("LLM_MODEL") or _env_text("ANTHROPIC_MODEL")
+        ):
+            raise ProfileError("实时会话需要 ANTHROPIC_API_KEY 和 LLM_MODEL。")
+        return cls.from_env(product=profile, entry=entry)
 
 
 @dataclass
@@ -627,6 +656,7 @@ class RetailRuntime:
     agent: Any
     service: RetailService
     mcp_client: RetailMCPClient
+    borrows_public_knowledge: bool = False
     _started: bool = False
     _closed: bool = False
 
@@ -640,9 +670,9 @@ class RetailRuntime:
         if self._started:
             return
         try:
-            if self.config.enable_knowledge and self.config.embedding_model == "qwen":
+            if not self.borrows_public_knowledge and self.config.enable_knowledge and self.config.embedding_model == "qwen":
                 await asyncio.to_thread(self.knowledge_base._embedding_function, ["模型预热"])
-            if self.tool_manager is not None and self.tool_manager._reranker is not None:
+            if not self.borrows_public_knowledge and self.tool_manager is not None and self.tool_manager._reranker is not None:
                 await asyncio.to_thread(self.tool_manager._reranker.score, "模型预热", [{"content": "政策帮助"}])
             await self.mcp_client.start()
             discovered = self.mcp_client.tools()
@@ -706,12 +736,12 @@ class RetailRuntime:
                 await self.memory.close()
             except Exception:
                 logger.exception("关闭记忆服务失败")
-        if self.knowledge_base is not None:
+        if self.knowledge_base is not None and not self.borrows_public_knowledge:
             try:
                 await asyncio.to_thread(self.knowledge_base.close)
             except Exception:
                 logger.exception("关闭知识向量进程失败")
-        if self.tool_manager is not None and self.tool_manager._reranker is not None:
+        if not self.borrows_public_knowledge and self.tool_manager is not None and self.tool_manager._reranker is not None:
             try:
                 await asyncio.to_thread(self.tool_manager._reranker.close)
             except Exception:
@@ -726,6 +756,8 @@ def build_retail_runtime(
     config: Optional[RetailRuntimeConfig] = None,
     *,
     client_factory=None,
+    public_knowledge=None,
+    startup_cleanup=None,
 ) -> RetailRuntime:
     """按环境配置构造零售运行时；不会自动重置已有业务库。"""
     config = config or RetailRuntimeConfig.from_env()
@@ -749,47 +781,24 @@ def build_retail_runtime(
     if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
         if config.language != "zh":
             raise ValueError("Knowledge V2 只支持中文零售 profile")
-    encoder = None
-    if config.enable_knowledge and config.embedding_model == "qwen":
+    encoder = public_knowledge.encoder if public_knowledge is not None else None
+    if encoder is None and config.enable_knowledge and config.embedding_model == "qwen":
         model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
         encoder = QwenEmbeddingFunction(python=config.qwen_python, model_path=model_dir / "qwen3-embedding-0.6b")
     try:
-        return _build_retail_runtime(config, encoder, client_factory=client_factory)
+        if public_knowledge is None and startup_cleanup is None:
+            return _build_retail_runtime(config, encoder, client_factory=client_factory)
+        return _build_retail_runtime(
+            config, encoder, client_factory=client_factory, public_knowledge=public_knowledge,
+            startup_cleanup=startup_cleanup,
+        )
     except Exception:
-        if encoder is not None:
+        if encoder is not None and public_knowledge is None:
             encoder.close()
         raise
 
 
-def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factory=None) -> RetailRuntime:
-
-    if config.support_enabled:
-        if str(config.language).lower() != "zh":
-            raise RuntimeError("有限支持只支持中文零售 profile")
-        if not config.enable_knowledge:
-            raise RuntimeError("有限支持需要启用知识检索")
-        if config.support_collection == config.knowledge_collection:
-            raise RuntimeError("支持集合不能与旧知识集合同名")
-        _validate_collection_name(
-            config.support_collection, "RETAIL_SUPPORT_COLLECTION"
-        )
-
-    required_files = [
-        (config.seed_path, "公开种子"),
-        (config.policy_path, "固定政策"),
-    ]
-    use_v2 = config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID
-    if config.enable_knowledge and not use_v2:
-        required_files.append((config.knowledge_path, "冻结知识"))
-    for path, label in required_files:
-        if not path.is_file():
-            raise RuntimeError(f"{label}文件不存在: {path}")
-
-    policy_sha = _sha256_file(config.policy_path)
-    if policy_sha != EXPECTED_POLICY_SHA256:
-        raise RuntimeError(
-            f"固定政策哈希不一致: {policy_sha} != {EXPECTED_POLICY_SHA256}"
-        )
+def _knowledge_material(config, use_v2):
     knowledge_rows = []
     corpus_sha = None
     if use_v2:
@@ -824,6 +833,103 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         if len(knowledge_rows) + len(support_rows) != COMBINED_KNOWLEDGE_SEGMENTS:
             raise RuntimeError("旧 29 段与支持 6 段合并后不是 35 段")
 
+    return knowledge_rows, corpus_sha, support_rows
+
+
+def _prepare_knowledge(config, encoder, use_v2, material, *, shared=False):
+    knowledge_rows, corpus_sha, support_rows = material
+    collection_name = (
+        config.support_collection
+        if config.support_enabled
+        else config.knowledge_collection
+    )
+    expected_segments = (
+        COMBINED_KNOWLEDGE_SEGMENTS
+        if config.support_enabled
+        else EXPECTED_KNOWLEDGE_SEGMENTS
+    )
+    knowledge_base = KnowledgeBase(
+        chroma_host=config.chroma_host,
+        chroma_port=config.chroma_port,
+        chroma_path=str(config.chroma_path),
+        collection_name=collection_name,
+        load_demo_documents=False,
+        embedding_function=encoder,
+        **({"v2_corpus_sha": corpus_sha} if use_v2 else {}),
+        **({"require_server": True, "owns_embedding": False} if shared else {}),
+    )
+    if use_v2:
+        expected_segments = len(knowledge_rows)
+        expected_ids = {row["evidence_id"] for row in knowledge_rows}
+        if not set(knowledge_base.list_ids()) <= expected_ids:
+            raise RuntimeError("Knowledge V2 集合包含未登记的证据 ID")
+    incoming_rows = (
+        list(knowledge_rows) + list(support_rows)
+        if config.support_enabled
+        else list(knowledge_rows)
+    )
+    added = knowledge_base.upsert_evidence(incoming_rows)
+    knowledge_base.configure_retrieval(incoming_rows, config.retrieval_mode)
+    total = knowledge_base.doc_count
+    if total != expected_segments:
+        raise RuntimeError(
+            "零售知识集合数量不符: "
+            f"{total} != {expected_segments}；"
+            f"请为新运行使用独立集合，不自动清理已有集合 {collection_name}。"
+        )
+    if config.support_enabled:
+        expected_ids = {
+            str(row.get("evidence_id") or "") for row in incoming_rows
+        }
+        actual_ids = set(knowledge_base.list_ids())
+        if actual_ids != expected_ids:
+            missing = sorted(expected_ids - actual_ids)
+            extra = sorted(actual_ids - expected_ids)
+            raise RuntimeError(
+                "支持集合证据 ID 不完整或包含额外片段；不自动清理。"
+                f" 缺少={missing} 额外={extra}"
+            )
+    logger.info(
+        "零售知识集合 %s: %s 个片段，本次写入 %s 个",
+        collection_name,
+        total,
+        added,
+    )
+    return knowledge_base
+
+
+def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factory=None,
+                          public_knowledge=None, startup_cleanup=None) -> RetailRuntime:
+
+    if config.support_enabled:
+        if str(config.language).lower() != "zh":
+            raise RuntimeError("有限支持只支持中文零售 profile")
+        if not config.enable_knowledge:
+            raise RuntimeError("有限支持需要启用知识检索")
+        if config.support_collection == config.knowledge_collection:
+            raise RuntimeError("支持集合不能与旧知识集合同名")
+        _validate_collection_name(
+            config.support_collection, "RETAIL_SUPPORT_COLLECTION"
+        )
+
+    required_files = [
+        (config.seed_path, "公开种子"),
+        (config.policy_path, "固定政策"),
+    ]
+    use_v2 = config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID
+    if config.enable_knowledge and not use_v2:
+        required_files.append((config.knowledge_path, "冻结知识"))
+    for path, label in required_files:
+        if not path.is_file():
+            raise RuntimeError(f"{label}文件不存在: {path}")
+
+    policy_sha = _sha256_file(config.policy_path)
+    if policy_sha != EXPECTED_POLICY_SHA256:
+        raise RuntimeError(
+            f"固定政策哈希不一致: {policy_sha} != {EXPECTED_POLICY_SHA256}"
+        )
+    material = _knowledge_material(config, use_v2) if public_knowledge is None else None
+
     ledger = RetailLedger(
         path=config.ledger_path,
         budget_cny=config.budget_cny,
@@ -843,6 +949,9 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         stage="agent",
         thinking={"type": config.model_thinking} if config.model_thinking in {"enabled", "disabled"} else None,
     )
+
+    if startup_cleanup is not None:
+        startup_cleanup.push_async_callback(client.aclose)
 
     store = RetailStore(
         config.db_path, config.seed_path, language=config.language
@@ -874,71 +983,22 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             collection_suffix=config.memory_collection_suffix,
             cross_conv_history=False,
             profile_enabled=config.profile_enabled,
+            **({"require_server": True} if config.product_profile == "full" else {}),
         )
+        if startup_cleanup is not None:
+            startup_cleanup.push_async_callback(memory.close)
 
     knowledge_base = None
     tool_manager = None
     if config.enable_knowledge:
-        collection_name = (
-            config.support_collection
-            if config.support_enabled
-            else config.knowledge_collection
-        )
-        expected_segments = (
-            COMBINED_KNOWLEDGE_SEGMENTS
-            if config.support_enabled
-            else EXPECTED_KNOWLEDGE_SEGMENTS
-        )
-        knowledge_base = KnowledgeBase(
-            chroma_host=config.chroma_host,
-            chroma_port=config.chroma_port,
-            chroma_path=str(config.chroma_path),
-            collection_name=collection_name,
-            load_demo_documents=False,
-            embedding_function=encoder,
-            **({"v2_corpus_sha": corpus_sha} if use_v2 else {}),
-        )
-        if use_v2:
-            expected_segments = len(knowledge_rows)
-            expected_ids = {row["evidence_id"] for row in knowledge_rows}
-            if not set(knowledge_base.list_ids()) <= expected_ids:
-                raise RuntimeError("Knowledge V2 集合包含未登记的证据 ID")
-        incoming_rows = (
-            list(knowledge_rows) + list(support_rows)
-            if config.support_enabled
-            else list(knowledge_rows)
-        )
-        added = knowledge_base.upsert_evidence(incoming_rows)
-        knowledge_base.configure_retrieval(incoming_rows, config.retrieval_mode)
-        total = knowledge_base.doc_count
-        if total != expected_segments:
-            raise RuntimeError(
-                "零售知识集合数量不符: "
-                f"{total} != {expected_segments}；"
-                f"请为新运行使用独立集合，不自动清理已有集合 {collection_name}。"
-            )
-        if config.support_enabled:
-            expected_ids = {
-                str(row.get("evidence_id") or "") for row in incoming_rows
-            }
-            actual_ids = set(knowledge_base.list_ids())
-            if actual_ids != expected_ids:
-                missing = sorted(expected_ids - actual_ids)
-                extra = sorted(actual_ids - expected_ids)
-                raise RuntimeError(
-                    "支持集合证据 ID 不完整或包含额外片段；不自动清理。"
-                    f" 缺少={missing} 额外={extra}"
-                )
-        logger.info(
-            "零售知识集合 %s: %s 个片段，本次写入 %s 个",
-            collection_name,
-            total,
-            added,
-        )
-        reranker = None
-        if config.reranker_model == "qwen":
-            model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
-            reranker = QwenReranker(python=config.qwen_python, model_path=model_dir / "qwen3-reranker-0.6b")
+        if public_knowledge is not None:
+            knowledge_base, reranker = public_knowledge.index, public_knowledge.reranker
+        else:
+            knowledge_base = _prepare_knowledge(config, encoder, use_v2, material)
+            reranker = None
+            if config.reranker_model == "qwen":
+                model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
+                reranker = QwenReranker(python=config.qwen_python, model_path=model_dir / "qwen3-reranker-0.6b")
         tool_manager = MCPToolManager(
             api_key=api_key,
             base_url=config.base_url or None,
@@ -1058,6 +1118,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         run_id=ledger.run_id,
         ledger_summary=ledger.summary,
         profile_enabled=config.profile_enabled,
+        product_runtime=bool(config.product_profile),
         max_message_chars=config.max_message_chars,
         max_context_chars=config.max_context_chars,
         language=language,
@@ -1089,4 +1150,32 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         agent=agent,
         service=service,
         mcp_client=mcp_client,
+        borrows_public_knowledge=public_knowledge is not None,
     )
+
+
+async def start_product_runtime(config: RetailRuntimeConfig, resources) -> RetailRuntime:
+    """装配产品会话。启动前检查公共资源，失败时回收本次独占客户端。"""
+    from agents.runtime_profiles import ProfileError
+
+    public = None
+    if config.product_profile == "full":
+        for path, label in ((config.seed_path, "种子"), (config.policy_path, "政策")):
+            if not path.is_file():
+                raise ProfileError(f"Full 缺少固定零售{label}。请运行文档中的资产准备步骤。")
+        if not config.redis_url:
+            raise ProfileError("Full 需要配置 REDIS_URL。")
+        from redis.asyncio import from_url
+
+        try:
+            async with from_url(config.redis_url, socket_connect_timeout=3, socket_timeout=3) as redis:
+                await redis.ping()
+        except Exception as ex:
+            raise ProfileError("Full 无法连接 Redis。请检查本地服务和 REDIS_URL。") from ex
+        public = await resources.acquire(config)
+
+    async with AsyncExitStack() as cleanup:
+        runtime = build_retail_runtime(config, public_knowledge=public, startup_cleanup=cleanup)
+        cleanup.pop_all()
+    await runtime.start()
+    return runtime

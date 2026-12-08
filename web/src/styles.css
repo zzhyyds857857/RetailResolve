@@ -421,3 +421,14 @@ pre.code.fold::after { content: ""; position: absolute; left: 0; right: 0; botto
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.runtime-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem 1.25rem;
+  margin: .5rem 0 0;
+  font-size: .78rem;
+}
+.runtime-capabilities div { display: grid; gap: .15rem; }
+.runtime-capabilities dt { opacity: .72; }
+.runtime-capabilities dd { margin: 0; overflow-wrap: anywhere; }

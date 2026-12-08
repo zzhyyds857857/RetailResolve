@@ -1,4 +1,4 @@
-import type { GraphSpec, LiveEvent, SessionInfo, Snapshot } from "./model";
+import type { GraphSpec, LiveEvent, RuntimeProfile, SessionInfo, Snapshot } from "./model";
 import type { Lang } from "./i18n";
 
 export interface Scenario {
@@ -92,11 +92,13 @@ export const api = {
     if (finishedTurns !== turns || activeTurn !== undefined) throw new Error("Incomplete recording");
     return events;
   },
-  createSession: (mode: string, language: Lang) =>
+  profiles: (signal?: AbortSignal) => fetch("/api/web/profiles", { signal })
+    .then((r) => json<{ profile: RuntimeProfile; mode: string; language: Lang }>(r)),
+  createSession: (mode: string, language: Lang, profile: RuntimeProfile) =>
     fetch("/api/web/sessions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, language }),
+      body: JSON.stringify({ mode, language, profile }),
     }).then((r) => json<SessionInfo & { snapshot: Snapshot }>(r)),
   closeSession: (id: string) => fetch(`/api/web/sessions/${id}`, { method: "DELETE" }),
   search: (id: string, q: string) =>

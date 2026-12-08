@@ -142,6 +142,7 @@ class MemoryManager:
         collection_suffix: str = "",
         cross_conv_history: bool = True,
         profile_enabled: bool = True,
+        require_server: bool = False,
     ):
         if not model:
             raise ValueError("model is required")
@@ -173,6 +174,8 @@ class MemoryManager:
             self._use_server = True
             logger.info(f"ChromaDB 已连接: {chroma_host}:{chroma_port}")
         except Exception:
+            if require_server:
+                raise
             logger.info(f"ChromaDB 服务不可用，使用本地嵌入式模式: {chroma_path}")
             chroma = chromadb.PersistentClient(
                 path=chroma_path,
@@ -234,24 +237,25 @@ class MemoryManager:
         if compact and count >= self.COMPRESS_AT:
             await self._compress(user_id, conv_id, session_key)
 
-    async def update_profile(self, user_id: str, conv_id: str) -> None:
+    async def update_profile(self, user_id: str, conv_id: str, *, profile_user_id: Optional[str] = None) -> None:
         """Serialize read, extraction and persistence for this user."""
         if not self._profile_enabled:
             return
         user_id = self._validate_identity(user_id)
-        lock = self._profile_locks.setdefault(user_id, asyncio.Lock())
+        profile_id = user_id if profile_user_id is None else self._validate_identity(profile_user_id)
+        lock = self._profile_locks.setdefault(profile_id, asyncio.Lock())
         async with lock:
             try:
                 messages = await self._get_working_memory(user_id, conv_id)
                 if not messages:
                     return
-                current = await self._read_profile(user_id)
-                pending = self._uncertain_profile_writes.get(user_id)
+                current = await self._read_profile(profile_id)
+                pending = self._uncertain_profile_writes.get(profile_id)
                 if pending:
                     if current is None or current.write_id != pending:
                         logger.warning("Profile update deferred while an earlier write is unconfirmed")
                         return
-                    self._uncertain_profile_writes.pop(user_id)
+                    self._uncertain_profile_writes.pop(profile_id)
 
                 text = self._safe_text(
                     "\n".join(f"{message.role.value}: {message.content}" for message in messages[-10:])
@@ -274,7 +278,7 @@ class MemoryManager:
                 )
                 profile = parse_profile(extract_text_content(response.content))
                 document = serialize_profile(profile)
-                await self._finish_profile_write(user_id, conv_id, document)
+                await self._finish_profile_write(profile_id, conv_id, document)
             except (BudgetExceeded, TurnRequestLimitExceeded):
                 raise
             except _ProfileReadError as ex:
@@ -335,6 +339,9 @@ class MemoryManager:
         user_id: str,
         conv_id: str,
         query: str = "",
+        *,
+        include_profile: bool = True,
+        profile_user_id: Optional[str] = None,
     ) -> MemoryContext:
         """构造一次 Agent 请求使用的记忆上下文。"""
         session_key = self._session_key(user_id, conv_id)
@@ -348,8 +355,8 @@ class MemoryManager:
             query or (recent[-1].content if recent else ""),
         )
         profile = (
-            await self._get_profile(user_id)
-            if getattr(self, "_profile_enabled", True)
+            await self._get_profile(user_id if profile_user_id is None else profile_user_id)
+            if include_profile and getattr(self, "_profile_enabled", True)
             else {}
         )
 
