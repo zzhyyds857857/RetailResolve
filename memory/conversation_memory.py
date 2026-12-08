@@ -89,15 +89,20 @@ class MemoryContext:
         """构造 prompt 前移除代理项字符。"""
         return text.encode("utf-8", errors="ignore").decode("utf-8")
 
-    def to_prompt_text(self) -> str:
+    def to_prompt_text(self, *, deduplicate: bool = False) -> str:
         """把记忆上下文格式化为 prompt 文本。"""
         parts = []
         if self.summary:
             parts.append(f"[会话摘要]\n{self._clean(self.summary)}")
-        if self.relevant_history:
+        history = self.relevant_history
+        if deduplicate:
+            seen = {self._clean(self.summary).strip()}
+            seen.update(self._clean(message.content).strip() for message in self.recent_messages[-8:])
+            history = [episode for episode in history if self._clean(episode).strip() not in seen]
+        if history:
             parts.append(
                 "[相关历史]\n"
-                + "\n".join(f"- {self._clean(h)}" for h in self.relevant_history[:3])
+                + "\n".join(f"- {self._clean(h)}" for h in history[:3])
             )
         if self.user_profile:
             parts.append(
@@ -340,6 +345,7 @@ class MemoryManager:
         conv_id: str,
         query: str = "",
         *,
+        recall_episodic: bool = True,
         include_profile: bool = True,
         profile_user_id: Optional[str] = None,
     ) -> MemoryContext:
@@ -353,7 +359,7 @@ class MemoryManager:
             user_id,
             conv_id,
             query or (recent[-1].content if recent else ""),
-        )
+        ) if recall_episodic else []
         profile = (
             await self._get_profile(user_id if profile_user_id is None else profile_user_id)
             if include_profile and getattr(self, "_profile_enabled", True)

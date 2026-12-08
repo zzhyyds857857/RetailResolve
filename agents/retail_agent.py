@@ -343,6 +343,8 @@ class RetailService:
         publish_revision: bool = False,
         plan_client: Any = None,
         adaptive_rag: bool = False,
+        task_facts_mode: str = "per_turn",
+        memory_recall: str = "legacy",
     ):
         self.store = store
         # 为空时不维护请求清单（消融对照）。
@@ -352,6 +354,8 @@ class RetailService:
         self.adaptive_rag = adaptive_rag
         # 为空时不维护事实账本（消融对照）。
         self.fact_client = fact_client
+        self.task_facts_mode = task_facts_mode
+        self.memory_recall = memory_recall
         self.skill_library = skill_library
         # 为空时沿用两轮可见窗口（消融对照）；否则由完整消息日志编排上下文。
         self.context_engine = context_engine
@@ -472,22 +476,30 @@ class RetailService:
         """抽取本轮用户陈述的事实增量并校验引用后记账；同一轮只处理一次。"""
         if self.fact_client is None:
             return {}
-        from memory.task_facts import apply_ops, extract
+        from memory.task_facts import apply_ops, extract, is_social_turn
 
         facts, processed = self.store.task_facts(client_user_id, conv_id)
         if processed >= turn:
             return {"skipped": "already_processed"}
+        trigger = "per_turn"
+        if self.task_facts_mode == "event_driven":
+            if is_social_turn(message):
+                self.store.save_task_facts(client_user_id, conv_id, facts, turn)
+                live_events.emit("check", "task_facts_trigger", decision="safe_skip")
+                return {"skipped": "no_fact_change", "trigger": "standalone_social"}
+            trigger = "conservative_fallback"
         history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "task_facts") as live:
             ops = await extract(self.fact_client, self.confirmation_model, facts, previous, message)
-            live.set(ops=ops)
+            live.set(ops=ops, trigger=trigger)
         if ops is None:
-            return {"error": "extraction_failed"}
+            return {"error": "extraction_failed", "trigger": trigger}
         out = apply_ops(facts, ops, message, turn)
         live_events.emit("check", "task_facts_validate", accepted=out["accepted"], rejected=out["rejected"])
         self.store.save_task_facts(client_user_id, conv_id, out["facts"], turn)
-        return {"accepted": [a["action"] for a in out["accepted"]],
+        return {"status": "extracted", "trigger": trigger,
+                "accepted": [a["action"] for a in out["accepted"]],
                 "rejected": [r["reason"] for r in out["rejected"]]}
 
     async def _update_plan(self, message, client_user_id, conv_id, turn, after_event_id) -> Dict[str, Any]:
@@ -650,6 +662,7 @@ class RetailService:
         from core.retail_semantic_router import task_view, visible_history
 
         context_text = ""
+        memory_on_demand = self.memory_recall == "on_demand"
         history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False) or visible_history(support_record)
         if self.memory is not None:
             try:
@@ -658,6 +671,21 @@ class RetailService:
                      "profile_user_id": bound_user_id}
                     if self.product_runtime else {}
                 )
+                if memory_on_demand:
+                    from agents.retail_plan import open_goals
+                    from memory.task_facts import is_social_turn
+
+                    standalone_faq = message.strip().rstrip("?？") in {
+                        "你们支持哪些支付方式", "商店支持哪些支付方式",
+                        "What payment methods do you accept", "What payment methods does the store accept",
+                    }
+                    needs_history = (
+                        pending_brief or support_packet or support_blocked or plan_update.get("error")
+                        or (plan and open_goals(plan))
+                    )
+                    recall = bool(needs_history) or not (is_social_turn(message) or standalone_faq)
+                    profile_access["recall_episodic"] = recall
+                    live_events.emit("memory", "episodic_recall_decision", requested=recall)
                 memory_context = await self.memory.get_context(
                     client_user_id, conv_id, query=message, **profile_access
                 )
@@ -665,7 +693,10 @@ class RetailService:
                     live_events.emit("memory", "memory_read")
                     if getattr(memory_context, "user_profile", None):
                         live_events.emit("memory", "profile_read")
-                context_text = memory_context.to_prompt_text()
+                if memory_on_demand:
+                    context_text = memory_context.to_prompt_text(deduplicate=True)
+                else:
+                    context_text = memory_context.to_prompt_text()
                 # 普通对话也传入可见历史；摘要和画像不作为用户消息或确认授权。
                 recent = [
                     {"role": getattr(m.role, "value", m.role), "content": m.content[:300]}
@@ -673,7 +704,7 @@ class RetailService:
                     if getattr(m.role, "value", m.role) in ("user", "assistant")
                     and isinstance(m.content, str) and m.content.strip()
                 ]
-                history = recent[-4:] or history
+                history = (history or recent[-4:]) if memory_on_demand else (recent[-4:] or history)
                 if len(context_text) > self.max_context_chars:
                     context_text = (
                         "[较早上下文已截断]\n"
@@ -802,7 +833,8 @@ class RetailService:
                 public_candidates = {} if engine.adaptive else None
                 messages = engine.view(client_user_id, conv_id, user_content, tools.keys(), extra=extra,
                                        historical_states=historical_states, public_candidates=public_candidates,
-                                       before_turn=turn - engine.keep_recent_turns)
+                                       before_turn=turn - engine.keep_recent_turns,
+                                       memory_state=state if memory_on_demand and context_text else None)
                 if engine.adaptive or engine.soft_estimator is not None:
                     from core.context_selection import select_request, selected_product
 

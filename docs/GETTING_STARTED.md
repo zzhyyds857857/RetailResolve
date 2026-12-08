@@ -127,7 +127,8 @@ Web 固定费率来自代码中的历史价格，账本据此做本地预算和�
 
 - Full 固定使用公开 Knowledge V2、Qwen Embedding、Hybrid 和 Qwen Reranker。旧语料与替代检索配置仍由独立评测装配。
 - RETAIL_SUPPORT_COLLECTION 指定公共集合基础名，实际名称包含语料与向量身份。启动校验已有集合，检测到冲突时停止。
-- RETAIL_PROFILE_ENABLED 和 RETAIL_TASK_FACTS 可显式设置为 true。产品画像只在 SQLite 会话已绑定经核验账户后读写。
+- RETAIL_PROFILE_ENABLED 可显式设置为 true。产品画像只在 SQLite 会话已绑定经核验账户后读写。
+- RETAIL_TASK_FACTS 默认 false，可设 true 或 per_turn 使用逐轮提取，或设 event_driven 试用事件驱动提取。RETAIL_MEMORY_RECALL 默认 legacy，可设 on_demand 试用按需情景检索。 [P4 配置与验证](../evaluation/P4_RESULTS.md)
 - RETAIL_SEMANTIC_ROUTING 可在中文 Full Multi 显式开启。RETAIL_SEMANTIC_MODEL_PATH 可指向已经准备的工件。 [知识设计](RAG_DESIGN.md) · [Agent 与记忆设计](AGENT_DESIGN.md)
 
 

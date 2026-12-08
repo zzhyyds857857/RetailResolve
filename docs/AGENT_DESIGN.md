@@ -65,3 +65,12 @@ Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话�
 任务感知视图复用已绑定的用户、当前角色和 Request Plan。只有 General 或 Billing 在本轮明确提供唯一商品及关联订单、仅有一个活动目标、没有待确认或未匹配操作且请求达到软预算时，才投影更早的无关公开商品查询结果。投影保留商品标识、历史来源说明和原 Tool Use / Tool Result ID。当前工具结果、授权和交易记录、用户表述、目标、撤回和未知写入证据继续走原有路径。Technical 继续用其受限输入。协议不完整时保留原请求视图，完整会话日志继续持久化。
 
 去重与投影在派生消息中构造，不生成摘要模型请求。需要更多保护字段时允许保留超出软预算的视图，发送前继续由原费用门禁决定能否发送。 [评测方法](../evaluation/README.md#p2-离线对照方法)
+
+
+### P4 的记忆与事实提取
+
+`RETAIL_MEMORY_RECALL=on_demand` 对整句问候、致谢和少量独立公共支付方式问题做按需召回。打开待确认操作、Request Plan 活动目标、相关 Support Packet，或存在读取与计划错误时，继续查询情景记忆。Redis 快照、Outbox 恢复、写入和压缩仍沿用原流程。对 Compiled Context 的当前及历史状态投影做逐字去重，保留没有出现在当前对话视图中的文本。原始日志和业务记录保留完整。Technical 仍由角色视图隔离。
+
+产品会话优先使用 SQLite 中发布的可见对话进行消歧。SQLite 与 MCP 提供业务事实，当前用户消息和服务端确认记录决定授权，当前 Request Plan 与本轮表达解释任务目标。Memory、Profile、摘要、Task Facts 和 Handoff 都是参考输入。Profile 记录更新时刻，当前读取没有时间过期判断，因此旧偏好仍可能被读取。
+
+`RETAIL_TASK_FACTS=event_driven` 只在完整且独立的问候和致谢中记录安全跳过。其余输入走既有预算阶段和原文校验，包括短确认、否定、条件、撤回和模糊代词。安全跳过推进 SQLite 已处理回合。提取失败保留原事实和原处理位置，可在同轮重试。Request Plan、身份核验及确认独立运行。 [P4 对照](../evaluation/P4_RESULTS.md)

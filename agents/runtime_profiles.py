@@ -28,6 +28,7 @@ class ProductProfile:
     profile_enabled: bool
     semantic_routing: bool
     retrieval_strategy: str = "relevance"
+    task_facts_mode: str = "per_turn"
 
     @property
     def full(self) -> bool:
@@ -42,7 +43,8 @@ class ProductProfile:
             "knowledge_corpus": CORPUS_ID if self.full else "",
             "embedding_model": "qwen", "retrieval_mode": "hybrid",
             "reranker_model": "qwen", "retrieval_strategy": self.retrieval_strategy,
-            "task_facts": self.task_facts, "profile_enabled": self.profile_enabled,
+            "task_facts": self.task_facts, "task_facts_mode": self.task_facts_mode,
+            "profile_enabled": self.profile_enabled,
             "semantic_routing": self.semantic_routing,
         }
 
@@ -60,6 +62,15 @@ def _flag(key: str) -> bool | None:
     if value and value not in _BOOL:
         raise ProfileError(f"{key} 应设置为 true 或 false。")
     return _BOOL.get(value)
+
+
+def task_facts_setting() -> tuple[bool, str]:
+    value = _text("RETAIL_TASK_FACTS")
+    if value == "event_driven":
+        return True, value
+    if value == "per_turn":
+        return True, value
+    return bool(_flag("RETAIL_TASK_FACTS")), "per_turn"
 
 
 def resolve_product_profile(
@@ -80,10 +91,11 @@ def resolve_product_profile(
     retrieval = _text("RETAIL_RETRIEVAL_STRATEGY") if name == "full" else ""
     if retrieval not in {"", "relevance", "adaptive"}:
         raise ProfileError("Full RETAIL_RETRIEVAL_STRATEGY 只支持 relevance 或 adaptive。")
+    task_facts, task_facts_mode = task_facts_setting()
     profile = ProductProfile(
         name, agent_mode, language,
-        bool(_flag("RETAIL_TASK_FACTS")), bool(_flag("RETAIL_PROFILE_ENABLED")),
-        bool(_flag("RETAIL_SEMANTIC_ROUTING")), retrieval or "relevance",
+        task_facts, bool(_flag("RETAIL_PROFILE_ENABLED")),
+        bool(_flag("RETAIL_SEMANTIC_ROUTING")), retrieval or "relevance", task_facts_mode,
     )
     required_flags = {
         "RETAIL_REQUEST_PLAN": True,
