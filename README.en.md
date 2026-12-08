@@ -57,3 +57,7 @@ The v1.0.1 candidate asks for both identity details and the order ID when both a
 [Setup and demos](docs/GETTING_STARTED.md) · [Architecture and workflows](docs/ARCHITECTURE.md) · [Agent design](docs/AGENT_DESIGN.md) · [Tool safety](docs/TOOL_SECURITY.md) · [RAG design](docs/RAG_DESIGN.md) · [Testing and evidence](docs/TESTING.md) · [Evaluation entry points](evaluation/README.md)
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+## Adaptive RAG
+
+Full defaults to `relevance`. Set `RETAIL_RETRIEVAL_STRATEGY=adaptive` to try original-query retrieval, bounded follow-up search, conditional local reranking, and citation checks. Set `RETAIL_ADAPTIVE_RERANK=false` to disable reranking on this path. Lite keeps its existing resource profile. [RAG design](docs/RAG_DESIGN.md) · [Offline evaluation](evaluation/README.md#p3-adaptive-rag)

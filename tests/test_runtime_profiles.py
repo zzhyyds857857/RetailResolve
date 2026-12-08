@@ -205,6 +205,9 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
 
     monkeypatch.setenv("RETAIL_RUNTIME_PROFILE", "full")
     strategy = os.getenv("P2_FULL_CONTEXT_STRATEGY", "legacy")
+    p3 = os.getenv("P3_FULL_RETRIEVAL") == "adaptive"
+    if p3:
+        monkeypatch.setenv("RETAIL_RETRIEVAL_STRATEGY", "adaptive")
     monkeypatch.setenv("RETAIL_CONTEXT_STRATEGY", strategy)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-offline-test-key")
     monkeypatch.setenv("LLM_MODEL", "scripted")
@@ -324,10 +327,15 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert a.runtime.memory._session_key("same", "same") != b.runtime.memory._session_key("same", "same")
         embedding = a.runtime.knowledge_base._embedding_function
         reranker = a.runtime.tool_manager._reranker
-        processes = [embedding._process, reranker._process]
-        assert len(manager.resources._workers) == 2 and len({p.pid for p in processes}) == 2
+        processes = [embedding._process]
+        if p3:
+            assert reranker._process is None
+        else:
+            processes.append(reranker._process)
+        assert len(manager.resources._workers) == 2
         assert len(manager.resources._indexes) == 1
-        assert warmups == ["embedding", "reranker"]
+        expected_warmups = ["embedding"] if p3 else ["embedding", "reranker"]
+        assert warmups == expected_warmups
         assert a.runtime.knowledge_base.doc_count == 46
         query_elapsed = []
         search_elapsed = []
@@ -349,7 +357,17 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
                 search_elapsed.append(trace["data"]["latency_ms"])
                 expected = f"RRV2.SUP.PAIR0{turn}"
                 assert expected in event["response"]
-                assert {"knowledge", "reranker", "support", "memory"} <= set(event["capabilities_used"])
+                assert {"knowledge", "support", "memory"} <= set(event["capabilities_used"])
+                if p3:
+                    retrieval, = [node["data"] for node in events if node.get("name") == "adaptive_rag"]
+                    assert retrieval["rewrite_calls"] == 0 and retrieval["strategy"] == "adaptive"
+                    assert retrieval["rerank_candidates"] <= 5
+                    assert expected in retrieval["final_ids"]
+                    requests = [node for node in events if node.get("kind") == "model"
+                                and node.get("name") == "retrieval"]
+                    assert not requests
+                else:
+                    assert "reranker" in event["capabilities_used"]
             if turn == 4:
                 assert a.runtime.store.load_support_state(a.client_id, a.conv_id)["return_flow"]["status"] != "submitted"
             if turn == 7:
@@ -391,7 +409,30 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         other, _ = send(client, b.id, f"我的邮箱是 {other_customer['email']}，请查询订单 {other_order['order_id']} 和商品 {product}。")
         assert {"get_product_details", "get_order_details"} <= set(other["tools_used"])
         assert "knowledge" not in other["capabilities_used"]
-        assert warmups == ["embedding", "reranker"]
+        assert warmups == expected_warmups
+        if p3:
+            from concurrent.futures import ThreadPoolExecutor
+            from mcp_tools.adaptive_retrieval import frozen_evidence
+
+            assert a.runtime.tool_manager._reranker is b.runtime.tool_manager._reranker
+            fixture = [frozen_evidence()["RRV2.POL.RETURN"]]
+            reranker.score_with_diagnostics("退货", fixture)
+            failed_worker = reranker._process
+            original_timeout = reranker.timeout
+            reranker.timeout = 0.001
+            try:
+                with pytest.raises(TimeoutError):
+                    reranker.score_with_diagnostics("退货", fixture)
+            finally:
+                reranker.timeout = original_timeout
+            assert failed_worker.poll() is not None and reranker._process is None
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                pending = [pool.submit(reranker.score_with_diagnostics, query, fixture)
+                           for query in ("退货", "换货")]
+                results = [future.result() for future in pending]
+            assert sum(stats["startup_ms"] is not None for _, stats in results) == 1
+            assert all(len(scores) == len(stats["token_lengths"]) == 1 for scores, stats in results)
+            processes.append(reranker._process)
         rss = [next(line.split()[1] for line in Path(f"/proc/{proc.pid}/status").read_text().splitlines()
                     if line.startswith("VmRSS:")) for proc in processes]
         print(json.dumps({"lite_session_s": round(lite, 3), "full_first_session_s": round(cold, 3),

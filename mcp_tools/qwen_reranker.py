@@ -1,14 +1,17 @@
 """在既有独立推理环境中运行固定版本的本地相关性模型。"""
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import math
 import os
+import queue
 from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 
 if __package__:
     from mcp_tools.qwen_embedding import QwenEmbeddingFunction, ROOT
@@ -103,6 +106,13 @@ class QwenReranker(QwenEmbeddingFunction):
         super().__init__(python=python, model_path=model_path or ROOT / "data/models/qwen3-reranker-0.6b", timeout=timeout)
 
     def score(self, query: str, items: list[dict]) -> list[float]:
+        return self._score(query, items, recover=False)[0]
+
+    def score_with_diagnostics(self, query: str, items: list[dict]) -> tuple[list[float], dict]:
+        return self._score(query, items, recover=True)
+
+    def _score(self, query: str, items: list[dict], *, recover: bool) -> tuple[list[float], dict]:
+        started = time.perf_counter()
         if not isinstance(query, str) or not query.strip() or len(query) > 4000:
             raise ValueError("重排问题必须为1至4000字文本")
         if (len(items) > 80 or any(not isinstance(item, dict) or not str(item.get("content") or "").strip()
@@ -112,7 +122,9 @@ class QwenReranker(QwenEmbeddingFunction):
             if self._closed:
                 raise RuntimeError("重排器已关闭")
             if not items:
-                return []
+                return [], {}
+            acquired = time.perf_counter()
+            startup_ms = None
             try:
                 if self._process is None:
                     if not self.python.is_file():
@@ -128,13 +140,26 @@ class QwenReranker(QwenEmbeddingFunction):
                     self._reader.start()
                     if self._receive().get("identity") != self.identity:
                         raise RuntimeError("重排进程身份不符")
+                    startup_ms = (time.perf_counter() - acquired) * 1000
                 self._process.stdin.write(json.dumps({"query": query, "passages": [passage_text(i) for i in items]}, ensure_ascii=False) + "\n")
                 self._process.stdin.flush()
                 reply = self._receive()
                 scores = validate_scores(reply.get("scores"), len(items))
-                return scores
+                if not recover:
+                    return scores, {}
+                stats = reply.get("stats")
+                diagnostics = dict(stats) if isinstance(stats, dict) else {}
+                diagnostics.update(queue_ms=(acquired-started)*1000,
+                                   startup_ms=startup_ms, elapsed_ms=(time.perf_counter()-acquired)*1000)
+                return scores, diagnostics
             except Exception:
                 self._stop()
+                if recover:
+                    # The previous reader owns its old pipe and has been joined by _stop.
+                    self._process = self._reader = None
+                    self._replies = queue.Queue()
+                    self._closed = False
+                    atexit.register(self.close)
                 raise
 
 

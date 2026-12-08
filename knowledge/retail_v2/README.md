@@ -26,20 +26,7 @@ python -m evaluation.build_retail_knowledge_v2 --assets data/retail-assets --che
 
 ## 选择 V2
 
-在中文零售 CLI/API 的实验环境中设置以下开关。Web 实时会话使用固定轻量配置，关闭 Knowledge 与 Support。先按项目说明准备真实 HTTP Chroma 和项目兼容的 MiniLM 缓存。
-
-```dotenv
-RETAIL_ENABLE_KNOWLEDGE=true
-RETAIL_KNOWLEDGE_CORPUS=retail-knowledge-v2
-RETAIL_EMBEDDING_MODEL=minilm
-RETAIL_RERANKER_MODEL=llm
-RETAIL_RETRIEVAL_MODE=hybrid
-RETAIL_RETRIEVAL_STRATEGY=relevance
-RETAIL_SEMANTIC_ROUTING=false
-RETAIL_SUPPORT_ENABLED=false
-```
-
-启动读取公开的 V2 manifest，验证语料和证据 ID。Chroma 集合按语料哈希、编码器身份和 `RETAIL_COLLECTION` 命名空间隔离。Technical 的 V2 知识检索只返回公开商品和符合用户原话适用范围的耳机排障。耳机排障要求原话包含目录名称 Wireless Earbuds 或商品 ID 9924732112，并明确提到蓝牙发现、配对或连接问题。该角色的私有上下文和业务工具权限仍由原有机制控制。
+普通 API、CLI 和 Web 共用 Lite 与 Full。Lite 默认关闭知识检索和 Support。Full 加载中文 Knowledge V2、本地 Qwen Hybrid 及有限 Support，默认 `relevance`。P3 可在 Full 显式设置 `RETAIL_RETRIEVAL_STRATEGY=adaptive`。历史评测可以继续通过显式配置使用 MiniLM 或原实验策略。 [当前配置](../../docs/GETTING_STARTED.md) · [Adaptive RAG](../../docs/RAG_DESIGN.md#p3-adaptive-rag)
 
 ## 检索与 Agent 复现
 

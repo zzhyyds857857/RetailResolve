@@ -157,9 +157,22 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                             and packet.get("issue") == PAIRING_ISSUE
                             and support_evidence_applicable({"product_id": EARBUDS_ID}, packet))
                        if support_enabled else retail_v2_pairing_question(req.message))
+            plan = None
+            if getattr(tool_manager, "retrieval_strategy", "") == "adaptive":
+                from mcp_tools.adaptive_retrieval import plan_query
+                plan = plan_query(req.message, packet, technical=products_only, allow_pairing=pairing)
+                pairing = plan.pairing
+
+            def applicable(_req, item):
+                if not retail_v2_evidence_applicable(item, pairing, products_only):
+                    return False
+                if plan is None:
+                    return True
+                from mcp_tools.adaptive_retrieval import adaptive_scope
+                return adaptive_scope(item, plan.products)
+
             shared = build_shared_rag_tools(
-                tool_manager,
-                filter_for_request=lambda _req, item: retail_v2_evidence_applicable(item, pairing, products_only),
+                tool_manager, filter_for_request=applicable, adaptive_plan=plan,
             )["search_knowledge_base"]
             return await shared.handler(req, args)
         return search
@@ -169,7 +182,9 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
         name=spec.name, input_schema=spec.input_schema, handler=handler(False),
         public_product_handler=handler(True),
         description=("查阅公开零售 Knowledge V2，返回 evidence_id 与来源。只引用可直接支持回答的证据。"
-                     "结果为空、降级或证据不充分时说明无法核实。订单归属、实时商品和交易事实仍以业务工具为准。"),
+                     "结果为空、降级或证据不充分时说明无法核实。订单归属、实时商品和交易事实仍以业务工具为准。"
+                     + (" 按 retrieval.action 澄清、拒答或调用获授权的业务工具。证据仅部分覆盖时只回答可核实部分。"
+                        if getattr(tool_manager, "retrieval_strategy", "") == "adaptive" else "")),
     )
 
 

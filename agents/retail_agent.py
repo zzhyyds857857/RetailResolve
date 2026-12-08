@@ -342,12 +342,14 @@ class RetailService:
         fact_client: Any = None,
         publish_revision: bool = False,
         plan_client: Any = None,
+        adaptive_rag: bool = False,
     ):
         self.store = store
         # 为空时不维护请求清单（消融对照）。
         self.plan_client = plan_client
         # 发布前校验并让模型修订一次；关闭时只由发布守卫替换（对照）。
         self.publish_revision = bool(publish_revision)
+        self.adaptive_rag = adaptive_rag
         # 为空时不维护事实账本（消融对照）。
         self.fact_client = fact_client
         self.skill_library = skill_library
@@ -735,6 +737,9 @@ class RetailService:
             request.retail_plan_check = check_plan_write
             if plan_update.get("error"):
                 live_events.emit("check", "request_plan_unavailable", turn=turn, reason=plan_update["error"])
+        if self.adaptive_rag:
+            from agents.retail_citations import protect_citations
+            request.retail_citation_guard = protect_citations
         if self.publish_revision and query is None:
             def publish_check(text, traces):
                 # Keep the existing revision trigger set. New checks run on the final reply only.
@@ -961,6 +966,9 @@ class RetailService:
                                          result=result, english=self.language == "en",
                                          include_order_status=query.include_order_status,
                                          claimed_cents=query.claimed_cents)
+        citation_reason = ""
+        if request.retail_citation_guard is not None and refund_reply is None:
+            text, citation_reason = request.retail_citation_guard(text, request, traces, language=self.language)
         guarded = constrain_response(
             text, traces=traces if refund_reply is not None else traces + self._order_evidence(
                 client_user_id, conv_id, text, current_bound_user, pending_after, traces),
@@ -988,6 +996,8 @@ class RetailService:
                     guarded.record["refund_requested_order"] = target
         if "unknown_action_result" in guarded.record["findings"]:
             response.success = False
+        if citation_reason:
+            guarded.record["citation_guard"] = citation_reason
         guarded.record["facts_read_ms"] = round(facts_read_ms, 3)
         text = guarded.text
         if guarded.record.get("recovery_signature"):

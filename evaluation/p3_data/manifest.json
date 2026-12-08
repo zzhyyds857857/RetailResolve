@@ -1,0 +1,78 @@
+{
+  "annotation": "AI-assisted, source-grounded annotation",
+  "base_commit": "f375f6541304e606450b9d210672ac1bda920ba7",
+  "corpus_sha256": "aa88ee1cb8f52af4f423355ce4681a4af46bad59007341c3d1cf96a2c932e942",
+  "cross_check_resolution": [
+    "D05 compares RAM and ram case-insensitively",
+    "H06 changed fields depend on the order modification type",
+    "H09 distinguishes the reported PAIR-03 from the other checks and includes refund destination",
+    "H10/H14 treat out-of-scope support passages as annotation basis only",
+    "H11 asks whether evidence establishes delivery, H12 asks for an unavailable institution timestamp"
+  ],
+  "dataset_id": "retailresolve-p3-adaptive-rag-zh",
+  "limitations": [
+    "28 selected cases on a 46-passage corpus",
+    "No external fulfillment or actual private order state is verified",
+    "English, broad product support and generated-answer quality are outside the dataset",
+    "Scenario groups are disjoint; static concepts recur in distinct scenarios because both splits use the same small corpus"
+  ],
+  "protocol": "A claim is covered when one whole alternative evidence set is present. Boundary-only evidence explains why an unavailable fact is unknown and does not count as direct relevance. Answerability describes the requested fact or question and is distinct from retrieval and business-tool permission.",
+  "source_assets_sha256": {
+    "db.json": "413a65160adbdb5fde0ffc0015c49b6d70250b10c18128de169b597af7766765",
+    "policy.md": "2c9652afbce57d6e087768d37cda64d31c53d50b3e3225cfdb791bac66466467"
+  },
+  "splits": {
+    "dev": {
+      "answerability": {
+        "full": 10,
+        "none": 4
+      },
+      "categories": {
+        "ambiguous_product": 1,
+        "catalog": 1,
+        "catalog_multi": 1,
+        "colloquial_policy": 1,
+        "confusable_policy": 1,
+        "live_business": 1,
+        "order_resolution": 1,
+        "out_of_scope": 1,
+        "policy": 1,
+        "policy_multi": 2,
+        "simulated_handoff": 1,
+        "support_multi": 1,
+        "unanswerable_policy": 1
+      },
+      "file": "dev.jsonl",
+      "queries": 14,
+      "sha256": "115f4cb76145afe4ba297fc0f1a0f012f7f8db05574ff93e6a7a9f4cdfb83df9"
+    },
+    "holdout": {
+      "answerability": {
+        "full": 9,
+        "none": 2,
+        "partial": 3
+      },
+      "categories": {
+        "catalog_and_business": 1,
+        "catalog_colloquial": 1,
+        "catalog_multi": 1,
+        "confirmation": 1,
+        "external_boundary": 1,
+        "knowledge_and_business": 1,
+        "live_external_fact": 1,
+        "out_of_scope": 1,
+        "policy_conflict": 1,
+        "policy_multi": 2,
+        "support_and_policy": 1,
+        "unsupported_issue": 1,
+        "wrong_product": 1
+      },
+      "file": "holdout.jsonl",
+      "queries": 14,
+      "sha256": "293c422f9a7e8a486625b7da777799ecd7410c47145cc3439a12dcc6cb063ec1"
+    }
+  },
+  "verification": "Independent Codex reviewer received original questions and trusted sources only; no search rankings, candidate outputs or primary labels. Differences resolved against frozen passages, policy and runtime rules. No human review is claimed.",
+  "version": "1.0.0",
+  "worksheet_sha256": "1f4d5e0ef7adcaed77c34a6aee63cc043175919236a91ce3cea741a6544b437c"
+}

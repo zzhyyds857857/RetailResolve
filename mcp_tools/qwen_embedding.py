@@ -81,13 +81,14 @@ class QwenEmbeddingFunction:
         return self._encode([query], True)
 
     def _read(self, stream):
+        replies = self._replies
         try:
             for line in stream:
-                self._replies.put(json.loads(line))
+                replies.put(json.loads(line))
         except Exception:
-            self._replies.put({"error": "Qwen 输出协议无效"})
+            replies.put({"error": "Qwen 输出协议无效"})
         finally:
-            self._replies.put({"error": "Qwen 编码进程已退出"})
+            replies.put({"error": "Qwen 编码进程已退出"})
 
     def _receive(self):
         try:

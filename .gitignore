@@ -203,3 +203,13 @@ logs/
 *.pem
 *.key
 *.p12
+
+# P3 public evaluation entry points.
+!/evaluation/retail_p3_eval.py
+!/evaluation/p3_data/
+/evaluation/p3_data/*
+!/evaluation/p3_data/dev.jsonl
+!/evaluation/p3_data/holdout.jsonl
+!/evaluation/p3_data/manifest.json
+!/tests/test_adaptive_rag.py
+!/evaluation/retail_p3_agent.py

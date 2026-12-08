@@ -65,6 +65,8 @@ function summary(node: TraceNode, turn: Turn, t: Translate): ReactNode {
         return d.length ? d.map((x) => `${x.op_id ?? ""} → ${x.approved ? "approved" : "not approved"}`).join(" · ") : "…";
       }
       return e.ops ? snippet(e.ops, 100) : "…";
+    case "retrieval": return node.name === "adaptive_rag"
+      ? `${s.evidence_status} · ${s.recall_calls} recall · rerank ${s.rerank_status}` : "";
     case "revision": return snippet(s.feedback, 100);
   }
   return "";

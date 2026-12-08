@@ -28,6 +28,7 @@ class PublicRetailResources:
         self._lock = Lock()
         self._workers = {}
         self._indexes = {}
+        self._warmed_rankers = set()
         self._closed = False
 
     async def acquire(self, config) -> PublicKnowledge:
@@ -59,10 +60,14 @@ class PublicRetailResources:
                 material = runtime._knowledge_material(config, True)
             except Exception as ex:
                 raise ProfileError("Full 的公开 Knowledge V2 语料未通过校验。") from ex
-            key = (namespace, embedding_key, ranking_key, material[1], config.retrieval_mode,
-                   config.retrieval_strategy)
-            if key in self._indexes:
-                return self._indexes[key]
+            key = (namespace, embedding_key, ranking_key, material[1], config.retrieval_mode)
+            cached = self._indexes.get(key)
+            adaptive = config.retrieval_strategy == "adaptive"
+            if cached is not None:
+                if not adaptive and ranking_key not in self._warmed_rankers:
+                    cached.reranker.score("模型预热", [{"content": "政策帮助"}])
+                    self._warmed_rankers.add(ranking_key)
+                return cached
 
             cache = Path(_MemoryEmbeddingFunction.DOWNLOAD_PATH) / "onnx"
             required = ("config.json", "model.onnx", "special_tokens_map.json",
@@ -78,11 +83,12 @@ class PublicRetailResources:
                     staged[embedding_key] = encoder(python=python, model_path=embedding_path)
                     staged[embedding_key](["模型预热"])
                 if ranking_key not in self._workers:
-                    qwen_reranker.verify_model(ranking_path)
                     staged[ranking_key] = reranker(python=python, model_path=ranking_path)
-                    staged[ranking_key].score("模型预热", [{"content": "政策帮助"}])
                 embedding = self._workers.get(embedding_key) or staged[embedding_key]
                 ranking = self._workers.get(ranking_key) or staged[ranking_key]
+                if not adaptive and ranking_key not in self._warmed_rankers:
+                    qwen_reranker.verify_model(ranking_path)
+                    ranking.score("模型预热", [{"content": "政策帮助"}])
             except Exception as ex:
                 self._close_all(staged.values())
                 raise ProfileError("Full 的 Qwen Worker 启动失败。请检查已锁定的本地权重及运行环境。") from ex
@@ -94,6 +100,8 @@ class PublicRetailResources:
 
             acquired = PublicKnowledge(embedding, ranking, index)
             self._workers.update(staged)
+            if not adaptive:
+                self._warmed_rankers.add(ranking_key)
             self._indexes[key] = acquired
             return acquired
 
@@ -116,4 +124,5 @@ class PublicRetailResources:
             self._close_all(item.index for item in self._indexes.values())
             self._close_all(self._workers.values())
             self._indexes.clear()
+            self._warmed_rankers.clear()
             self._workers.clear()

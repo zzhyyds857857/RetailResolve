@@ -426,6 +426,7 @@ class RetailRuntimeConfig:
     retrieval_mode: str = "hybrid"
     reranker_model: str = "qwen"
     retrieval_strategy: str = "relevance"
+    adaptive_rerank: bool = True
     workflow_mode: str = "langgraph"
     checkpoint_path: Optional[Path] = None
     semantic_routing: bool = True
@@ -596,6 +597,7 @@ class RetailRuntimeConfig:
             qwen_model_dir=_env_optional_path("RETAIL_QWEN_MODEL_DIR"),
             reranker_model=_env_text("RETAIL_RERANKER_MODEL", "qwen").lower(),
             retrieval_strategy=_env_text("RETAIL_RETRIEVAL_STRATEGY", "relevance").lower(),
+            adaptive_rerank=_env_bool("RETAIL_ADAPTIVE_RERANK", True),
             language=language,
             support_enabled=support_enabled,
             support_collection=support_collection,
@@ -680,7 +682,9 @@ class RetailRuntime:
         try:
             if not self.borrows_public_knowledge and self.config.enable_knowledge and self.config.embedding_model == "qwen":
                 await asyncio.to_thread(self.knowledge_base._embedding_function, ["模型预热"])
-            if not self.borrows_public_knowledge and self.tool_manager is not None and self.tool_manager._reranker is not None:
+            if (not self.borrows_public_knowledge and self.tool_manager is not None
+                    and self.tool_manager._reranker is not None
+                    and getattr(self.config, "retrieval_strategy", "relevance") != "adaptive"):
                 await asyncio.to_thread(self.tool_manager._reranker.score, "模型预热", [{"content": "政策帮助"}])
             await self.mcp_client.start()
             discovered = self.mcp_client.tools()
@@ -780,10 +784,15 @@ def build_retail_runtime(
     if config.reranker_model not in {"llm", "qwen"}:
         raise ValueError("RETAIL_RERANKER_MODEL 只能是 llm 或 qwen")
     from mcp_tools.evidence_coverage import STRATEGIES
-    if config.retrieval_strategy not in STRATEGIES:
+    if config.retrieval_strategy not in (*STRATEGIES, "adaptive"):
         raise ValueError("未知RETAIL_RETRIEVAL_STRATEGY")
     if config.retrieval_strategy != "relevance" and config.reranker_model != "qwen":
         raise ValueError("实验覆盖策略需要本地Qwen重排")
+    if config.enable_knowledge and config.retrieval_strategy == "adaptive" and (
+        config.knowledge_corpus != V2_CORPUS_ID or config.embedding_model != "qwen"
+        or config.retrieval_mode != "hybrid"
+    ):
+        raise ValueError("Adaptive RAG 需要 Knowledge V2 和 Qwen Hybrid")
     if config.knowledge_corpus not in {"", V2_CORPUS_ID}:
         raise ValueError("RETAIL_KNOWLEDGE_CORPUS 只能为留空或 retail-knowledge-v2")
     if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
@@ -1016,6 +1025,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             if config.reranker_model == "qwen":
                 model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
                 reranker = QwenReranker(python=config.qwen_python, model_path=model_dir / "qwen3-reranker-0.6b")
+        from mcp_tools.adaptive_retrieval import DEFAULT_RERANK, Options
         tool_manager = MCPToolManager(
             api_key=api_key,
             base_url=config.base_url or None,
@@ -1023,6 +1033,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             client=client.for_stage("retrieval"),
             reranker=reranker,
             retrieval_strategy=config.retrieval_strategy,
+            adaptive_options=Options(rerank_limit=DEFAULT_RERANK if config.adaptive_rerank else 0),
         )
         _register_knowledge_tool(tool_manager, knowledge_base)
 
@@ -1152,6 +1163,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         support_enabled=config.support_enabled,
         support_max_chars=config.support_max_chars,
         support_v2=use_v2 and config.support_enabled,
+        adaptive_rag=use_v2 and config.retrieval_strategy == "adaptive",
         workflow_mode=config.workflow_mode,
         checkpoint_path=config.checkpoint_path,
         confirmation_client=client.for_stage("confirm", count_turn=True),
