@@ -200,6 +200,7 @@ class Request:
     loaded_skills: List[str] = field(default_factory=list)
     # 发布前校验：(草稿, 本角色工具轨迹) -> 守卫发现列表；由服务层按当前业务状态提供。
     publish_check: Optional[Any] = None
+    retail_citation_guard: Optional[Any] = None
 
 
 @dataclass

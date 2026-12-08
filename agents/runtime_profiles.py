@@ -27,6 +27,7 @@ class ProductProfile:
     task_facts: bool
     profile_enabled: bool
     semantic_routing: bool
+    retrieval_strategy: str = "relevance"
 
     @property
     def full(self) -> bool:
@@ -40,7 +41,7 @@ class ProductProfile:
             "enable_memory": self.full, "enable_knowledge": self.full, "support_enabled": self.full,
             "knowledge_corpus": CORPUS_ID if self.full else "",
             "embedding_model": "qwen", "retrieval_mode": "hybrid",
-            "reranker_model": "qwen", "retrieval_strategy": "relevance",
+            "reranker_model": "qwen", "retrieval_strategy": self.retrieval_strategy,
             "task_facts": self.task_facts, "profile_enabled": self.profile_enabled,
             "semantic_routing": self.semantic_routing,
         }
@@ -76,10 +77,13 @@ def resolve_product_profile(
     if name == "full" and language != "zh":
         raise ProfileError("Full 使用中文 Knowledge V2，请选择中文。英文会话可用 Lite。")
 
+    retrieval = _text("RETAIL_RETRIEVAL_STRATEGY") if name == "full" else ""
+    if retrieval not in {"", "relevance", "adaptive"}:
+        raise ProfileError("Full RETAIL_RETRIEVAL_STRATEGY 只支持 relevance 或 adaptive。")
     profile = ProductProfile(
         name, agent_mode, language,
         bool(_flag("RETAIL_TASK_FACTS")), bool(_flag("RETAIL_PROFILE_ENABLED")),
-        bool(_flag("RETAIL_SEMANTIC_ROUTING")),
+        bool(_flag("RETAIL_SEMANTIC_ROUTING")), retrieval or "relevance",
     )
     required_flags = {
         "RETAIL_REQUEST_PLAN": True,
@@ -97,7 +101,7 @@ def resolve_product_profile(
         required_values.update(
             RETAIL_KNOWLEDGE_CORPUS=CORPUS_ID,
             RETAIL_EMBEDDING_MODEL="qwen", RETAIL_RETRIEVAL_MODE="hybrid",
-            RETAIL_RERANKER_MODEL="qwen", RETAIL_RETRIEVAL_STRATEGY="relevance",
+            RETAIL_RERANKER_MODEL="qwen", RETAIL_RETRIEVAL_STRATEGY=profile.retrieval_strategy,
         )
     conflicts = [key for key, wanted in required_flags.items()
                  if (value := _flag(key)) is not None and value != wanted]

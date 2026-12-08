@@ -203,3 +203,19 @@ uv run --locked --offline python -B -m evaluation.context_selection_eval /local/
 ```
 
 上下文命令使用 2,000 的软预算和合成工具结果。C0 为 Window 可见历史前缀对照，C1 为未改写的 Compiled 视图，C2 加校准软预算触发既有快照去重，C3 再加商品回执投影。压缩模型关闭。这个实验测量模型可见视图及协议保真，真实业务通过情况来自独立脚本回归。 [P2 结果](RESULTS.md#p2-token-估算与上下文专项)
+
+## P3 Adaptive RAG
+
+开发集与独立保留集各 14 题。冻结数据使用 AI-assisted, source-grounded annotation，独立复核只查看原题、语料和业务规则。manifest 保存语料、数据集及原始资产哈希。开发集可用于策略选择，保留集只在候选冻结后执行。 [冻结清单](p3_data/manifest.json)
+
+在禁外网环境准备真实 HTTP Chroma 和已锁定的本地 Qwen 权重后，执行以下入口。把 `--split` 改为 `holdout` 仅用于最终候选。`--caps-only` 仅在开发集比较 0、5、10、20 条候选。
+
+```bash
+python -B -m evaluation.retail_p3_eval --split dev --port 8002 \
+  --qwen-python /path/to/qwen/venv/bin/python --models /path/to/qwen/models \
+  --commit "$(git rev-parse HEAD)" --out /path/to/new-p3-dev
+python -B -m evaluation.retail_p3_agent --split dev \
+  --retrieval /path/to/new-p3-dev --out /path/to/p3-publication.json
+```
+
+P3-R0 使用现行 relevance 和模拟 SDK 改写，P3-R1 使用原始 Hybrid，P3-R2 增加有限子查询，P3-R3 增加条件重排，P3-R4 增加范围路由、覆盖与定向补检。报告分别记录原始候选、可接受工具证据、引用与发布行为。全链路时间包括 SDK 模拟、召回、重排及工具开销。固定模型资源、冷启动和每轮候选数与历史拆分实验分开记录。

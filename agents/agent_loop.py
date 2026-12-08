@@ -215,6 +215,12 @@ async def _run_tool_loop(
                     messages.append({"role": "assistant", "content": [{"type": "text", "text": draft or "(empty)"}]})
                     messages.append({"role": "user", "content": [{"type": "text", "text": feedback}]})
                     continue
+                citation_guard = getattr(req, "retail_citation_guard", None)
+                if citation_guard is not None:
+                    draft, reason = citation_guard(draft, req, tool_traces, role=agent_name,
+                                                   language=agent.language)
+                    if reason:
+                        ctx.spans.append({"kind": "citation_guard", "agent": agent_name, "reason": reason})
                 return result(draft)
 
             assistant_blocks = plain_blocks(resp.content)

@@ -103,3 +103,9 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P2 专项回归
 
 `tests/test_token_context.py` 覆盖固定分词文件校验、缺失资产回退、历史样本校验、任务范围、工具配对与原始历史保留。SDK MockTransport 验证开启影子观测前后请求逐字节一致、缓存 Usage 合计一致、费用门禁拒绝时不发送。设置 `P2_FULL_CONTEXT_STRATEGY=adaptive` 可用现有 Full Web 专项验证接入，准备方式沿用 P1 的隔离 Redis、Chroma 和本地 Qwen 资源。`uv --offline` 只控制依赖获取，离线测试还需用模拟传输或网络隔离限制生成模型连接。 [P2 对照命令](../evaluation/README.md#p2-离线对照方法)
+
+## P3 Adaptive RAG 验证
+
+`tests/test_adaptive_rag.py` 覆盖原话、商品切换、条件重排、补检上限、引用伪造与来源。现有 Full Web 专项可加 `P3_FULL_RETRIEVAL=adaptive`，以本机 Chroma、Redis、stdio MCP、SQLite、Qwen 和 SDK MockTransport 比对八轮排障转退货、第二会话隔离、普通商品工具和重排超时恢复。
+
+`evaluation.retail_p3_eval` 的检索结果由真实本地模型生成。P3-R0 的改写响应来自 SDK MockTransport。`evaluation.retail_p3_agent` 使用固定稿件验证发布层，不作为生成模型质量评测。 [独立对照入口](../evaluation/README.md#p3-adaptive-rag)

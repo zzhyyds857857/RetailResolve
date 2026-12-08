@@ -76,3 +76,7 @@ V4 冻结版本在两段中取得 36 个有效槽，包含一个新的 S01.R1 �
 [安装与演示](docs/GETTING_STARTED.md) · [架构和业务流程](docs/ARCHITECTURE.md) · [Agent 设计](docs/AGENT_DESIGN.md) · [工具安全](docs/TOOL_SECURITY.md) · [RAG 设计](docs/RAG_DESIGN.md) · [测试和证据](docs/TESTING.md) · [评测入口](evaluation/README.md) · [评测结果](evaluation/RESULTS.md)
 
 [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+
+## Adaptive RAG
+
+Full 默认使用 `relevance`。通过 `RETAIL_RETRIEVAL_STRATEGY=adaptive` 显式启用原话优先检索、有限补检、条件本地重排和引用校验。设置 `RETAIL_ADAPTIVE_RERANK=false` 可独立停用重排。Lite 保持轻量。 [检索设计](docs/RAG_DESIGN.md) · [离线评测](evaluation/README.md#p3-adaptive-rag)
