@@ -118,3 +118,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P4 专项
 
 `python -B -m pytest -q tests/test_p4_memory_facts.py` 可在没有 Redis、Chroma 和模型文件的环境执行，覆盖 SQLite 重开、原文事实变化、失败重试、Outbox 投递以及按角色编译的记忆去重。有公开零售种子时，可执行 `tests/test_retail_confirmation.py::test_p4_architecture_paired_business_slice`，两组共享固定业务脚本和真实 stdio MCP。Full Web 专项使用本地 Redis、Chroma、Qwen 和 SDK MockTransport。 [测试口径与结果](../evaluation/P4_RESULTS.md)
+
+## P5 预检
+
+`python -B -m pytest -q tests/test_p5_batch.py` 验证串行分配、恢复、批次不足、模拟传输和未知响应。完整数据、范围与预算见 [P5 专项报告](../evaluation/P5_RESULTS.md)。

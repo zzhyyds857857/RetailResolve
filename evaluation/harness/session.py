@@ -107,8 +107,13 @@ def ledger_cost(path: Path) -> Dict[str, Any]:
             "total_cny": total(lambda k: True)}
 
 
-async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
-    cfg.load_env()
+async def run_session(args: argparse.Namespace, *, controlled=None) -> Dict[str, Any]:
+    if controlled is None:
+        cfg.load_env()
+    elif args.profile != "p5-tau-multi":
+        raise ValueError("Controlled execution requires the P5 tau profile")
+    if controlled is None and args.profile == "p5-tau-multi":
+        raise ValueError("The P5 tau profile requires the serial P5 batch entry point")
     from agents.retail_runtime import RetailRuntimeConfig, build_retail_runtime
     from core.llm_utils import extract_text_content
     from evaluation.tau_bridge import BridgeError, UserSimulatorBridge, to_anthropic_kwargs
@@ -122,7 +127,11 @@ async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
         shutil.move(str(case_dir), str(case_dir.with_name(case_dir.name + ".aborted-" + str(int(time.time())))))
     case_dir.mkdir(parents=True)
     profile = cfg.PROFILES[args.profile]
-    model = cfg.model_settings()
+    model = (cfg.model_settings() if controlled is None else {
+        "model": controlled["config"].model, "base_url": controlled["config"].base_url,
+        "user_model": controlled["config"].model, "judge_model": controlled["config"].model,
+        "settlement_policy": controlled["config"].ledger_settlement_policy,
+    })
     ledger_path = case_dir / "ledger.sqlite"
     runtime_config = RetailRuntimeConfig(
         db_path=case_dir / "retail.sqlite", seed_path=cfg.SEED_PATH, policy_path=cfg.POLICY_PATH,
@@ -141,8 +150,16 @@ async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
         model_thinking=profile.thinking, context_mode=profile.context_mode,
         skill_mode=profile.skill_mode, task_facts=profile.task_facts,
         publish_revision=profile.publish_revision, request_plan=profile.request_plan)
-    runtime = build_retail_runtime(runtime_config)
-    await runtime.start()
+    runtime = (build_retail_runtime(runtime_config) if controlled is None else
+               build_retail_runtime(controlled["config"], client_factory=controlled["gate"].factory))
+    if controlled is not None:
+        controlled["ledger"] = runtime.ledger
+        controlled["gate"].begin(1)
+    try:
+        await runtime.start()
+    except BaseException:
+        await runtime.close()
+        raise
     user_client = runtime.client.for_stage("user")
     judge_client = runtime.client.for_stage("judge")
 
@@ -151,7 +168,8 @@ async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
         return {"content": extract_text_content(response.content), "usage": _usage(response), "raw_data": _raw(response)}
 
     user_bridge = UserSimulatorBridge(
-        python_exe=cfg.TAU_PYTHON, worker_path=cfg.USER_WORKER, data_dir=cfg.TAU_DATA,
+        python_exe=cfg.TAU_PYTHON if controlled is None else controlled["python"],
+        worker_path=cfg.USER_WORKER, data_dir=cfg.TAU_DATA if controlled is None else controlled["data"],
         tasks_path=args.tasks, task_id=args.task_id, llm=model["user_model"],
         max_tokens=cfg.USER_MAX_TOKENS, temperature=0.0, seed=cfg.SEED + int(args.trial),
         stderr_path=case_dir / "user-worker.log", timeout_s=cfg.USER_TIMEOUT_S,
@@ -178,6 +196,8 @@ async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
                     len(t["user"]) + len(t["assistant"]) for t in turns) > cfg.MAX_CONVERSATION_CHARS:
                 termination, detail = "INPUT_LIMIT", "消息或累计对话超过上限"
                 break
+            if controlled is not None:
+                controlled["gate"].begin(len(turns) + 1)
             turn = {"user": text, "assistant": "", "tool_traces": []}
             turns.append(turn)
             turn_started = time.monotonic()
@@ -221,12 +241,13 @@ async def run_session(args: argparse.Namespace) -> Dict[str, Any]:
     eval_result: Dict[str, Any] = {}
     eval_error = ""
     bridge = EvalBridge(
-        python_exe=cfg.TAU_PYTHON, worker_path=cfg.EVAL_WORKER, data_dir=cfg.TAU_DATA,
+        python_exe=cfg.TAU_PYTHON if controlled is None else controlled["python"],
+        worker_path=cfg.EVAL_WORKER, data_dir=cfg.TAU_DATA if controlled is None else controlled["data"],
         tasks_path=args.tasks, task_id=args.task_id, snapshot_path=case_dir / "snapshot-after.json",
         trajectory_path=case_dir / "trajectory.json", judge_model=model["judge_model"],
         judge_max_tokens=cfg.JUDGE_MAX_TOKENS, judge_seed=cfg.SEED, stderr_path=case_dir / "eval-worker.log",
         timeout_s=cfg.EVAL_TIMEOUT_S, judge_handler=lambda event: call(judge_client, event),
-        skip_nl=termination == "BUDGET_STOP")
+        skip_nl=termination == "BUDGET_STOP" or bool(controlled and controlled["gate"].reason))
     try:
         eval_result = await bridge.run()
     except Exception as exc:
