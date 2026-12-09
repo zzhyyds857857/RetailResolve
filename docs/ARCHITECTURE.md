@@ -133,3 +133,7 @@ MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以 SQLite
 ## P2 分词观测与费用门禁
 
 `ContextEngine` 生成角色受限的模型可见视图，SQLite 保存原始对话和业务证据。`AgentLoop` 在请求钩子之后应用显式的上下文策略。随后 `BudgetedClient` 按原上界预留费用，SDK 钩子可观测实际发送的序列化请求，账本依旧依据真实 Usage 或原保守规则结算。Lite 和 Full 的能力装配、Qwen Worker 生命周期、MCP、Memory 和会话隔离沿用 P1。Web 只输出标量估算和能力轨迹。 [配置](GETTING_STARTED.md#p2-上下文与-token-估算)
+
+## 正式配置与评测边界
+
+P5 真实评测保留 Full 的 Multi Agent、LangGraph、既有 Memory 和 relevance RAG。SQLite 使用合成美元数据，身份和订单归属均由沙箱工具约束。银行结算、物流、邮件与生产认证处于本次验证范围之外。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)

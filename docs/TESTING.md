@@ -122,3 +122,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P5 预检
 
 `python -B -m pytest -q tests/test_p5_batch.py` 验证串行分配、恢复、批次不足、模拟传输和未知响应。完整数据、范围与预算见 [P5 专项报告](../evaluation/P5_RESULTS.md)。
+
+## P5B 收尾验证
+
+离线全量 pytest 为 **725 passed、25 skipped、0 failed**。跳过包括 6 条专用冻结合成资产测试、17 条旧版中文试跑清单测试、1 条 Windows 专项，以及默认离线套件中的 1 条真实本地资源测试。随后独立运行 Full Web Multi 和 Single 的八轮流程，两组均通过，实际连接本地 Redis、Chroma、SQLite、stdio MCP 和 Qwen，生成由固定脚本完成。TypeScript 检查和 Vite 生产构建通过。业务 API、CLI、交易权限及费用门禁回归纳入离线全量套件。 [真实评测与离线证据](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
