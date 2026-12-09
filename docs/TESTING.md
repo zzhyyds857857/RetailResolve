@@ -130,3 +130,5 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P5C 定向回归
 
 P5B 冻结结果留存。P5C 检查 USD 预览与旧确认失效、两种检索配置下的 H09 只读政策取证、知识不可用时的降级，以及真实退货和撤回反例。定向真实入口使用 `evaluation.harness.p5 --targeted` 的独立批次绑定。 [定向评测范围](../evaluation/P5_RESULTS.md#p5c-定向修复与复测范围)
+
+P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与专用检出、Windows 专项和默认套件中的真实本地资源开关。Full Web 两种模式随后在独立本地资源专项通过，前端离线构建通过。
