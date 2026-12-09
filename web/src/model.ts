@@ -57,9 +57,60 @@ export interface PendingAction {
   kind: string;
   order_id?: string | null;
   target_key?: string;
+  amount?: number;
 }
 
 export type OperationOutcome = "displayed" | "executed" | "withdrawn";
+
+export interface Usage {
+  input_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  output_tokens: number;
+}
+
+export interface Retrieval {
+  strategy?: string;
+  configured_strategy?: string;
+  recall_calls?: number;
+  rewrite_calls?: number;
+  rerank_calls?: number;
+  rerank_status?: string;
+  supplement_queries?: number;
+  required_groups?: string[];
+  covered_groups?: string[];
+  required_missing?: string[];
+  final_ids?: string[];
+  evidence_status?: string;
+}
+
+export interface EvaluationTool {
+  name: string;
+  role?: string;
+  source?: string;
+  blocked?: boolean;
+  success?: boolean;
+  retrieval?: Retrieval;
+  skill?: string;
+  op_id?: string;
+  order_id?: string;
+}
+
+export interface EvaluationTurn {
+  captured_at: string;
+  model_requests: number;
+  private_reads?: number;
+  transactions?: number;
+  usage: Usage;
+  tools: EvaluationTool[];
+  workflow: {
+    node_path: string[];
+    phase?: string;
+    handoffs?: { from_role: string; to_role: string }[];
+  };
+  snapshot: Snapshot;
+  changes: Change[];
+}
 
 export interface Turn {
   n: number;
@@ -76,6 +127,10 @@ export interface Turn {
   error?: string;
   cost?: number;
   latency?: number;
+  primaryAgent?: string;
+  evaluation?: EvaluationTurn;
+  costStopReason?: string;
+  reservedCny?: number;
   capabilitiesUsed?: string[];
   capabilitiesDegraded?: string[];
   changes: Change[];
@@ -98,14 +153,19 @@ export interface RuntimeCapabilities {
   skills: string;
   configured: Record<string, boolean>;
   initialized: Record<string, boolean>;
-  retrieval: { embedding: string; mode: string; reranker: string } | null;
+  model?: string;
+  context_strategy?: string;
+  memory_recall?: string | null;
+  budget_cny?: number;
+  pricing_policy?: string;
+  retrieval?: { embedding?: string; mode?: string; reranker?: string; strategy?: string } | null;
 }
 
 export interface SessionInfo {
   id: string;
   mode: string;
   language: string;
-  greeting: string;
+  greeting?: string;
   graph: GraphSpec;
   capabilities?: RuntimeCapabilities;
 }
@@ -165,14 +225,14 @@ export function reducer(state: State, action: Action): State {
     case "session":
       return {
         ...emptyState,
-        session: { id: ev.id as string, mode: ev.mode, language: ev.language, greeting: ev.greeting, graph: ev.graph },
+        session: { id: ev.id as string, mode: ev.mode, language: ev.language, greeting: ev.greeting, graph: ev.graph, capabilities: ev.capabilities },
         snapshot: ev.snapshot,
         snapshots: { 0: ev.snapshot },
       };
     case "turn_start": {
       const turn: Turn = {
         n: ev.turn!, message: ev.message, nodes: {}, roots: [], path: [], running: true, changes: [], operationOutcomes: [],
-        startedAt: ev.ts || Date.now() / 1000,
+        startedAt: ev.ts ?? 0,
       };
       return { ...state, turns: [...state.turns.filter((t) => t.n !== turn.n), turn] };
     }
@@ -225,12 +285,18 @@ export function reducer(state: State, action: Action): State {
       const next = updateTurn(state, ev.turn!, (turn) => ({
         ...turn, running: false, response: ev.response, success: ev.success, replyEvidence: ev.response_guard,
         error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
+        primaryAgent: ev.primary_agent, evaluation: ev.evaluation,
+        costStopReason: ev.cost_stop_reason, reservedCny: ev.reserved_cny,
+        path: ev.evaluation?.workflow.node_path ?? turn.path,
+        changes: ev.evaluation?.changes ?? turn.changes,
+        operationOutcomes: ev.operation_outcomes ?? turn.operationOutcomes,
         capabilitiesUsed: ev.capabilities_used, capabilitiesDegraded: ev.capabilities_degraded,
       }));
       const snaps = { ...next.snapshots };
-      if (!snaps[ev.turn!] && next.snapshot) snaps[ev.turn!] = next.snapshot;
+      const snapshot: Snapshot | null = ev.evaluation?.snapshot ?? next.snapshot;
+      if (!snaps[ev.turn!] && snapshot) snaps[ev.turn!] = snapshot;
       const cost = ev.session_cost_cny ?? (ev.cost_cny == null ? next.cost : (next.cost ?? 0) + ev.cost_cny);
-      return { ...next, snapshots: snaps, cost };
+      return { ...next, snapshot, snapshots: snaps, cost };
     }
   }
   return state;
@@ -239,6 +305,10 @@ export function reducer(state: State, action: Action): State {
 export function countKinds(turn: Turn): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const node of Object.values(turn.nodes)) counts[node.kind] = (counts[node.kind] || 0) + 1;
+  if (turn.evaluation) {
+    counts.model = turn.evaluation.model_requests;
+    counts.tool = turn.evaluation.tools.filter((tool) => !tool.blocked).length;
+  }
   return counts;
 }
 
@@ -260,6 +330,10 @@ export function nodeStatus(turn: Turn | undefined): Record<string, TraceNode["st
   for (const node of Object.values(turn.nodes)) {
     if (node.kind !== "node") continue;
     out[node.name] = node.status;
+  }
+  if (turn.evaluation) {
+    for (const node of turn.path) out[node] = node === "wait_user" ? "waiting" : "ok";
+    if (turn.evaluation.workflow.phase === "waiting") out.wait_user = "waiting";
   }
   if (turn.path.length) out["__start__"] = "ok";
   if (!turn.running && !turn.interrupted && turn.path[turn.path.length - 1] !== "wait_user") {

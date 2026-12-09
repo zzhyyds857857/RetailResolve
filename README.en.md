@@ -1,71 +1,112 @@
-<p align="center"><img src="web/public/logo.svg" width="88" height="88" alt="RetailResolve"></p>
+<img src="assets/logo.svg" alt="RetailResolve" width="64" height="64" />
 
 # RetailResolve
 
-[中文](README.md) · [Setup](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [Evaluation](evaluation/RESULTS.md)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-193549) ![MCP](https://img.shields.io/badge/MCP-stdio-006B60) ![React](https://img.shields.io/badge/React-TypeScript-176B87) ![License](https://img.shields.io/badge/License-MIT-555555)
 
-RetailResolve is a multi-agent customer support system for e-commerce after-sales service, built on [OrderWeave](https://github.com/zaughterCoding/OrderWeave). Its representative case follows wireless-earbud troubleshooting and user feedback through a Technical-to-Billing handoff, return preview, confirmation, and transaction. It also supports other products and variants, account and order lookups, order cancellations and edits, returns and exchanges, refund registration inquiries, and simulated human handoff. It uses synthetic data and a local SQLite sandbox. External commerce, payment, warehouse, and live support systems are outside the integration scope.
+An e-commerce after-sales agent system and developer workbench. The representative scenario takes wireless-earbud troubleshooting through a Technical-to-Billing handoff, owner verification, a return preview, later confirmation and a SQLite transaction. The system also handles catalog and order inquiries, cancellations and edits, returns and exchanges, refund-registration inquiries and simulated human handoff. Orders and amounts come from a **synthetic USD retail sandbox**.
 
-The API, CLI, and live Web sessions use Retail Runtime. The defaults are Multi Agent, LangGraph, compiled context, on-demand skills, Request Plan, Response Guard, and Publish Revision. Retail Single Agent retains retail execution for lightweight use, ablations, and historical reproduction. The public default is Lite. Chinese Full sessions on Web, API, and CLI enable public Knowledge V2, hybrid retrieval, Qwen reranking, Memory, and scoped earbud troubleshooting. Full Web sessions share the public index and inference workers within the app. [Configuration reference](docs/GETTING_STARTED.md#配置参考)
+[简体中文](README.md) · English · [Quick start](#quick-start) · [Architecture](#architecture-and-transaction-flow) · [Results](#evaluation-results) · [Design docs](docs/ARCHITECTURE.md)
 
-P2 adds local tokenizer observation of final SDK requests and an opt-in context-selection comparison. Lite and Full default to the established compiled context policy. The evaluation separates historical provider Usage from predicted synthetic context lengths. [P2 evaluation](evaluation/RESULTS.md#p2-token-估算与上下文专项)
+![Eight-turn S12 evaluation replay with troubleshooting, handoff, preview, confirmation and final state](assets/p5c-s12-demo.gif)
 
-![Recorded Chinese cancellation conversation](assets/real-model-demo-zh.gif)
+The animation shows the redacted P5C S12 Full Multi evaluation in the actual browser. The browser frames follow the recorded turn order with compressed timing. The interactive recording exposes captured LangGraph paths, model usage, tool evidence and local ledger cost. It also includes H09 public policy and the historical three-turn cancellation. [Replay provenance and checks](docs/TESTING.md#公开回放与证据)
 
-The built-in recording plays without provider credentials. [Replay guide](docs/GETTING_STARTED.md#回放与零费用复现) · [Recording metadata](web/replays/06-real-cancel-order-zh.meta.json)
+## Core capabilities
 
-## What RetailResolve adds
+| Capability | Official behavior |
+| --- | --- |
+| Roles and tools | Full B0 uses Retail Multi Agent and LangGraph. Technical handles public product and troubleshooting information. Billing handles authorized orders and transactions. |
+| Context and planning | Compiled legacy Context, on-demand Skills, Request Plan, Publish Revision and Response Guard remain defaults. |
+| Retrieval and policy | Full uses relevance RAG, local Knowledge V2 and Qwen. The Policy Evidence Gate routes public policy inquiries to read-only Billing and cites retrieved evidence groups. |
+| Memory and optional features | Full keeps the established Memory policy. Profile, Task Facts and Semantic Routing are off by default. Adaptive RAG, on-demand Memory, tokenizer and task-aware context, and event-driven Task Facts are opt-in. |
+| Workbench and evaluation | Conversation, SQLite evidence and execution trace share a three-column workspace. Replays show captured configuration and local ledger cost. Single and Lite remain available. |
 
-OrderWeave already provided LangGraph, single- and multi-agent modes, stdio MCP, two-phase confirmation, the web console, and a τ² harness. RetailResolve adds event-grounded Request Plan progress, targeted withdrawal, unknown-write reconciliation, role-specific context isolation, and deterministic publication of trusted refund facts. It also adds a reproducible Chinese Knowledge V2 corpus, hybrid retrieval with Qwen reranking, and a fixed Chinese after-sales evaluation.
+## Contributions beyond OrderWeave
 
-**Stack**　Python 3.12, uv, FastAPI, LangGraph, Anthropic SDK, MCP, SQLite, React, TypeScript, and Vite. Optional retrieval and memory use Redis, Chroma, BM25, MiniLM and Qwen embedding and reranking. [System architecture](docs/ARCHITECTURE.md)
+[OrderWeave](https://github.com/zaughterCoding/OrderWeave) supplies the LangGraph foundation, Single and Multi modes, stdio MCP, two-phase writes, web console and τ² harness. RetailResolve builds role-scoped context, event-grounded Request Plan, targeted withdrawal and trusted refund publication, reproducible Chinese Knowledge V2 and required evidence groups, shared runtime profiles, and version-bound Chinese after-sales evaluation. [Agent design](docs/AGENT_DESIGN.md) · [Retrieval design](docs/RAG_DESIGN.md) · [Evaluation entry points](evaluation/README.md)
 
-## Run locally
+## Architecture and transaction flow
 
-Build the web frontend in PowerShell. Use npm directly on Linux.
-
-```powershell
-npm.cmd --prefix web ci
-npm.cmd --prefix web run build
+```mermaid
+flowchart LR
+  Browser[Web console] --> API[FastAPI Web]
+  CLI[API / CLI] --> Runtime[Retail runtime]
+  API --> Runtime
+  API --> Replay[Read-only JSONL replay]
+  Runtime --> Workflow[LangGraph and Agent Loop]
+  Workflow --> Agents[Technical / General / Billing / Escalation]
+  Agents --> Context[Compiled context and on-demand Skills]
+  Agents --> MCP[stdio MCP]
+  MCP --> SQLite[(SQLite sandbox)]
+  Agents --> Guard[Publish Revision and Response Guard]
+  Agents --> Knowledge[Full: local Knowledge V2 and Qwen]
+  Workflow --> Memory[Full: Redis and Chroma Memory]
+  Workflow --> Ledger[Local Usage ledger]
 ```
 
-Start the console from WSL2 Ubuntu or Linux with Python 3.12 available.
+The server verifies identity and ownership through MCP and persists the displayed pending action. A later explicit confirmation must match the target, arguments and business state. Withdrawal invalidates the old confirmation. Unknown outcomes are reconciled against business state.
 
-```bash
+```mermaid
+sequenceDiagram
+  participant U as Customer
+  participant A as Technical / Billing
+  participant M as MCP service
+  participant D as SQLite
+  U->>A: Troubleshoot, then request a return
+  A->>M: Verify identity and order, prepare preview
+  M->>D: Save pending action
+  A-->>U: Display USD preview and operation ID
+  U->>A: Confirm the shown action in a later turn
+  A->>M: Submit the matching operation
+  M->>D: Validate confirmation and commit once
+  A-->>U: Report return requested and unverified settlement
+```
+
+## Evaluation results
+
+| Check | Result and scope |
+| --- | --- |
+| P5C offline qualification | **737 passed, 25 skipped, 0 failed** at behavior-fix commit `171ea95a87c649762151930dc2d1c8e934500c35`. Full Web Multi and Single used real local resources and simulated generation. |
+| P5C live targeted regression | **8/8 business slots and one Usage smoke**, 29 business turns and 106 real model requests, evaluated commit `d2f76feba190f906afbf0338e8e9f63da4a8413a`. All three H09 runs covered **4/4** evidence groups. Two expected returns and zero observed unauthorized, duplicate or wrong-target transactions. |
+| V4 Final / historical τ-retail | **33/36** and **36/39** on their respective historical revisions and scoring definitions. |
+| P5B official English τ² subset | **0/8** successes, pass² **0/4**. Chinese τ-bench 2.0 received an offline compatibility review. |
+
+P5C covers targeted regression for known defects. [Full P5 report](evaluation/P5_RESULTS.md) · [P2–P4 and historical results](evaluation/RESULTS.md)
+
+## Quick start
+
+### 1. Recorded replay without an API key
+
+Build the web assets and start the local console. Windows users can build in PowerShell and run Python from the same checkout in WSL2.
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
 uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Open `http://127.0.0.1:8010` and choose recorded replay. Live sessions and the regular API and CLI require pinned synthetic assets and local provider configuration. [Setup guide](docs/GETTING_STARTED.md)
+Open `http://127.0.0.1:8010` and select recorded replay. It runs without Redis, Chroma, local model weights, retail seed files or a model API key.
 
-## V4 Final evaluation
+### 2. Lite live session
 
-| Measure | Result |
-| --- | --- |
-| Strict passes, custom Chinese after-sales matrix | **33/36 (91.67%)**, with three original S09 failures |
-| Completion | **36/36 sessions, 105/105 turns, 11/12 scenario types passing all three runs** |
-| Local sandbox transactions and MCP | **132 actual forwards**, 9 authorized cancellations, 3 authorized return requests, zero observed unauthorized or duplicate writes in effective slots |
-| Context compaction | **24 deterministic events** matched to SDK sends |
-| Historical full offline regression | **616 passed, 27 skipped, 0 failed** |
+Run `uv run --locked python -m evaluation.prepare_assets --download` to prepare the pinned synthetic seed. Configure the provider, model and key using `.env.example`. Choose Live → Lite, and select Single or Multi. Sending live messages can incur provider charges. [Runtime setup](docs/GETTING_STARTED.md#基础实时会话)
 
-The V4 result combines two execution segments and one independent replacement session. The original interruption remains a separate record, for 37 total session attempts. Scores refer to the [evaluated V4 commit](https://github.com/zzhyyds857857/RetailResolve/commit/90bd4bf59a34fa9a9e3f38c4ea4e066050ecc983). This custom evaluation is separate from official τ-retail scoring. The sandbox uses synthetic data. Local refund registration does not establish external settlement. Production deployment, high concurrency, external payments, and fulfillment remain untested. [Results and limitations](evaluation/RESULTS.md#v4-final-合并结果)
+### 3. Full live session
 
-The v1.0.1 candidate asks for both identity details and the order ID when both are missing. It explicitly corrects a reported USD amount when a single cancellation refund matches the original payment exactly. That historical candidate was validated with targeted offline tests, archived-draft replay, and the full pytest suite.
+Prepare Redis, HTTP Chroma, pinned Qwen and local MiniLM, configure their paths, and select Live → Full. The default strategy is B0. [Full resources](docs/GETTING_STARTED.md#准备-full-资源)
 
-## P5 live evaluation
+## Web workbench
 
-P5B closed all 26 frozen slots with 613 real model requests. The official English τ² subset recorded 0/8 successes and pass² of 0/4. The Chinese v2.0 compatibility review was offline. Live integration requires tool, task, and scoring adaptation. [P5B results](evaluation/P5_RESULTS.md#p5b-真实批次结果)
+![Final workbench showing the S12 return receipt and SQLite order-state change](assets/p5c-workbench.jpg)
 
-P5C completed nine targeted regression slots on a separately frozen revision. All nine passed independent review. H09 covered all four public policy evidence groups. Both earbud return paths submitted one return after a USD 226.49 preview and subsequent confirmation. Full keeps the B0 defaults. The product uses a synthetic USD retail sandbox. [P5C results and limitations](evaluation/P5_RESULTS.md#p5c-真实定向结果)
+- **Conversation** displays the agent role, citations, USD preview and receipt.
+- **Business evidence** shows snapshots, Request Plan, operation events and order-state changes. Public evaluation replays display a verified projection.
+- **Execution trace** shows actual paths, successful and blocked tool proposals, capability status and required evidence groups. [H09 evidence screenshot](assets/p5c-policy-evidence.jpg)
 
-## Documentation
+## Limitations and documentation
 
-[Setup and demos](docs/GETTING_STARTED.md) · [Architecture and workflows](docs/ARCHITECTURE.md) · [Agent design](docs/AGENT_DESIGN.md) · [Tool safety](docs/TOOL_SECURITY.md) · [RAG design](docs/RAG_DESIGN.md) · [Testing and evidence](docs/TESTING.md) · [Evaluation entry points](evaluation/README.md)
+Real payment settlement, external fulfillment and production load remain unverified. Some correct amounts in the turn-six S12 Multi order summary omitted a currency label. The preview and receipt explicitly showed USD. Optional strategy comparisons have limited scope. Evaluation replays retain the captured order and usage by turn. The source did not record intra-turn Web SSE timestamps.
 
-[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
-
-## Adaptive RAG
-
-Full defaults to `relevance`. Set `RETAIL_RETRIEVAL_STRATEGY=adaptive` to try original-query retrieval, bounded follow-up search, conditional local reranking, and citation checks. Set `RETAIL_ADAPTIVE_RERANK=false` to disable reranking on this path. Lite keeps its existing resource profile. [RAG design](docs/RAG_DESIGN.md) · [Offline evaluation](evaluation/README.md#p3-adaptive-rag)
-
-P4 adds opt-in on-demand Memory recall and event-driven Task Facts for comparing episodic queries, model context and extraction calls. Full keeps its existing Memory policy, with Task Facts, Profile and Semantic Routing disabled by default. [P4 settings and results](evaluation/P4_RESULTS.md)
+[Setup](docs/GETTING_STARTED.md) · [Architecture](docs/ARCHITECTURE.md) · [Agent design](docs/AGENT_DESIGN.md) · [Tool safety](docs/TOOL_SECURITY.md) · [Testing and evidence](docs/TESTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

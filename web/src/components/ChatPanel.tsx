@@ -3,6 +3,7 @@ import type { PendingAction, Turn } from "../model";
 import { countKinds } from "../model";
 import type { Scenario } from "../api";
 import { LangContext, operationLabel, turnLabel, useT, type Lang } from "../i18n";
+import { AgentReply } from "./AgentReply";
 
 export function ChatPanel(props: {
   greeting: string; sessionLanguage: Lang | null; turns: Turn[]; live: boolean; busy: boolean; starting: boolean;
@@ -21,6 +22,15 @@ export function ChatPanel(props: {
     if (!props.turns.length) follow.current = true;
     if (body.current && follow.current) body.current.scrollTop = body.current.scrollHeight;
   }, [props.turns.length, lastTurn?.response, lastTurn?.error, lastTurn?.running, props.pendingMessage]);
+
+  useEffect(() => {
+    const viewport = body.current;
+    const row = viewport?.querySelector('[data-turn="' + props.selected + '"]');
+    if (viewport && row && props.selected !== lastTurn?.n) {
+      viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+      follow.current = false;
+    }
+  }, [props.selected, lastTurn?.n]);
 
   const sent = new Set(props.turns.map((x) => x.message));
   const suggestions = props.live && props.scenario ? props.scenario.messages.filter((m) => !sent.has(m)) : [];
@@ -51,8 +61,7 @@ export function ChatPanel(props: {
             <div><b>{props.scenario.persona.name}</b><p>{t("zip")} {props.scenario.persona.zip} · {props.scenario.persona.email}</p></div>
           </div>
         )}
-        <p className="speaker">{t("agent")}</p>
-        <div className="msg bot">{props.greeting}</div>
+        {props.greeting && <><p className="speaker">{t("agent")}</p><div className="msg bot">{props.greeting}</div></>}
         {props.live && !props.turns.length && !props.scenario && (
           <>
             <p className="start-hint">{t("startHint")}</p>
@@ -70,15 +79,17 @@ export function ChatPanel(props: {
           const failed = !turn.interrupted && (Boolean(turn.error) || turn.success === false);
           const mode = turn.replyEvidence?.mode;
           return (
-            <div key={turn.n} className="chat-turn">
+            <div key={turn.n} className="chat-turn" data-turn={turn.n}>
               <p className="speaker customer">{t("customer")}</p>
               <div className="msg user">{turn.message}</div>
-              <p className="speaker">{t("agent")}</p>
+              <p className="speaker">{t("agent")}{turn.primaryAgent ? " · " + turn.primaryAgent : ""}</p>
               {turn.running ? (
                 <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
               ) : (
                 <div className={"msg bot" + (failed ? " error" : turn.interrupted ? " interrupted" : "") + (props.selected === turn.n ? " selected" : "")}>
-                  {turn.error || turn.response}
+                  <AgentReply text={turn.error || turn.response || ""} />
+                  {turn.costStopReason && <p className="reply-status">{t("budgetStopped")} · {turn.costStopReason}</p>}
+                  {turn.reservedCny != null && turn.reservedCny > 0 && <p className="reply-status">{t("localBudget")} · {t("unknownRecording")} CNY {turn.reservedCny.toFixed(6)}</p>}
                   <div className="meta">
                     <button type="button" className="chip turn-link" aria-pressed={props.selected === turn.n} title={t("trace")} onClick={() => props.onSelect(turn.n)}>{turnLabel(lang, turn.n)} ↗</button>
                     {kinds.model > 0 && <span className="chip model">{kinds.model} {t("legendModel")}</span>}
@@ -119,6 +130,7 @@ export function ChatPanel(props: {
                 <strong>{operationLabel(p.kind, t)}</strong>
                 <span className="mono">{p.order_id || p.target_key}</span>
                 <code title={t("operation")}>{p.op_id}</code>
+                {typeof p.amount === "number" && <span className="mono">USD {p.amount.toFixed(2)}</span>}
               </li>
             ))}
           </ul>

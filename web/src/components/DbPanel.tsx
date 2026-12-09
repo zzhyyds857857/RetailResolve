@@ -15,7 +15,7 @@ function short(value: unknown, n = 80): string {
 
 function money(v: unknown) {
   const n = typeof v === "number" ? v : Number(v);
-  return Number.isFinite(n) ? `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : String(v);
+  return Number.isFinite(n) ? `USD ${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : String(v);
 }
 
 function address(a: any) {
@@ -174,9 +174,9 @@ function stateSummary(table: string, row: any, t: Translate): { sub: string; pil
   }
 }
 
-export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTurn, sessionId, flashSeq }: {
+export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTurn, sessionId, projected, flashSeq }: {
   snapshot: Snapshot | null; changes: Change[]; turns: number[]; viewTurn: number; onViewTurn: (n: number) => void;
-  liveTurn: number; sessionId?: string; flashSeq: number;
+  liveTurn: number; sessionId?: string; projected?: boolean; flashSeq: number;
 }) {
   const t = useT();
   const [tab, setTab] = useState<"business" | "state">("business");
@@ -232,7 +232,7 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
           </>
         ) : tab === "business" ? (
           <>
-            <RequestPlan snapshot={snapshot} />
+            <RequestPlan snapshot={snapshot} projected={projected} />
             <ChangeLog changes={changes.filter((c) => c.group === "business")} turn={viewTurn} />
             <OperationEvents snapshot={snapshot} onShowAll={() => setTab("state")} />
             {!users.length && !orders.length && <div className="empty">{t("noEntities")}</div>}

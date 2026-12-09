@@ -9,15 +9,24 @@ import { TraceTree } from "./components/TraceTree";
 
 type Source = "live" | "replay";
 
-const REAL_ZH_REPLAY = "06-real-cancel-order-zh";
+const REAL_ZH_REPLAY = "07-p5c-s12-multi";
+const HISTORICAL_ZH_REPLAY = "06-real-cancel-order-zh";
+const POLICY_REPLAY = "08-p5c-h09-policy";
 const SCRIPTED_ZH_REPLAY = "00-cancel-order-zh";
 const replayKeyOf = (recording: ReplayItem) => `${recording.source}/${recording.name}`;
 const isRealChineseDemo = (recording: ReplayItem) =>
-  recording.source === "builtin" && recording.name === REAL_ZH_REPLAY;
+  recording.source === "builtin" && [REAL_ZH_REPLAY, HISTORICAL_ZH_REPLAY, POLICY_REPLAY].includes(recording.name);
 
 function isVerifiedDemo(recording: ReplayItem) {
   return recording.origin === "real" && recording.metadata?.status === "success"
     && /^[a-f0-9]{64}$/.test(recording.metadata.sha256);
+}
+
+function capabilityLabels(values: Record<string, boolean> | undefined, t: ReturnType<typeof useT>) {
+  if (!values) return t("unknownRecording");
+  const on = Object.keys(values).filter((key) => values[key]);
+  const off = Object.keys(values).filter((key) => !values[key]);
+  return [on.join(", ") || t("noneRecorded"), off.length && (t("capabilitiesOff") + " " + off.join(", "))].filter(Boolean).join(" · ");
 }
 
 function readPref<T extends string>(key: string, fallback: T): T {
@@ -78,6 +87,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const dispatch = useCallback((event: LiveEvent) => rawDispatch({ type: "event", event }), []);
   const reset = useCallback(() => rawDispatch({ type: "reset" }), []);
   const [source, setSource] = useState<Source>(() => readPref("ow.source", "replay"));
+  const [panel, setPanel] = useState("conversation");
   const [agentMode, setAgentMode] = useState<string>(() => readPref<string>("ow.mode", "multi"));
   const [profile, setProfile] = useState<"lite" | "full">("lite");
   const chosenProfile = useRef(false);
@@ -156,7 +166,9 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
 
   useEffect(() => {
     if (source !== "replay" || !replays.length || replayKey) return;
-    const realDemo = lang === "zh" ? replays.find(isRealChineseDemo) : undefined;
+    const realDemo = lang === "zh" ? [REAL_ZH_REPLAY, HISTORICAL_ZH_REPLAY]
+      .map((name) => replays.find((item) => item.source === "builtin" && item.name === name))
+      .find(Boolean) : undefined;
     const englishDemo = replays.find((item) => item.source === "builtin" && item.name === "01-cancel-order");
     const first = lang === "zh" ? realDemo ?? chineseFallback : englishDemo ?? replays[0];
     if (!first) {
@@ -268,7 +280,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     if (next === "full") setLang("zh");
   }
 
-  const capabilities = state.session?.capabilities;
+  const capabilities = state.session?.capabilities?.profile ? state.session.capabilities : undefined;
   const turns = state.turns;
   const last = turns[turns.length - 1];
   const traceTurn = turns.find((x) => x.n === pinnedTurn) || last;
@@ -312,16 +324,17 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   );
 
   return (
-    <div className="app">
+    <div className="app" data-panel={panel}>
       <header className="topbar">
         <a className="brand" href="#conversation">
           <img src="/logo.svg" alt="" width="40" height="40" />
           <div><h1>RetailResolve</h1><small>{t("brandSubtitle")}</small></div>
         </a>
         <nav className="workspace-nav" aria-label={t("workspace")}>
-          <a href="#conversation">{t("conversation")}</a>
-          <a href="#business-evidence">{t("database")}</a>
-          <a href="#execution-trace">{t("trace")}</a>
+          {([["conversation", "conversation"], ["business-evidence", "database"], ["execution-trace", "trace"]] as const).map(([id, label]) => (
+            <a key={id} href={"#" + id} aria-current={panel === id ? "location" : undefined}
+              onClick={() => setPanel(id)}>{t(label)}</a>
+          ))}
         </nav>
         <div className="seg language-switch" role="group" aria-label={t("language")}>
           <button className={lang === "en" ? "on" : ""} aria-pressed={lang === "en"} onClick={() => setLang("en")}>EN</button>
@@ -371,7 +384,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
                 {!replayKey && <option value="">{t("replayPick")}</option>}
                 {replays.map((r) => (
                   <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : isRealChineseDemo(r) ? t("realCancelRecording") : r.name}
+                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : r.name === REAL_ZH_REPLAY ? t("s12Recording") : r.name === POLICY_REPLAY ? t("h09Recording") : r.name === HISTORICAL_ZH_REPLAY ? t("realCancelRecording") : r.name}
                   </option>
                 ))}
               </select>
@@ -383,24 +396,29 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           <dl className="meter">
             <div><dt>{t("turns")}</dt><dd>{turns.length}</dd></div>
             <div><dt>{t("modelCalls")}</dt><dd>{modelCalls}</dd></div>
-            <div><dt>{t("cost")}</dt><dd className="mono" title={t("ledgerCharge")}>{state.cost == null ? "—" : `¥${state.cost.toFixed(6)}`}</dd></div>
+            <div><dt>{t("ledgerCharge")}</dt><dd className="mono">{state.cost == null ? "—" : `¥${state.cost.toFixed(6)}`}</dd></div>
           </dl>
           {source === "live" && <button className="btn primary" disabled={busy} onClick={() => newSession()}>+ {t("newSession")}</button>}
         </div>
         <p className="control-hint" id="architecture-hint">{t(source === "live" ? "liveArchitectureHint" : "replayArchitectureHint")}</p>
-        {source === "live" && capabilities && (
-          <dl className="runtime-capabilities">
+        {capabilities && (
+          <details className="recording-details runtime-details">
+            <summary>{capabilities.profile?.toUpperCase()} · {capabilities.model ?? t("unknownRecording")} · {capabilities.retrieval?.strategy ?? t("unknownRecording")}</summary>
+            <dl className="runtime-capabilities">
             <div><dt>{t("runtimeProfile")}</dt><dd>{capabilities.profile.toUpperCase()} · {t(capabilities.agent_mode === "single" ? "single" : "multi")}</dd></div>
-            <div><dt>{t("runtimePipeline")}</dt><dd>LangGraph · {capabilities.context} · {capabilities.skills}</dd></div>
+            <div><dt>{t("runtimePipeline")}</dt><dd>{capabilities.workflow} · {capabilities.context} / {capabilities.context_strategy ?? t("unknownRecording")} · {capabilities.skills}</dd></div>
+            <div><dt>Memory Recall</dt><dd>{capabilities.memory_recall ?? t("unknownRecording")}</dd></div>
+            <div><dt>{t("localBudget")}</dt><dd>{capabilities.budget_cny == null ? t("unknownRecording") : "CNY " + capabilities.budget_cny.toFixed(2)} · {capabilities.pricing_policy ?? t("unknownRecording")}</dd></div>
             {capabilities.retrieval && (
-              <div><dt>{t("runtimeRetrieval")}</dt><dd>{Object.values(capabilities.retrieval).join(" / ")}</dd></div>
+              <div><dt>{t("runtimeRetrieval")}</dt><dd>{[capabilities.retrieval.embedding, capabilities.retrieval.mode, capabilities.retrieval.strategy, capabilities.retrieval.reranker].filter(Boolean).join(" / ")}</dd></div>
             )}
-            <div><dt>{t("runtimeConfigured")}</dt><dd>{Object.keys(capabilities.configured).filter((key) => capabilities.configured[key]).join(", ") || "—"}</dd></div>
-            <div><dt>{t("runtimeInitialized")}</dt><dd>{Object.keys(capabilities.initialized).filter((key) => capabilities.initialized[key]).join(", ") || "—"}</dd></div>
-            <div><dt>{t("runtimeUsed")}</dt><dd>{traceTurn?.capabilitiesUsed?.join(", ") || "—"}</dd></div>
-            {!!traceTurn?.capabilitiesDegraded?.length &&
-              <div><dt>{t("runtimeDegraded")}</dt><dd>{traceTurn.capabilitiesDegraded.join(", ")}</dd></div>}
-          </dl>
+            <div><dt>{t("runtimeConfigured")}</dt><dd>{capabilityLabels(capabilities.configured, t)}</dd></div>
+            <div><dt>{t("runtimeInitialized")}</dt><dd>{capabilityLabels(capabilities.initialized, t)}</dd></div>
+            <div><dt>{t("runtimeUsed")}</dt><dd>{traceTurn?.capabilitiesUsed === undefined ? t("unknownRecording") : traceTurn.capabilitiesUsed.join(", ") || t("noneRecorded")}</dd></div>
+            <div><dt>{t("runtimeDegraded")}</dt><dd>{traceTurn?.capabilitiesDegraded === undefined ? t("unknownRecording")
+              : traceTurn.capabilitiesDegraded.join(", ") || t("noneRecorded")}</dd></div>
+            </dl>
+          </details>
         )}
         {source === "replay" && showReplayFallback && <p className="recording-error" role="status">{t("recordingFallback")}</p>}
         {source === "replay" && replayError && (
@@ -410,8 +428,11 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
         )}
         {source === "replay" && metadata && (
           <details className="recording-details">
-            <summary>{t("recordingDetails")} · {metadata.provider} / {metadata.model}</summary>
+            <summary>{t(metadata.capture === "evaluation_trace" ? "evaluationRecording" : "recordingDetails")} · {metadata.provider} / {metadata.model}</summary>
             <dl>
+              {metadata.capture === "evaluation_trace" && <div><dt>{metadata.scenario}</dt><dd>{t("evaluationRecordingNote")}</dd></div>}
+              {metadata.usage && <div><dt>Usage</dt><dd>{t("in")} {metadata.usage.input_tokens} · {t("cacheRead")} {metadata.usage.cache_read_input_tokens} · {t("cacheWrite")} {metadata.usage.cache_creation_input_tokens} · {t("out")} {metadata.usage.output_tokens}</dd></div>}
+              {!capabilities && <div><dt>{t("runtimeProfile")}</dt><dd>{t("unknownRecording")}</dd></div>}
               <div><dt>{t("recordedAt")}</dt><dd>{metadata.recorded_at}</dd></div>
               <div><dt>{t("recordingResult")}</dt><dd>{t(metadata.status === "success" ? "completed" : "toolFailed")}</dd></div>
               <div><dt>{t("modelCalls")}</dt><dd>{metadata.model_calls}</dd></div>
@@ -424,15 +445,15 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       </div>
 
       <main className="columns">
-        <ChatPanel greeting={state.session?.greeting || t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
+        <ChatPanel greeting={state.session ? state.session.greeting ?? "" : t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
           turns={turns} live={source === "live"} busy={busy || running}
           starting={starting} scenarios={scenarios} scenario={scenario} onScenario={setScenario} onSend={send}
           selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n === liveTurn ? null : n); setPinnedSnap(n === liveTurn ? null : n); }}
-          pending={pendingActions(state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />
+          pending={pendingActions(source === "replay" ? viewSnapshot : state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />
 
         <DbPanel key={state.session?.id || source} snapshot={viewSnapshot} changes={viewChanges} turns={snapTurns} viewTurn={viewSnap}
           onViewTurn={(n) => setPinnedSnap(n === liveTurn ? null : n)} liveTurn={liveTurn}
-          sessionId={source === "live" ? state.session?.id : undefined} flashSeq={flashSeq} />
+          sessionId={source === "live" ? state.session?.id : undefined} projected={metadata?.capture === "evaluation_trace"} flashSeq={flashSeq} />
 
         <section className="col trace-panel" id="execution-trace" aria-labelledby="trace-title">
           <div className="col-h">

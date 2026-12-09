@@ -75,6 +75,8 @@ Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话�
 
 `RETAIL_TASK_FACTS=event_driven` 只在完整且独立的问候和致谢中记录安全跳过。其余输入走既有预算阶段和原文校验，包括短确认、否定、条件、撤回和模糊代词。安全跳过推进 SQLite 已处理回合。提取失败保留原事实和原处理位置，可在同轮重试。Request Plan、身份核验及确认独立运行。 [P4 对照](../evaluation/P4_RESULTS.md)
 
-## P5 真实交接与发布结果
+## P5B 历史交接与发布结果
 
-S12 由 Technical 排障转 Billing 退货，经预览和后续确认写入正确事务。H09 的政策咨询仍有真实路由和证据覆盖缺口。S12 中文金额显示差异记为部分通过，美元沙箱的数值与事务记录保持正确。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
+S12 由 Technical 排障转 Billing 退货，经预览和后续确认写入正确事务。P5B 的 H09 政策咨询出现路由和证据覆盖缺口。S12 中文金额显示差异记为部分通过，美元沙箱的数值与事务记录保持正确。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
+
+P5C 的三个 H09 政策轮均从 Technical 进入 Billing 只读取证，四组必要证据逐项引用。S12 的 Multi 和 Single 在后续确认后各写入一笔正确退货，预览与回执明确显示美元。 [P5C 实测](../evaluation/P5_RESULTS.md#p5c-真实定向结果)

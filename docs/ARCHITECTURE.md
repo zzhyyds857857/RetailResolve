@@ -136,4 +136,4 @@ MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以 SQLite
 
 ## 正式配置与评测边界
 
-P5 真实评测保留 Full 的 Multi Agent、LangGraph、既有 Memory 和 relevance RAG。SQLite 使用合成美元数据，身份和订单归属均由沙箱工具约束。银行结算、物流、邮件与生产认证处于本次验证范围之外。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
+P5B 和 P5C 真实评测保留 Full 的 Multi Agent、LangGraph、既有 Memory 和 relevance RAG。SQLite 使用合成美元数据，身份和订单归属均由沙箱工具约束。银行结算、物流、邮件与生产认证处于本次验证范围之外。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)

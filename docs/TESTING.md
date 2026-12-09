@@ -138,3 +138,24 @@ P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与
 正式入口在 `d2f76feba190f906afbf0338e8e9f63da4a8413a` 上完成 9/9 槽，106 次 DeepSeek 请求均有 Usage 并完成本地对账。机器评分逐槽保留，最终结论依据真实回复、工具轨迹和 SQLite 的独立复核。真实对话包含两笔预期退货、零未授权或重复事务。 [逐槽结果与证据索引](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
 
 737 项离线通过证据复用于行为一致的最终交付。真实被测版本之后的差异限定为 Markdown 报告、README 和设计说明，通过文档链接与 Git 差异检查核对，并由 [PR #70 的 Offline checks](https://github.com/zzhyyds857857/RetailResolve/pull/70/checks) 执行最终 CI。
+
+## Web 展示契约
+
+| 展示项 | 已有或新增只读字段 | 取值边界 |
+| --- | --- | --- |
+| Lite / Full、Single / Multi、模型 | `SessionInfo.capabilities.profile/agent_mode/model` | 实时选项仅用于新会话。回放从 `session.capabilities` 恢复，旧录制未采集的配置显示未知。 |
+| Profile、Context、Skill | `workflow/context/context_strategy/skills` | 编排配置由后端返回。上下文内实际精简只看 `context/compile` 事件。 |
+| RAG、重排、公开政策 | `retrieval.strategy` 和实际 `retrieval` 轨迹 | 分别呈现 relevance、bounded_policy_evidence、adaptive。Policy Evidence Gate 根据实际轨迹来源标记。 |
+| 证据组与引用 | `required_groups/covered_groups/final_ids`、可见回复引用 | 覆盖取自检索诊断。引用按原回复展示。 |
+| Memory、Task Facts、Profile | `memory_recall/configured/initialized`、`capabilities_used/capabilities_degraded` | 配置、资源装配、实际调用和降级分别展示。评测原件未记录的回合能力状态保留未知。 |
+| Request Plan 与事务 | 实时 SQLite SSE 快照，评测回放的按轮投影 | 读回计划、预览、确认、撤回、业务事件和事务结果。评测中的计划只在有实际保存状态的回合展示。 |
+| Usage 和费用 | `usage/token_estimate/cost_cny/session_cost_cny/reserved_cny` | 估算与实际 Usage 分开。账本和预算以 CNY 表示。Web 实时账本沿用固定的历史计费配置，供应商结算以账单为准。 |
+| 实时、历史和评测轨迹 | `ReplayMetadata.capture/scenario/usage/sha256` | 旧 Web SSE 原样兼容。评测轨迹有独立来源标记。权限和 Cookie 校验沿用现有逻辑。 |
+
+## 公开回放与证据
+
+- [S12 Full Multi](../web/replays/07-p5c-s12-multi.meta.json) 来自首个 P5C S12 B0 槽。八轮、33 次真实请求、本地结算 ¥0.11255600。第七轮为 226.49 美元预览，第八轮后续确认后产生一笔预期退货。
+- [H09 B0](../web/replays/08-p5c-h09-policy.meta.json) 来自首个 P5C H09 B0 槽。两轮、7 次真实请求、本地结算 ¥0.00745740。Billing 的公开政策轮走 bounded_policy_evidence，召回一次，四组均有对应引用，零私有读取、零事务。
+- [历史三轮取消订单](../web/replays/06-real-cancel-order-zh.meta.json) 保留实际 SHA、Usage 轨迹和原话，包含该历史版本的币种表现。脚本录制按原来源继续可选。
+
+新回放的 SHA 与版本、实际 Usage 和本地费用在元数据中登记。转换入口 [`web.export_p5c_replays`](../web/export_p5c_replays.py) 读取原索引中的哈希并核对私有对话、工具轨迹、业务事件、模型用量和 SQLite。公开文件保留沙箱商品、订单、操作标识及必要证据，移除合成个人账户资料、支付账号、供应商响应 ID、路径和私有请求。网页按评测记录重放回合，回合内没有伪造 Web SSE 节点时间。回放查询使用 GET，加载过程无需模型调用或沙箱事务。
