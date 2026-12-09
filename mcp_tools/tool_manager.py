@@ -435,14 +435,16 @@ class MCPToolManager:
         original_query: Optional[str] = None,
         coverage_context: Optional[Dict[str, Any]] = None,
         adaptive_plan=None,
+        policy_gate: bool = False,
     ) -> ToolResult:
         """执行改写、并行召回、合并去重和重排。
 
         item_filter 转发给本地知识处理器，在各通道top-k前过滤；合并后再复核。
         带范围的调用不读写结果缓存，避免不同会话范围串用。
         """
-        if self.retrieval_strategy == "adaptive":
-            from mcp_tools.adaptive_retrieval import plan_query, retrieve_adaptive
+        if policy_gate or self.retrieval_strategy == "adaptive":
+            from dataclasses import replace
+            from mcp_tools.adaptive_retrieval import Options, plan_query, retrieve_adaptive
             from mcp_tools.qwen_reranker import validate_scores
 
             plan = adaptive_plan or plan_query(original_query or query, coverage_context)
@@ -467,9 +469,17 @@ class MCPToolManager:
                     scores, stats = await asyncio.to_thread(scorer, text, items)
                 return validate_scores(scores, len(items)), stats
 
+            options = self._adaptive_options
+            if policy_gate:
+                options = (replace(options, coverage=True) if self.retrieval_strategy == "adaptive"
+                           else Options(rerank_limit=0))
             items, details = await retrieve_adaptive(
-                plan, adaptive_recall, adaptive_score, top_k=top_k, options=self._adaptive_options,
+                plan, adaptive_recall, adaptive_score, top_k=top_k, options=options,
             )
+            if policy_gate:
+                details["configured_strategy"] = self.retrieval_strategy
+                if self.retrieval_strategy != "adaptive":
+                    details["strategy"] = "bounded_policy_evidence"
             details["final_ids"] = [item["evidence_id"] for item in items]
             if diagnostics is not None:
                 diagnostics.update(details)

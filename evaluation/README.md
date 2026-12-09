@@ -239,3 +239,7 @@ python -B -m evaluation.retail_p31_eval --split dev --port 8002 \
 ## P4 专项复现
 
 [P4 专项报告](P4_RESULTS.md) 记录 Memory、Task Facts、Profile、Semantic Routing 与核心架构对照。M/F 资产无关专项见 [test_p4_memory_facts.py](../tests/test_p4_memory_facts.py)，架构切片复用 [业务确认夹具](../tests/test_retail_confirmation.py)。语义路由使用 [现有冻结工件与回退报告](semantic_routing/README.md)。
+
+## P5 最终评测入口
+
+[P5 专项报告](P5_RESULTS.md) 记录冻结计划与已执行的 26 槽。中文产品业务和官方英文 τ² 能力子集分别评分。真实入口要求与被测版本、资源、费率及额度绑定的明确授权。

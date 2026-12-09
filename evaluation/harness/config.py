@@ -76,6 +76,8 @@ class Profile:
 
 
 PROFILES = {
+    "p5-tau-multi": Profile("p5-tau-multi", context_mode="compiled", skill_mode="on_demand",
+                            publish_revision=True, request_plan=True),
     "legacy-multi": Profile("legacy-multi"),
     "legacy-single": Profile("legacy-single", agent_mode="single"),
     "ctx-multi": Profile("ctx-multi", context_mode="compiled"),

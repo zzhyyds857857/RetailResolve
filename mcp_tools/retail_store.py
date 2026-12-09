@@ -225,12 +225,14 @@ def _fmt_cents(cents: int) -> str:
     return f"{sign}{cents // 100}.{cents % 100:02d}"
 
 
-def _fmt_usd(cents: int) -> str:
+def _fmt_usd(cents: int, *, english: bool = True) -> str:
     """订单业务金额始终为数据库原始美元，不做汇率换算。"""
     sign = "-" if cents < 0 else ""
     cents = abs(int(cents))
-    return f"{sign}${cents // 100:,}.{cents % 100:02d}"
+    return f"{sign}${cents // 100:,}.{cents % 100:02d}" if english else f"{sign}{cents // 100}.{cents % 100:02d} 美元"
 
+
+_LEGACY_PREVIEW_CURRENCY = re.compile(r"(?:价格 |余额 |差价：|预计申请金额：|退款金额：)[¥￥]\s*\d")
 
 def normalize_order_id(raw: Any) -> str:
     value = str(raw or "").strip().replace("＃", "#")
@@ -726,11 +728,9 @@ def _payment_label(
     if source == "gift_card":
         balance = payment.get("balance")
         if english:
-            suffix = (
-                f", balance ${float(balance):,.2f}" if balance is not None else ""
-            )
+            suffix = f", balance {_fmt_usd(_to_cents(balance))}" if balance is not None else ""
             return f"gift card ({payment_id}{suffix})"
-        suffix = f"，余额 ¥{balance}" if balance is not None else ""
+        suffix = f"，余额 {_fmt_usd(_to_cents(balance), english=False)}" if balance is not None else ""
         return f"礼品卡（{payment_id}{suffix}）"
     label = source or ("payment method" if english else "支付方式")
     return f"{label} ({payment_id})" if english else f"{label}（{payment_id}）"
@@ -1182,6 +1182,10 @@ class RetailStore:
         return row
 
     def begin_turn(self, client_user_id: str, conv_id: str) -> int:
+        expired = [p["op_id"] for p in self.active_pending(client_user_id, conv_id)
+                   if _LEGACY_PREVIEW_CURRENCY.search(p["display_text"] or "")]
+        if expired:
+            self.cancel_pending(client_user_id, conv_id, "legacy_currency_preview", op_ids=expired)
         with self._tx() as connection:
             self._ensure_session(connection, client_user_id, conv_id)
             connection.execute(
@@ -1787,7 +1791,7 @@ class RetailStore:
             return (f"- {item.get('name')} (item_id: {item.get('item_id')}, {_options_text(item.get('options'), 'en')}),"
                     f" price {_fmt_usd(_to_cents(item.get('price')))}" if english else
                     f"- {item.get('name')}（item_id: {item.get('item_id')}，{_options_text(item.get('options'))}），"
-                    f"价格 ¥{_fmt_cents(_to_cents(item.get('price')))}")
+                    f"价格 {_fmt_usd(_to_cents(item.get('price')), english=False)}")
 
         def by_id(item_id: str) -> Dict[str, Any]:
             return next((i for i in (order or {}).get("items", []) if i.get("item_id") == item_id), {"item_id": item_id})
@@ -1806,18 +1810,18 @@ class RetailStore:
             diff = preview.get("price_difference", 0)
             lines.append((f"Price difference: {_fmt_usd(_to_cents(abs(diff)))} "
                           + ("to pay" if diff > 0 else "to refund" if diff < 0 else "")) if english else
-                         f"差价：¥{_fmt_cents(_to_cents(abs(diff)))}" + ("（需补付）" if diff > 0 else "（将退还）" if diff < 0 else ""))
+                         f"差价：{_fmt_usd(_to_cents(abs(diff)), english=False)}" + ("（需补付）" if diff > 0 else "（将退还）" if diff < 0 else ""))
             lines.append(("Payment method for the difference: " if english else "差价支付／退还方式：")
                          + method(args["payment_method_id"]))
         if kind == "return":
             lines.append((f"Estimated refund amount: {_fmt_usd(_to_cents(preview['refund_amount']))} "
                           "(based on the order price; this is not a completed refund)") if english else
-                         f"预计申请金额：¥{_fmt_cents(_to_cents(preview['refund_amount']))}（按订单成交价计算，不代表已到账）")
+                         f"预计申请金额：{_fmt_usd(_to_cents(preview['refund_amount']), english=False)}（按订单成交价计算，不代表已到账）")
             lines.append(("Refund destination: " if english else "退款去向：") + method(args["payment_method_id"]))
         if kind == "cancel":
             lines.append(("Reason: " if english else "取消原因：") + args["reason"])
             lines.append((f"Refund amount: {_fmt_usd(_to_cents(preview['refund_amount']))} to the original payment methods"
-                          if english else f"退款金额：¥{_fmt_cents(_to_cents(preview['refund_amount']))}，退回原支付方式"))
+                          if english else f"退款金额：{_fmt_usd(_to_cents(preview['refund_amount']), english=False)}，退回原支付方式"))
         if kind in {"modify_address", "modify_user_address"}:
             old = (order or {}).get("address") if kind == "modify_address" else user.get("address")
             lines.append(("Current address: " if english else "当前地址：") + address(old or {}))
@@ -1901,7 +1905,8 @@ class RetailStore:
     def _mark_pending_displayed(self, connection, client_user_id, conv_id, op_id, turn, appended):
         row = connection.execute("SELECT * FROM pending_actions WHERE op_id=?", (op_id,)).fetchone()
         if (row is None or row["client_user_id"] != client_user_id or row["conv_id"] != conv_id
-                or row["status"] != "prepared" or int(row["prepared_turn"]) != int(turn)):
+                or row["status"] != "prepared" or int(row["prepared_turn"]) != int(turn)
+                or _LEGACY_PREVIEW_CURRENCY.search(row["display_text"] or "")):
             return False
         connection.execute(
             "UPDATE pending_actions SET status='displayed', displayed_turn=?, display_appended=?,"
@@ -2065,6 +2070,9 @@ class RetailStore:
                 if row is None or row["status"] != "displayed":
                     raise RetailStoreError(self._t("该确认已使用或待确认状态已变化",
                                                    "This confirmation was already used or its pending state changed"))
+                if _LEGACY_PREVIEW_CURRENCY.search(row["display_text"] or ""):
+                    raise RetailStoreError(self._t("旧预览金额单位有误，请重新展示详情并确认。",
+                                                  "Review and confirm a fresh preview with the correct currency."))
                 user_id = self._require_binding(connection, client_user_id, conv_id)
                 if str(row["retail_user_id"]) != user_id:
                     raise RetailStoreError(self._t("会话绑定用户与待确认记录不一致",

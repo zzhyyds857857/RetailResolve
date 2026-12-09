@@ -13,6 +13,7 @@ from typing import Any
 from agents.retail_refund_arrival import RefundArrival, publication_arrival_clauses
 from agents.retail_refund_facts import RefundPublication
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
+from mcp_tools.retail_store import _fmt_usd, _to_cents
 
 
 # 写工具成功执行时对应的事务事件；退货沿用原事件名。
@@ -195,7 +196,7 @@ def _ok(trace: dict[str, Any]) -> bool:
 
 
 def _money(cents: int, english: bool) -> str:
-    return f"{'$' if english else '¥'}{Decimal(cents) / 100:.2f}"
+    return _fmt_usd(cents, english=english)
 
 
 def _items(item_ids: list[str]) -> str:
@@ -278,6 +279,40 @@ def _check_business_claims(
                     clause = clause[:match.end("order")] + replacement + clause[match.end():]
             checked.append(clause)
     return "".join(checked)
+
+
+_NON_USD_AMOUNT = re.compile(
+    r"(?:[¥￥]|CNY\s*|RMB\s*|人民币\s*)(?P<prefix>-?\s*\d[\d,]*(?:\.\d+)?)"
+    r"|(?P<suffix>-?\d[\d,]*(?:\.\d+)?)\s*(?:人民币|元(?!素))", re.I,
+)
+
+
+def _repair_currency(text, orders, english, findings):
+    """Only re-render a uniquely identified order line item at its observed price."""
+    lines = []
+    for line in text.splitlines(keepends=True):
+        matches = list(_NON_USD_AMOUNT.finditer(line))
+        if not matches:
+            lines.append(line)
+            continue
+        ids = {_order_id(m.group()) for m in _ORDER_ID.finditer(line)}
+        scoped = [orders[key] for key in ids if key in orders] if ids else list(orders.values())
+        items = [item for order in scoped for item in order.get("items", [])
+                 if re.search(r"(?<!\d)" + re.escape(str(item.get("item_id") or "")) + r"(?!\d)", line)
+                 and item.get("item_id") and item.get("price") is not None]
+        if (len(matches) == 1 and len(items) == 1
+                and re.search(r"(?:订单价|价格|单价|\bprice)\s*[:：]?\s*$", line[:matches[0].start()], re.I)):
+            match = matches[0]
+            claimed = Decimal((match["prefix"] or match["suffix"]).replace(",", "").replace(" ", ""))
+            price = Decimal(str(items[0]["price"]))
+            if price == claimed:
+                lines.append(line[:match.start()] + _money(_to_cents(price), english) + line[match.end():])
+                findings.append("verified_item_currency_corrected")
+                continue
+        findings.append("unverified_non_usd_amount")
+        lines.append(("I could not verify this amount in USD." if english else "这项金额的美元数值暂未核实。")
+                     + ("\n" if line.endswith("\n") else ""))
+    return "".join(lines)
 
 
 def _listed_estimate(text: str, order: dict[str, Any]) -> tuple[int, list[str]] | None:
@@ -436,14 +471,14 @@ def constrain_response(
                             else f"订单 {order_id} 已取消（操作号 {op_id}）。")
             details = []
             for refund in event["payload"].get("refunds", []):
-                amount = Decimal(str(refund["amount"]))
+                amount = _fmt_usd(_to_cents(refund["amount"]), english=english)
                 label = _PAYMENT_LABELS.get(refund.get("payment_source"), ("", ""))[0 if english else 1]
                 channel = "original payment method" if english else "原支付方式"
                 if label:
                     channel += f" ({label})"
                 details.append(
-                    f"Refund recorded: ${amount:.2f}. Refund method: {channel}." if english
-                    else f"已登记退款 {amount:.2f} 美元。退款方式：{channel}。"
+                    f"Refund recorded: {amount}. Refund method: {channel}." if english
+                    else f"已登记退款 {amount}。退款方式：{channel}。"
                 )
                 facts.append({"kind": "refund_recorded", "order_id": order_id, "op_id": op_id,
                               "event_id": event["event_id"], "source": "event", **refund})
@@ -675,6 +710,8 @@ def constrain_response(
         text = _check_business_claims(text, orders, events, history, context_ids, english, findings)
     if blocks:
         text = "\n\n".join(blocks)
+    else:
+        text = _repair_currency(text, orders, english, findings)
     if refund_reply is not None:
         text = "\n\n".join(part for part in (text, refund_reply.text) if part)
     for item in pending_after:

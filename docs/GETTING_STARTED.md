@@ -213,3 +213,7 @@ API、CLI 和实时 Web 共用 `RETAIL_CONTEXT_STRATEGY`。`legacy` 为 Lite 和
 如需试用分词器，准备固定版本的本地 `tokenizer.json`，将路径写入 `RETAIL_TOKENIZER_PATH`，用 `deepseek-flash` 和官方 Anthropic 兼容入口 `https://api.deepseek.com/anthropic`。文件 SHA-256 为 `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`。运行时只读本地文件。无路径、哈希不匹配和不匹配的服务均可从影子轨迹看到回退原因。 [固定版本 tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json)
 
 `RETAIL_CONTEXT_BUDGET_TOKENS` 是产品软预算，默认 32,000。估算的独立测试上限为 12,473 个实际输入 Token，对应分词器原始估算上限 12,785。超出观察范围时使用保守的上下文回退策略。费用仍由原请求字节上界和账本计算。 [P2 数据与结果](../evaluation/RESULTS.md#p2-token-估算与上下文专项)
+
+## 正式 Full 推荐
+
+使用现有 Full 默认值启动。中文交互的业务数据库仍为合成美元沙箱，中文预览和回执存在币种符号差异。项目演示覆盖沙箱交易。 [P5 实测和限制](../evaluation/P5_RESULTS.md#p5b-真实批次结果)

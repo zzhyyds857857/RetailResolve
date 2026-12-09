@@ -223,10 +223,12 @@ class RetailRoleMixin:
 
     def _tools_for_request(self, req: Request) -> Dict[str, Any]:
         allowed = set(self.retail_allowed_tools) | {"load_skill"}
-        if getattr(req, "retail_citation_guard", None):
-            from mcp_tools.retail_evidence import policy_topic
-            if policy_topic(req.message) in {"return", "return_method", "refund_estimate", "cancel", "external_refund"}:
-                allowed.difference_update(RETAIL_WRITE_TOOLS)
+        from mcp_tools.retail_evidence import policy_topic
+
+        if getattr(req, "retail_policy_topic", ""):
+            allowed = {"search_knowledge_base"}
+        elif policy_topic(req.message) == "external_refund":
+            allowed.difference_update(RETAIL_WRITE_TOOLS)
         if not self._is_primary(req):
             allowed &= self._supporting_read_only()
         if self._awaiting_return_order(req):
@@ -237,7 +239,8 @@ class RetailRoleMixin:
         if isinstance(knowledge, RetailV2KnowledgeTool):
             if self.agent_type == AgentType.TECHNICAL:
                 tools[knowledge.name] = replace(knowledge, handler=knowledge.public_product_handler)
-            elif self._is_primary(req) and self.agent_type in {AgentType.GENERAL, AgentType.BILLING}:
+            elif (self._is_primary(req) and self.agent_type in {AgentType.GENERAL, AgentType.BILLING}
+                  and (not getattr(req, "retail_policy_topic", "") or knowledge.name in allowed)):
                 tools[knowledge.name] = knowledge
         return tools
 

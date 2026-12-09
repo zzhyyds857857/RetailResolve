@@ -120,6 +120,12 @@ def safe_text(text, private=()):
 
 
 class Gate:
+    allowed_stages = STAGES
+    session_request_limit = None
+
+    def record_wire(self, direction, payload):
+        pass
+
     def __init__(self, folder, key, limit, cap, transport=None):
         self.folder = folder
         self.key = key
@@ -151,12 +157,12 @@ class Gate:
             self.stop("ledger_not_reconciled")
         return summary
 
-    def factory(self, *, ledger, stage, base_url, thinking, **_):
+    def factory(self, *, ledger, stage, base_url, thinking, wire_observer=None, **_):
         require(base_url == ENDPOINT and thinking == {"type": "disabled"}, "frozen_model_configuration")
         transport = Wire(self, ledger, self.transport or new_transport())
         http = new_http(transport)
         client = build_budgeted_client(self.key, ENDPOINT, ledger, stage, thinking=thinking,
-                                       http_client=http, error_types_only=True)
+                                       http_client=http, error_types_only=True, wire_observer=wire_observer)
         return GuardedClient(client, self, ledger, stage)
 
 
@@ -187,6 +193,7 @@ class Wire(httpx.AsyncBaseTransport):
         append(gate.folder / "provider.jsonl", {"turn": gate.turn, "stage": gate.stage, "sent": gate.sent,
                                               "bytes": len(request.content), "request_sha256":
                                                   hashlib.sha256(request.content).hexdigest()})
+        gate.record_wire('request', body)
         observation = gate.observation or Observation()
         try:
             response, payload, parsed = await observation.read(self.delegate, request, gate.key)
@@ -212,6 +219,7 @@ class Wire(httpx.AsyncBaseTransport):
             await response.aclose()
             gate.stop("provider_model_response_outside_scope")
         gate.response_ids.add(response_id)
+        gate.record_wire('response', parsed)
         append(gate.folder / "provider.jsonl", {"turn": gate.turn, "received": gate.sent,
                                               "response_id_sha256": digest(response_id),
                                               "response_sha256": hashlib.sha256(payload).hexdigest(),
@@ -234,10 +242,12 @@ class GuardedClient:
     async def create(self, **kwargs):
         async with self.gate.lock:
             self.gate.check()
-            if self.stage not in STAGES or not 0 < kwargs.get("max_tokens", 0) <= 8192:
+            if self.stage not in self.gate.allowed_stages or not 0 < kwargs.get("max_tokens", 0) <= 8192:
                 self.gate.stop("unreviewed_model_stage_or_output_limit")
             if not self.gate.turn or self.gate.sent_this_turn >= self.gate.limit:
                 self.gate.stop("all_stage_turn_request_limit")
+            if self.gate.session_request_limit is not None and self.gate.sent >= self.gate.session_request_limit:
+                self.gate.stop("session_request_limit")
             self.gate.stage = self.stage
             observation = self.gate.observation = Observation()
             error = None

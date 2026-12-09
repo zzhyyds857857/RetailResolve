@@ -118,3 +118,23 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 ## P4 专项
 
 `python -B -m pytest -q tests/test_p4_memory_facts.py` 可在没有 Redis、Chroma 和模型文件的环境执行，覆盖 SQLite 重开、原文事实变化、失败重试、Outbox 投递以及按角色编译的记忆去重。有公开零售种子时，可执行 `tests/test_retail_confirmation.py::test_p4_architecture_paired_business_slice`，两组共享固定业务脚本和真实 stdio MCP。Full Web 专项使用本地 Redis、Chroma、Qwen 和 SDK MockTransport。 [测试口径与结果](../evaluation/P4_RESULTS.md)
+
+## P5 预检
+
+`python -B -m pytest -q tests/test_p5_batch.py` 验证串行分配、恢复、批次不足、模拟传输和未知响应。完整数据、范围与预算见 [P5 专项报告](../evaluation/P5_RESULTS.md)。
+
+## P5B 收尾验证
+
+离线全量 pytest 为 **725 passed、25 skipped、0 failed**。跳过包括 6 条专用冻结合成资产测试、17 条旧版中文试跑清单测试、1 条 Windows 专项，以及默认离线套件中的 1 条真实本地资源测试。随后独立运行 Full Web Multi 和 Single 的八轮流程，两组均通过，实际连接本地 Redis、Chroma、SQLite、stdio MCP 和 Qwen，生成由固定脚本完成。TypeScript 检查和 Vite 生产构建通过。业务 API、CLI、交易权限及费用门禁回归纳入离线全量套件。 [真实评测与离线证据](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
+
+## P5C 定向回归
+
+P5B 冻结结果留存。P5C 检查 USD 预览与旧确认失效、两种检索配置下的 H09 只读政策取证、知识不可用时的降级，以及真实退货和撤回反例。定向真实入口使用 `evaluation.harness.p5 --targeted` 的独立批次绑定。 [定向评测范围](../evaluation/P5_RESULTS.md#p5c-定向修复与复测范围)
+
+P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与专用检出、Windows 专项和默认套件中的真实本地资源开关。Full Web 两种模式随后在独立本地资源专项通过，前端离线构建通过。
+
+### P5C 真实定向验收
+
+正式入口在 `d2f76feba190f906afbf0338e8e9f63da4a8413a` 上完成 9/9 槽，106 次 DeepSeek 请求均有 Usage 并完成本地对账。机器评分逐槽保留，最终结论依据真实回复、工具轨迹和 SQLite 的独立复核。真实对话包含两笔预期退货、零未授权或重复事务。 [逐槽结果与证据索引](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
+
+737 项离线通过证据复用于行为一致的最终交付。真实被测版本之后的差异限定为 Markdown 报告、README 和设计说明，通过文档链接与 Git 差异检查核对，并由 [PR #70 的 Offline checks](https://github.com/zzhyyds857857/RetailResolve/pull/70/checks) 执行最终 CI。

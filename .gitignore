@@ -56,6 +56,7 @@
 !/evaluation/README.md
 !/evaluation/RESULTS.md
 !/evaluation/P4_RESULTS.md
+!/evaluation/P5_RESULTS.md
 !/evaluation/harness/
 /evaluation/harness/*
 !/evaluation/harness/*.py
@@ -75,6 +76,7 @@
 !/tests/test_retail_skills.py
 !/tests/test_task_facts.py
 !/tests/test_p4_memory_facts.py
+!/tests/test_p5_batch.py
 !/tests/test_retail_plan.py
 !/tests/test_evolve.py
 !/tests/test_retail_ledger.py

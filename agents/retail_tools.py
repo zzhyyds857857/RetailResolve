@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Optional
 
 from agents.tools import (
@@ -157,11 +157,16 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                             and packet.get("issue") == PAIRING_ISSUE
                             and support_evidence_applicable({"product_id": EARBUDS_ID}, packet))
                        if support_enabled else retail_v2_pairing_question(req.message))
+            policy_gate = bool(not products_only and getattr(req, "retail_policy_topic", ""))
             plan = None
-            if getattr(tool_manager, "retrieval_strategy", "") == "adaptive":
+            if policy_gate or getattr(tool_manager, "retrieval_strategy", "") == "adaptive":
                 from mcp_tools.adaptive_retrieval import plan_query
                 plan = plan_query(req.message, packet, technical=products_only, allow_pairing=pairing)
                 pairing = plan.pairing
+                if policy_gate:
+                    from mcp_tools.retail_evidence import requirements
+                    plan = replace(plan, required=requirements(req.retail_policy_topic, pairing=pairing),
+                                   action="retrieve" if plan.action == "business_tool" else plan.action)
 
             def applicable(_req, item):
                 if not retail_v2_evidence_applicable(item, pairing, products_only):
@@ -172,7 +177,7 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                 return adaptive_scope(item, plan.products)
 
             shared = build_shared_rag_tools(
-                tool_manager, filter_for_request=applicable, adaptive_plan=plan,
+                tool_manager, filter_for_request=applicable, adaptive_plan=plan, policy_gate=policy_gate,
             )["search_knowledge_base"]
             return await shared.handler(req, args)
         return search

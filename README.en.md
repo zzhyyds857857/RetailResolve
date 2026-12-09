@@ -50,7 +50,13 @@ Open `http://127.0.0.1:8010` and choose recorded replay. Live sessions and the r
 
 The V4 result combines two execution segments and one independent replacement session. The original interruption remains a separate record, for 37 total session attempts. Scores refer to the [evaluated V4 commit](https://github.com/zzhyyds857857/RetailResolve/commit/90bd4bf59a34fa9a9e3f38c4ea4e066050ecc983). This custom evaluation is separate from official τ-retail scoring. The sandbox uses synthetic data. Local refund registration does not establish external settlement. Production deployment, high concurrency, external payments, and fulfillment remain untested. [Results and limitations](evaluation/RESULTS.md#v4-final-合并结果)
 
-The v1.0.1 candidate asks for both identity details and the order ID when both are missing. It explicitly corrects a reported USD amount when a single cancellation refund matches the original payment exactly. Validation consists of targeted offline tests, archived-draft replay, and the full pytest suite. No new live model evaluation was run.
+The v1.0.1 candidate asks for both identity details and the order ID when both are missing. It explicitly corrects a reported USD amount when a single cancellation refund matches the original payment exactly. That historical candidate was validated with targeted offline tests, archived-draft replay, and the full pytest suite.
+
+## P5 live evaluation
+
+P5B closed all 26 frozen slots with 613 real model requests. The official English τ² subset recorded 0/8 successes and pass² of 0/4. The Chinese v2.0 compatibility review was offline. Live integration requires tool, task, and scoring adaptation. [P5B results](evaluation/P5_RESULTS.md#p5b-真实批次结果)
+
+P5C completed nine targeted regression slots on a separately frozen revision. All nine passed independent review. H09 covered all four public policy evidence groups. Both earbud return paths submitted one return after a USD 226.49 preview and subsequent confirmation. Full keeps the B0 defaults. The product uses a synthetic USD retail sandbox. [P5C results and limitations](evaluation/P5_RESULTS.md#p5c-真实定向结果)
 
 ## Documentation
 

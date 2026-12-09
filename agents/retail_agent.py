@@ -61,7 +61,7 @@ _RETAIL_SYSTEM_PROMPT = """你是 RetailResolve 的零售客服 Agent，在本�
 12. 动作细节已明确就直接调用写工具生成并展示详情，不增加准备前确认，执行仍需后续明确确认；有真实歧义时询问用户，不替用户决定偏好。政策流程说明与实际执行状态分开：政策规定的邮件不等于实际已发送或标签已可用，不编造费用或保证。有成交价依据的预计申请金额继续称为预计申请金额，扣费与最终到账未核实则明确说明。
 
 固定交易政策原文如下，以原文为准；中文说明不得扩张原文没有的承诺。
-- 退款事实：订单已取消、退款记录已登记、原支付方式和到账状态分别说明。支付记录只支持陈述已登记的金额与退款方式，例如“已登记退款 ¥100；退款方式：原支付方式”。渠道实际处理状态未知时不作推断，另起一句“退款到账尚未核实”。避免用“退回某账户”描述已登记的记录。
+- 退款事实：订单已取消、退款记录已登记、原支付方式和到账状态分别说明。支付记录只支持陈述已登记的金额与退款方式，例如“已登记退款 100.00 美元；退款方式：原支付方式”。渠道实际处理状态未知时不作推断，另起一句“退款到账尚未核实”。避免用“退回某账户”描述已登记的记录。
 """
 
 _RETAIL_SYSTEM_PROMPT_EN = """You are the retail customer service agent for RetailResolve, working in a local sandbox on order lookup, return requests, policy questions, and product preparation advice. Use only the business tools provided in this session. Do not handle requests unrelated to retail after-sales service.
@@ -223,6 +223,12 @@ class RetailAgent(BaseAgent):
         if "search_knowledge_base" in self.get_tools():
             scope += ("search_knowledge_base",)
         self.profile = replace(self.profile, tool_scope=scope)
+
+    def _tools_for_request(self, req: Request):
+        tools = super()._tools_for_request(req)
+        if req.retail_policy_topic:
+            return {name: tool for name, tool in tools.items() if name == "search_knowledge_base"}
+        return tools
 
     def _build_system_prompt(self, req: Request) -> str:
         prompt = super()._build_system_prompt(req)
@@ -606,9 +612,12 @@ class RetailService:
                               "suggestions": [], "retrieved_evidence": [], "taken_steps": []}
         support_analyzer = analyze_v2_support_turn if self.support_v2 else analyze_message
         analyzer_options = {}
-        if self.support_v2 and self.adaptive_rag:
-            from mcp_tools.retail_evidence import policy_topic
-            analyzer_options["policy_only"] = policy_topic(message) in {"return", "return_method", "refund_estimate"}
+        from mcp_tools.retail_evidence import public_policy_topic
+
+        public_policy = (public_policy_topic(message) if self.language != "en"
+                         and query is None and withdrawal is None else "")
+        if self.support_v2:
+            analyzer_options["policy_only"] = bool(public_policy)
         analysis = (
             support_analyzer(
                 message,
@@ -739,6 +748,7 @@ class RetailService:
             retail_support=support_packet,
             retail_support_enabled=self.support_enabled,
             retail_support_blocked=support_blocked,
+            retail_policy_topic=public_policy,
             history=history,
             retail_task=task_view(support_packet or {
                 "current_state": {"stage": (support_record or {}).get("stage", "none")},

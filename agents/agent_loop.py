@@ -167,6 +167,17 @@ async def _run_tool_loop(
         return LoopResult(content, list(tools_used), list(tool_traces), knowledge_hits, ctx.spans)
 
     try:
+        if getattr(req, "retail_policy_topic", ""):
+            from agents.retail_citations import collect_policy_evidence
+
+            answer, evidence = await collect_policy_evidence(req, tools.get("search_knowledge_base"), agent_name)
+            for trace in evidence:
+                name = trace["tool_name"]
+                tool_traces.append(trace)
+                tools_used.append(name)
+                observe_tool(name, trace["result_success"])
+                knowledge_hits += agent._knowledge_hit_count(name, trace["result"])
+            return result(answer)
         # 开始循环调用 LLM
         for _ in range(max_rounds):
             request: Dict[str, Any] = {

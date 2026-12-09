@@ -201,6 +201,7 @@ class Request:
     # 发布前校验：(草稿, 本角色工具轨迹) -> 守卫发现列表；由服务层按当前业务状态提供。
     publish_check: Optional[Any] = None
     retail_citation_guard: Optional[Any] = None
+    retail_policy_topic: str = ""
 
 
 @dataclass
@@ -1141,6 +1142,9 @@ class AgentOrchestrator:
 
     def _support_routing(self, req: Request) -> Optional[RoutingDecision]:
         """有限支持模式由 Host 按当前诉求选择下一步，不扩成固定流水线。"""
+        if getattr(req, "retail_policy_topic", "") and self._pool.get(AgentType.BILLING):
+            return RoutingDecision(primary_agent=AgentType.BILLING, supporting_agents=[],
+                                   reason="support_return_policy_consultation", confidence=0.95)
         if not getattr(self, "retail_support_enabled", False):
             return None
         packet = getattr(req, "retail_support", None)
@@ -1225,13 +1229,6 @@ class AgentOrchestrator:
                 confidence=0.95,
             )
         if demand_kind == "conditional_return":
-            if getattr(req, "retail_citation_guard", None) and self._pool.get(AgentType.BILLING):
-                from mcp_tools.retail_evidence import policy_topic
-                if policy_topic(req.message) in {"return", "return_method", "refund_estimate"}:
-                    return RoutingDecision(
-                        primary_agent=AgentType.BILLING, supporting_agents=[],
-                        reason="support_return_policy_consultation", confidence=0.95,
-                    )
             return RoutingDecision(
                 primary_agent=AgentType.TECHNICAL,
                 supporting_agents=[],

@@ -296,3 +296,27 @@ def test_closed_cancel_confirmation_requires_display_and_preserves_new_requests(
         assert closed_cancel_confirmation(fresh, history) is None
         pending = store.write_action("u", "c", "cancel_pending_order", args, fresh)
         assert pending["action_status"] == "pending_confirmation" and pending["op_id"] != preview["op_id"]
+
+
+def test_legacy_cny_preview_is_invalidated_without_updating_original(tmp_path, seed):
+    from contextlib import closing
+
+    order, user = _order(seed, "pending")
+    store = RetailStore(tmp_path / "s.db", cfg.SEED_PATH, language="zh")
+    _bind(store, seed, user["user_id"])
+    args = {"order_id": order["order_id"], "reason": "ordered by mistake"}
+    before = store.business_snapshot()
+    preview = _prepare_and_display(store, "cancel_pending_order", args)
+    assert "美元" in store.active_pending("u", "c")[0]["display_text"]
+    with store._tx() as db:
+        stale = "退款金额：¥624.05"
+        db.execute("UPDATE pending_actions SET display_text=? WHERE op_id=?", (stale, preview["op_id"]))
+    store.begin_turn("u", "c")
+    assert not store.active_pending("u", "c")
+    result = store.write_action("u", "c", "cancel_pending_order", args, "确认，按这些办理")
+    assert result.get("action_status") == "pending_confirmation"
+    assert result["op_id"] != preview["op_id"]
+    assert store.business_snapshot() == before
+    with closing(store._connect()) as db:
+        row = db.execute("SELECT status, display_text FROM pending_actions WHERE op_id=?", (preview["op_id"],)).fetchone()
+    assert tuple(row) == ("cancelled", stale)
