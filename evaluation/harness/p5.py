@@ -46,7 +46,7 @@ SLOTS = (
     ("L2", "S06", "B4", "0.35", 1),
     ("L2", "COMMON", "B5", "0.20", 1),
     ("L2", "S12", "B5", "0.85", 1),
-    *(("L3", task, "tau", "0.40", i) for i in (1, 2) for task in ("16", "35", "11", "108")),
+    *(("L3", task, "tau", "0.40", i) for i in (1, 2) for task in ("16", "23", "11", "108")),
     ("L4", "ISOLATION", "candidate", "0.25", 1),
     ("L4", "POLICY", "candidate", "0.25", 1),
 )

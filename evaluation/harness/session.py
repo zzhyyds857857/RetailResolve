@@ -257,7 +257,8 @@ async def run_session(args: argparse.Namespace, *, controlled=None) -> Dict[str,
 
     db, nl = eval_result.get("db") or {}, eval_result.get("nl") or {}
     # 官方回放把参考动作报错转成错误消息并照常计分；参考问题单列，不作废该题。
-    db_reward = (db.get("official_reward") or {}).get("reward") if db.get("status") in {"OK", "INVALID_REFERENCE"} else None
+    reference_status = {"OK"} if controlled is not None else {"OK", "INVALID_REFERENCE"}
+    db_reward = (db.get("official_reward") or {}).get("reward") if db.get("status") in reference_status else None
     nl_reward = 1.0 if nl.get("status") == "NOT_APPLICABLE" else nl.get("reward") if nl.get("status") == "OK" else None
     reward = None if db_reward is None or nl_reward is None else float(db_reward) * float(nl_reward)
     valid, success = classify(termination, reward, eval_error)

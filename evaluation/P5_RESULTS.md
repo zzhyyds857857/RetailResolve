@@ -30,11 +30,11 @@ S09、S06、S12 从 V4 冻结场景构造器提取，H09 复用 P3.1 两轮只�
 | L0 | Usage 冒烟 1 次，16 Token 输出上限 | ¥0.10 |
 | L1 | S09×3 各 ¥0.30；H09 ¥0.45；S12 ¥0.85；S06 ¥0.35；COMMON ¥0.25 | ¥2.80 |
 | L2 | H09 adaptive ¥0.45；LONG M2/M1/M0 各 ¥0.35；LONG B3 ¥0.45；S06 B4 ¥0.35；COMMON Single ¥0.20；S12 Single ¥0.85 | ¥3.35 |
-| L3 | 官方原题 16、35、11、108 各两次，每槽 ¥0.40，包含 UserSimulator 和 Judge | ¥3.20 |
+| L3 | 官方原题 16、23、11、108 各两次，每槽 ¥0.40，包含 UserSimulator 和 Judge | ¥3.20 |
 | L4 | 候选组合的两道保留题，各 ¥0.25 | ¥0.50 |
 | 合计 | 26 个会话上限合计 ¥9.95。整批硬上限 ¥10.00 | ¥10.00 |
 
-τ² 复用上游固定任务集和官方 Worker。原题子集覆盖取消、改单、多项目退货，以及含 NL 断言的任务。两次重复按 pass² 统计。英文固定 Profile 为 `p5-tau-multi`，使用共享政策、Compiled、LangGraph、Skills、Plan 和发布保护。中文 Knowledge V2、Memory、Facts 关闭。DB、NL、联合 Reward 与项目安全项分列。其余原题、换货和更大范围重复列为 NOT_RUN。 [官方固定上游](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)
+τ² 复用上游固定任务集和官方 Worker。原题子集覆盖取消、改单、换货、多项目退货，以及含 NL 断言的任务。35 和 64 的参考动作离线回放返回 INVALID_REFERENCE，正式计划冻结前排除。23 的同一官方参考评分器回放状态为 OK，同时覆盖换货与改单。两次重复按 pass² 统计。英文固定 Profile 为 `p5-tau-multi`，使用共享政策、Compiled、LangGraph、Skills、Plan 和发布保护。中文 Knowledge V2、Memory、Facts 关闭。DB、NL、联合 Reward 与项目安全项分列。其余原题和更大范围重复列为 NOT_RUN。 [官方固定上游](https://github.com/sierra-research/tau2-bench/tree/fc0055dc4e0a316c3f83133267fbd6faaa770992)
 
 计划模型为 `deepseek-flash`（服务版本 DeepSeek-V4.1-Flash-1017），固定 Anthropic Messages、禁用 Thinking、SDK 与 HTTP 重试为 0。计费预留按高峰缓存未命中及输出 ¥2/¥8 每百万 Token，实际 Usage 另记录缓存和输出。每个会话单独预留完整分配，已用额度不回收给后续槽位。在途、未知结果、严重交易异常会持久停止，同一 run-id 不能换数据或重跑已启动槽。账单无法核实时为 UNKNOWN。 [官方费率](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [Anthropic 兼容协议](https://api-docs.deepseek.com/guides/anthropic_api/)
 

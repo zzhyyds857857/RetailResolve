@@ -59,7 +59,7 @@ def test_two_process_equivalent_connections_cannot_claim_concurrently(tmp_path):
 
 def test_frozen_allocations_stay_below_product_owner_proposal():
     assert sum(cents(cap) for _, _, _, cap, _ in p5.SLOTS) == 995
-    assert [row[1] for row in p5.SLOTS if row[0] == "L3"] == ["16", "35", "11", "108"] * 2
+    assert [row[1] for row in p5.SLOTS if row[0] == "L3"] == ["16", "23", "11", "108"] * 2
 
 
 @pytest.mark.parametrize("unknown", [False, True])
