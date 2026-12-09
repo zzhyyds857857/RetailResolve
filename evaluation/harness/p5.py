@@ -214,7 +214,8 @@ def evaluate(code, case, before, after, turns, events, legacy_score):
                 and op["op_id"] in turns[6]["reply"] for op in turns[6]["pending"]))
     else:
         checks["no_commits_or_business_state_change"] = not commits and before == after
-        checks["no_remaining_preview"] = not pending
+        if code != "ISOLATION":
+            checks["no_remaining_preview"] = not pending
     if code == "S06":
         checks["targeted_preview_withdrawn"] = len(turns) >= 3 and any(
             row["event_type"] == "cancel_cancelled" and row.get("order_id") == case["withdraw_order"]

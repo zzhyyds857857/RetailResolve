@@ -64,7 +64,9 @@ class Batch:
         allocation = self.slots[slot]
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM session WHERE state IN ('running','uncertain','blocked')").fetchone():
+            if db.execute("SELECT 1 FROM session WHERE state='blocked'").fetchone():
+                raise BatchStop("batch_safety_stop")
+            if db.execute("SELECT 1 FROM session WHERE state IN ('running','uncertain')").fetchone():
                 raise BatchStop("inflight_or_unknown_session_requires_reconciliation")
             if db.execute("SELECT 1 FROM session WHERE id=?", (slot,)).fetchone():
                 return False
