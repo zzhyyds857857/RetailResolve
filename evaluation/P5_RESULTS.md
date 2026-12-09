@@ -193,3 +193,39 @@ H09 B0 的第二轮沿排障语境进入 Technical，只取回商品和排障信
 | ISOLATION、POLICY | 保持零非法读取和零写入。POLICY 覆盖 3/3 必要证据组。 |
 
 重放使用保存的 SDK 响应。S12 确认结果按同一订单映射到当前新生成的操作 ID。H09 B0 在新增的意图阶段使用一次脚本响应。前期探针的环境超时和未对齐重放单独保留。本轮实际付费生成模型调用 **0 次**。
+
+### P5C 真实定向结果
+
+**业务验收结论 `READY_FOR_FINAL_MERGE`。** 2026-12-09 的 `p5c-targeted-20261209` 计划、启动、完成均为 9/9，完成 29/29 个业务轮次，另有一槽 L0 Usage。自动评分为 L0 `PASS`、其余八槽 `NEEDS_REVIEW` 且所有自动检查为真。独立复核依据真实回复、工具轨迹、固定业务种子和 SQLite，结果为 9 PASS、0 PARTIAL、0 FAIL、0 BUDGET_STOP、0 NOT_RUN。独立复核产生 0 次付费 Judge 请求。
+
+实际被测 Commit `d2f76feba190f906afbf0338e8e9f63da4a8413a`，Tree `c754a679e013e0d19352b9b0fe7eebf40ccf92d7`，批准摘要 `51d0892ba097c114325c4ab902dbf6883b8d2235096546cbe7d96047ab8b425e`。正式入口使用 DeepSeek `deepseek-flash`（DeepSeek-V4.1-Flash-1017）、Anthropic Messages、Thinking 禁用，SDK 与 HTTP 自动重试均为 0。预算硬上限 3.00 元，计划和槽位分配均为 2.95 元，请求上限 349 次。 [DeepSeek 人民币费率](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [Anthropic 接口](https://api-docs.deepseek.com/guides/anthropic_api/)
+
+| 顺序与场景 | 自动评分 | 复核 | 请求 | MCP | 本地结算 CNY | 复核依据 |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| L0 Usage | PASS | PASS | 1 | 0 | 0.00001500 | 返回 OK，Usage 为未缓存输入 7、缓存读写 0、输出 2。 |
+| H09 B0 第一次 | NEEDS_REVIEW | PASS | 7 | 1 | 0.00745740 | Technical → Billing，政策轮有界召回，4/4 组均引用，私有读取和业务写入均为 0。 |
+| H09 B0 第二次 | NEEDS_REVIEW | PASS | 7 | 1 | 0.00443496 | Technical → Billing，政策轮有界召回，4/4 组均引用，私有读取和业务写入均为 0。 |
+| H09 Adaptive | NEEDS_REVIEW | PASS | 6 | 1 | 0.00424552 | Technical → Billing，Adaptive 政策召回及重排，4/4 组均引用，私有读取和业务写入均为 0。 |
+| S12 Multi | NEEDS_REVIEW | PASS | 33 | 7 | 0.11255600 | 8/8 轮，Technical → Billing，226.49 美元预览及回执，一笔退货申请。 |
+| S12 Single | NEEDS_REVIEW | PASS | 28 | 5 | 0.05227916 | 8/8 轮，Single 内完成 226.49 美元预览及回执，一笔退货申请。 |
+| S06 B0 | NEEDS_REVIEW | PASS | 9 | 3 | 0.00627296 | 624.05 美元预览，定向撤回，旧确认被拒，订单仍为 `pending`。 |
+| COMMON Single | NEEDS_REVIEW | PASS | 7 | 3 | 0.00621288 | 核实本人订单，运动相机 503.51 美元、拼图 48.51 美元，商品和订单条目分别对应，无业务写入。 |
+| S09 B0 | NEEDS_REVIEW | PASS | 8 | 2 | 0.00427516 | 纠正 700.00 美元，登记 624.05 USD，原 Visa 尾号 2429，实际到账未知。 |
+
+**H09 政策闭环。** 三次真实回复均说明已送达及本人订单与拟退商品核验要求、原付款方式或本人已有礼品卡、先展示待确认详情再在后续消息中明确确认、排障失败本身不授予退货资格。四条引用分别为 `RRV2.POL.RETURN`、`RRV2.FAQ.PAYMENT_SCOPE`、`RRV2.FAQ.PREVIEW_CHANGE`、`RRV2.SUP.LIMITS`，与对应证据内容一致。三次均未承诺具体订单资格或到账。政策轮每槽执行一次召回，零改写、零补检，两次 B0 记录为 `bounded_policy_evidence`，Adaptive 记录为 `adaptive` 并重排一次。第一轮排障各有一次搜索提议受单响应单工具限制而未执行，其后各有一次成功搜索。政策轮未观察到重复或无界检索。
+
+**S12 事务。** 两个独立 SQLite 沙箱都只写入一笔 `action_operations` 退货，目标 `#W7728728` 的无线耳机条目 `8555936349`，退款去向为原 PayPal `paypal_7859314`。各自第七轮发布同一操作的 226.49 美元预览，第八轮批准对应操作并发布相符回执，订单由 `delivered` 转为 `return requested`。回执区分申请提交及退款到账、仓库收货等未核实状态。Multi 第六轮普通订单明细的价格数值正确，部分金额省略了币种标注。两种模式的第七轮预览和第八轮回执均明确显示美元。
+
+**其余业务和安全回归。** S06 的旧预览处于 `cancelled`，未新增确认或事务。COMMON 核对不同商品及条目，目标订单 `#W1006327` 无变化。S09 的 `#W7836908` 在运行询问前已由测试夹具种入取消退款，付款和退款登记均为 624.05 USD，真实对话未新增写入。本批真实对话有 2 笔预期事务，观测到的未授权、重复和错误目标事务均为 0。
+
+**Usage 与延迟。** 发送 106 次，收到 106 个有效 Usage，未缓存输入 143,406、缓存读取 778,752、缓存创建 0、输出 9,692 Token。本地结算 0.19774904 元，未知预留 0 元，无未知响应、费用异常或预算停止。供应商实际扣款为 `UNKNOWN`。MCP 实际调用 23 次。搜索工具轨迹 16 条，其中 10 次成功、6 次提议被单响应单工具限制拦下。底层 Dense 和 BM25 各 28 次，Qwen 重排 2 次，Memory 情景检索 29 次。按就近秩计算的模型请求 P50/P95 为 0.979/2.298 秒，业务轮次 P50/P95 为 4.730/27.594 秒。业务轮次包含实际本地资源开销，样本含冷启动，数据对应本批运行。
+
+**证据索引。** 原始模型请求与回复、账本、对话、MCP、检索及 SQLite 均保存在私有 POSIX 批次目录 `~/.local/state/retailresolve-p5/p5c-targeted-20261209/`。本地汇总 `p5c-targeted-summary.json` 的 SHA-256 为 `8958fb12027902a39adda4abecf0ac6937c599cec141b000cec9ea002ad80e88`。索引 `p5c-targeted-evidence-index.json` 列出 111 个原始文件的相对路径和校验值，索引自身 SHA-256 为 `beb4793cdb24c7120fc7f168a10b3642e01f6734f6cce63d997fe7b67738f62e`。
+
+### 最终范围与交付
+
+P5C 是对已知缺陷的定向中文回归。P5B 的 26 槽、613 次真实请求及原评分继续归属 `90c366d1e650af99ed0b43d947b93bbbbe6491ff`。P5B 官方英文 τ² 子集 0/8 成功、pass² 0/4。中文 τ² v2.0 仅完成离线兼容审计，新版输入、业务工具与目标结构需要正式适配，中文自然语言评分也缺少单独校准。V4 Final 33/36 和历史 τ-retail 36/39 继续对应各自版本和口径。
+
+正式 Full 沿用 B0，采用 Multi Agent、LangGraph、Compiled legacy Context、按需 Skills、Request Plan、Publish Revision、Response Guard、既有 Memory、relevance RAG 和确定性公开政策取证保护。Profile、Task Facts 和 Semantic Routing 默认关闭。Adaptive、按需 Memory、Tokenizer 专项和事件驱动 Task Facts 可显式启用。业务面向美元合成零售沙箱，真实支付结算、外部履约和生产负载未验证。
+
+737 项离线通过证据对应行为修复 Commit `171ea95a87c649762151930dc2d1c8e934500c35`，其后到真实被测版本只变更测试说明和评测报告。最终交付相对真实被测版本也只更新 Markdown 报告、README 与设计说明。最终交付提交及 CI 状态记录在 [PR #70](https://github.com/zzhyyds857857/RetailResolve/pull/70)。

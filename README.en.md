@@ -54,7 +54,9 @@ The v1.0.1 candidate asks for both identity details and the order ID when both a
 
 ## P5 live evaluation
 
-The frozen DeepSeek batch closed all 26 slots. All three S09 refund explanations passed. The earbud return reached the expected sandbox state after preview and confirmation. H09 policy evidence and currency presentation still need work, so Full retains its existing configuration. The product uses a synthetic USD sandbox. [P5 results and limitations](evaluation/P5_RESULTS.md#p5b-真实批次结果)
+P5B closed all 26 frozen slots with 613 real model requests. The official English τ² subset recorded 0/8 successes and pass² of 0/4. The Chinese v2.0 compatibility review was offline. Live integration requires tool, task, and scoring adaptation. [P5B results](evaluation/P5_RESULTS.md#p5b-真实批次结果)
+
+P5C completed nine targeted regression slots on a separately frozen revision. All nine passed independent review. H09 covered all four public policy evidence groups. Both earbud return paths submitted one return after a USD 226.49 preview and subsequent confirmation. Full keeps the B0 defaults. The product uses a synthetic USD retail sandbox. [P5C results and limitations](evaluation/P5_RESULTS.md#p5c-真实定向结果)
 
 ## Documentation
 

@@ -132,3 +132,9 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 P5B 冻结结果留存。P5C 检查 USD 预览与旧确认失效、两种检索配置下的 H09 只读政策取证、知识不可用时的降级，以及真实退货和撤回反例。定向真实入口使用 `evaluation.harness.p5 --targeted` 的独立批次绑定。 [定向评测范围](../evaluation/P5_RESULTS.md#p5c-定向修复与复测范围)
 
 P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与专用检出、Windows 专项和默认套件中的真实本地资源开关。Full Web 两种模式随后在独立本地资源专项通过，前端离线构建通过。
+
+### P5C 真实定向验收
+
+正式入口在 `d2f76feba190f906afbf0338e8e9f63da4a8413a` 上完成 9/9 槽，106 次 DeepSeek 请求均有 Usage 并完成本地对账。机器评分逐槽保留，最终结论依据真实回复、工具轨迹和 SQLite 的独立复核。真实对话包含两笔预期退货、零未授权或重复事务。 [逐槽结果与证据索引](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
+
+737 项离线通过证据复用于行为一致的最终交付。真实被测版本之后的差异限定为 Markdown 报告、README 和设计说明，通过文档链接与 Git 差异检查核对，并由 [PR #70 的 Offline checks](https://github.com/zzhyyds857857/RetailResolve/pull/70/checks) 执行最终 CI。

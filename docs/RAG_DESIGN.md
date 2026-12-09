@@ -44,3 +44,7 @@ Adaptive 的条件性咨询可转到允许读取通用政策的 Billing。咨询
 ## P5 真实检索对照
 
 Adaptive 在冻结 H09 减少 Dense 和 BM25 调用，两组真实对话均未覆盖退货政策的四组必要证据。正式 Full 保留 relevance，Adaptive 继续显式试用。 [P5 消融](../evaluation/P5_RESULTS.md#消融与默认配置)
+
+### P5C 公开政策取证
+
+Full 的 `relevance` 在识别到受保护的通用政策咨询时，由 Billing 在只读工具范围内执行有限的必要组取证，记录为 `bounded_policy_evidence`。显式启用 Adaptive 时仍走 `adaptive`，使用同一公开政策证据边界。两次 relevance 和一次 Adaptive 的 H09 真实政策轮各召回一次，四个必要组均有对应引用，未访问私有订单或执行事务。证据支持通用政策说明，具体订单适用性仍由授权业务工具核实。 [P5C 轨迹与独立复核](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
