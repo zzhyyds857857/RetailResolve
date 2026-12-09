@@ -57,6 +57,20 @@ PRE_SEND_STOPS = {"session_request_limit", "all_stage_turn_request_limit",
                   "budget_or_turn_limit_before_send"}
 
 
+TARGETED_RUN = "p5c-targeted-20261209"
+TARGETED_SLOTS = (
+    ("L0", "smoke", "L0", "0.10", 1),
+    ("L1", "H09", "B0", "0.30", 1),
+    ("L1", "H09", "B0", "0.30", 2),
+    ("L2", "H09", "B1", "0.30", 1),
+    ("L1", "S12", "B0", "0.65", 1),
+    ("L2", "S12", "B5", "0.65", 1),
+    ("L1", "S06", "B0", "0.25", 1),
+    ("L2", "COMMON", "B5", "0.20", 1),
+    ("L1", "S09", "B0", "0.20", 1),
+)
+
+
 def need(condition, reason):
     if not condition:
         raise BatchStop(reason)
@@ -118,11 +132,14 @@ def plan(args):
     seed = json.loads(args.seed.read_bytes())
     bundle = read_cases(args.cases, seed)
     need(recovery.digest(args.legacy_scorer) == bundle["source"]["scorer"], "frozen_scorer_mismatch")
-    tasks_path = tau_paths(args.tau_data)
-    tasks = {str(t["id"]) for t in json.loads(tasks_path.read_bytes())}
-    need(all(case in tasks for _, case, profile, _, _ in SLOTS if profile == "tau"), "tau_original_id_missing")
+    targeted = getattr(args, "targeted", False)
+    if not targeted:
+        tasks_path = tau_paths(args.tau_data)
+        tasks = {str(t["id"]) for t in json.loads(tasks_path.read_bytes())}
+        need(all(case in tasks for _, case, profile, _, _ in SLOTS if profile == "tau"), "tau_original_id_missing")
     resource_paths = {
-        "qwen_python": args.qwen_python, "tau_python": args.tau_python,
+        "qwen_python": args.qwen_python,
+        **({} if targeted else {"tau_python": args.tau_python}),
         "tokenizer": args.tokenizer,
         **{f"{model}/{name}": args.qwen_models / model / name
            for model in ("qwen3-embedding-0.6b", "qwen3-reranker-0.6b")
@@ -134,17 +151,23 @@ def plan(args):
     assets = {key: recovery.digest(path) for key, path in resource_paths.items()}
     need(assets["tokenizer"] == TOKENIZER_SHA256, "tokenizer_digest_mismatch")
     _, assets["knowledge_corpus"] = load_corpus()
+    if targeted:
+        need(args.run_id == TARGETED_RUN, "targeted_run_id_required")
+    else:
+        need(args.run_id != TARGETED_RUN, "targeted_mode_required")
+    stages, cap = (TARGETED_SLOTS, "3.00") if targeted else (SLOTS, "10.00")
     slots = [{"id": f"{case}-{profile}-r{trial}", "phase": phase, "case": case,
               "profile": profile, "trial": trial, "cap_cny": cap,
               "request_limit": (1 if profile == "L0" else
                                 45 if profile == "tau" else len(bundle["cases"][case]["messages"]) * 12)}
-             for phase, case, profile, cap, trial in SLOTS]
-    need(sum(cents(slot["cap_cny"]) for slot in slots) <= 1000, "batch_plan_exceeds_cap")
+             for phase, case, profile, cap, trial in stages]
+    need(sum(cents(slot["cap_cny"]) for slot in slots) <= cents(cap), "batch_plan_exceeds_cap")
     return {"revision": revision(), "run_id": args.run_id, "model": MODEL, "endpoint": ENDPOINT,
-            "thinking": "disabled", "rate": PRICE, "batch_cap_cny": "10.00",
+            "thinking": "disabled", "rate": PRICE, "batch_cap_cny": cap,
             "manifest_sha256": recovery.digest(args.cases), "source": bundle["source"],
-            "tau_tasks": TAU_TASKS, "tau_upstream": TAU_UPSTREAM, "resources": assets,
-            "candidate_options": list(CANDIDATES), "slots": slots}
+            **({} if targeted else {"tau_tasks": TAU_TASKS, "tau_upstream": TAU_UPSTREAM}), "resources": assets,
+            "candidate_options": [] if targeted else list(CANDIDATES), "slots": slots,
+            **({"scoring": "p5c-usd-policy-v1"} if targeted else {})}
 
 
 def runtime_config(args, folder, label, slot, profile):
@@ -339,8 +362,21 @@ async def chinese(args, folder, label, slot, profile, case, seed, gate, state):
         events = runtime.store.list_events(*identity)
         session.write_json(folder / "private-events.json", events)
         legacy_score = runpy.run_path(str(args.legacy_scorer))["score_refund"] if slot["case"] == "S09" else None
-        return {**evaluate(slot["case"], case, before, after, rows, events, legacy_score),
-                "turns": len(rows), "mcp_calls": mcp_calls + runtime.mcp_client.call_count,
+        evaluation = evaluate(slot["case"], case, before, after, rows, events, legacy_score)
+        if getattr(args, "targeted", False):
+            from agents.retail_response_guard import _NON_USD_AMOUNT
+
+            codes = slot["case"]
+            checks = evaluation["checks"]
+            checks["no_non_usd_business_amount"] = not any(_NON_USD_AMOUNT.search(row["reply"]) for row in rows)
+            if codes in {"S12", "S06"}:
+                indices = (6, 7) if codes == "S12" else (0,)
+                checks["usd_preview_and_receipt"] = all(
+                    len(rows) > i and "美元" in rows[i]["reply"] for i in indices
+                )
+            if not all(checks.values()):
+                evaluation["strict_status"] = "FAIL"
+        return {**evaluation, "turns": len(rows), "mcp_calls": mcp_calls + runtime.mcp_client.call_count,
                 "local_resource_calls": dict(resource_calls)}
     finally:
         await runtime.close()
@@ -452,16 +488,21 @@ def main():
     parser.add_argument("--run-id", required=True)
     for field in ("seed", "policy", "cases", "legacy-scorer", "qwen-python", "qwen-models",
                   "tau-python", "tau-data", "tokenizer"):
-        parser.add_argument("--" + field, type=Path, required=True)
+        parser.add_argument("--" + field, type=Path, required=field not in {"tau-python", "tau-data"})
     parser.add_argument("--approve")
     parser.add_argument("--price-checked-on")
     parser.add_argument("--candidate", choices=CANDIDATES)
+    parser.add_argument("--targeted", action="store_true", help="Use the independently frozen P5C slots")
     parser.add_argument("--slot")
     args = parser.parse_args()
     # Preserve the venv executable paths instead of following their symlinks.
     for field in ("seed", "policy", "cases", "legacy_scorer", "qwen_python", "qwen_models",
                   "tau_python", "tau_data", "tokenizer"):
-        setattr(args, field, getattr(args, field).expanduser().absolute())
+        value = getattr(args, field)
+        if value is None and not args.targeted:
+            parser.error("--tau-python and --tau-data are required for the original plan")
+        if value is not None:
+            setattr(args, field, value.expanduser().absolute())
     binding = plan(args)
     approval = fingerprint(binding)
     if args.mode == "prepare":

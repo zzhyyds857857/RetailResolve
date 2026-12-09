@@ -159,3 +159,52 @@ def test_public_policy_answer_with_no_retrieval_is_not_published():
     request.retail_citation_guard = protect_citations
     text, reason = protect_citations("任何状态都允许退，规则已确认。", request, [])
     assert "不足" in text and reason == "policy_evidence_missing"
+
+
+@pytest.mark.parametrize("strategy", ["relevance", "adaptive"])
+@pytest.mark.parametrize("available", [True, False])
+def test_public_policy_gate_bounded_and_source_grounded(strategy, available):
+    from agents.retail_citations import collect_policy_evidence
+    from agents.retail_tools import retail_v2_knowledge_tool
+    from mcp_tools.retail_evidence import public_policy_topic
+    from mcp_tools.tool_manager import MCPToolManager, ToolResult
+
+    manager = MCPToolManager(api_key="offline", model="offline", retrieval_strategy=strategy)
+    queries = []
+
+    async def call(name, params, context, *, use_cache):
+        assert name == "knowledge_search" and not use_cache
+        queries.append(params["query"])
+        rows = [passage(e) for e in ("POL.RETURN", "POL.RETURN_DEST", "POL.CONFIRM", "SUP.LIMITS")]
+        return ToolResult(success=available, data=rows if available else [], tool_name=name)
+
+    manager.call = call
+    message = "旧配对已经删了，依然搜不到。如果最后需要退货，要满足哪些条件？"
+    request = SimpleNamespace(message=message, turn=2, retail_support=packet(),
+                              retail_policy_topic=public_policy_topic(message))
+    assert request.retail_policy_topic == "return"
+    tool = retail_v2_knowledge_tool(manager, support_enabled=True)
+    text, trace = asyncio.run(collect_policy_evidence(request, tool, "billing"))
+    assert len(trace) == 1 and trace[0]["source"] == "policy_evidence_gate"
+    assert queries[0] == message and 1 <= len(queries) <= 4
+    diag = trace[0]["result"]["retrieval"]
+    assert diag["configured_strategy"] == strategy and diag["rewrite_calls"] == 0
+    assert diag["strategy"] == ("adaptive" if strategy == "adaptive" else "bounded_policy_evidence")
+    assert len(diag["covered_groups"]) == (4 if available else 0)
+    assert ("[RRV2.POL.RETURN]" in text) is available
+    assert "已经到账" not in text
+
+
+@pytest.mark.parametrize("message", [
+    "请给我准备退货预览，退款原支付方式。",
+    "确认，按上面详情办理。",
+    "确认取消订单。",
+    "我想查询原支付方式。",
+    "请撤回这笔退货。",
+    "先继续排查，下一步怎么做？",
+    "退货条件明白了，直接提交退货。",
+])
+def test_policy_gate_keeps_actions_and_other_intents_separate(message):
+    from mcp_tools.retail_evidence import public_policy_topic
+
+    assert not public_policy_topic(message)

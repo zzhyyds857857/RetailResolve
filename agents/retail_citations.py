@@ -91,6 +91,32 @@ def _allowed(req, traces, role):
     return verified
 
 
+async def collect_policy_evidence(req, tool, role):
+    """Use the role's normal knowledge tool once and render verified policy facts."""
+    import time
+
+    from agents.retail_tools import RetailV2KnowledgeTool
+    from monitor import live_events
+
+    traces = []
+    if isinstance(tool, RetailV2KnowledgeTool) and role != "technical":
+        args = {"query": req.message, "top_k": 5}
+        started = time.monotonic()
+        result = await tool.handler(req, args)
+        trace = {"agent_type": role, "tool_name": tool.name, "input": args, "success": True,
+                 "result_success": result.get("success") is True, "result": result,
+                 "latency_ms": round((time.monotonic() - started) * 1000, 1),
+                 "source": "policy_evidence_gate"}
+        traces.append(trace)
+        live_events.emit("tool", tool.name, agent=role, input=args, result=result,
+                         success=True, result_success=trace["result_success"],
+                         latency_ms=trace["latency_ms"], source="policy_evidence_gate")
+    packet = req.retail_support
+    plan = plan_query(req.message, packet, allow_pairing=pairing_scope(packet))
+    text = ground_policy(req.retail_policy_topic, _allowed(req, traces, role), pairing=plan.pairing)
+    return text, traces
+
+
 def protect_citations(text, req, traces, *, role=None, language="zh"):
     """Block unsupported drafts and leave authoritative transaction rendering to Response Guard."""
     role = str(role).rsplit("_", 1)[-1] if role is not None else None

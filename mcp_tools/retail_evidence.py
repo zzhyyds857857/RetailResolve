@@ -68,6 +68,16 @@ def policy_topic(text):
     return ""
 
 
+def public_policy_topic(text):
+    """Recognize an explanation, preserving explicit mixed or transactional requests."""
+    if re.search(r"(?:请|帮我|给我|替我|我要|我想|现在|直接)\s*(?:准备|生成|展示|提交|办理|申请|取消|退掉|撤回|换货)", text):
+        return ""
+    if not re.search(r"[?？]|条件|规则|政策|资格|是什么|有哪些|怎么|如何|能否|是否|可以吗|可不可以", text):
+        return ""
+    topic = policy_topic(text)
+    return topic if topic in {"return", "return_method", "refund_estimate", "cancel"} else ""
+
+
 def needs_order_facts(text, topic):
     return topic in {"return", "cancel"} and bool(_LIVE.search(text))
 
