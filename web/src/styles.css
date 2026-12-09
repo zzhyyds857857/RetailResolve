@@ -432,3 +432,28 @@ pre.code.fold::after { content: ""; position: absolute; left: 0; right: 0; botto
 .runtime-capabilities div { display: grid; gap: .15rem; }
 .runtime-capabilities dt { opacity: .72; }
 .runtime-capabilities dd { margin: 0; overflow-wrap: anywhere; }
+
+.workspace-nav a[aria-current="location"] { background: #26425a; color: #fff; }
+.runtime-details { flex-basis: 100%; }
+.runtime-capabilities { margin-bottom: .3rem; }
+.reply-citation { color: #075b53; background: #e0f1ed; border-radius: 4px; padding: 1px 4px; overflow-wrap: anywhere; }
+.reply-table { overflow-x: auto; max-width: 100%; margin: .4rem 0; }
+.reply-table table { border-collapse: collapse; font-size: .9em; white-space: normal; }
+.reply-table th, .reply-table td { border: 1px solid #dbe3e9; padding: .25rem .4rem; text-align: left; }
+.reply-table th { background: #e8f1f4; }
+.reply-status { color: #74451c; }
+.evaluation-trace, .retrieval-evidence { margin: .55rem 0; padding: .65rem; border: 1px solid #d5e5e1; border-radius: 8px; background: #f8fbfa; }
+.retrieval-evidence { background: white; }
+.eval-tool + .eval-tool { border-top: 1px solid #dfe7ea; }
+.eval-tool { padding: .45rem 0; overflow-wrap: anywhere; }
+.policy-groups { padding: 0; margin: .5rem 0; list-style: none; }
+.policy-groups li { display: flex; justify-content: space-between; gap: .8rem; flex-wrap: wrap; padding: .2rem 0; }
+.policy-groups li b { color: #075b53; }
+.evidence-ids { margin-top: .45rem; }
+@media (max-width: 940px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+  .columns > .col { display: none; }
+  .app[data-panel="conversation"] .chat-panel,
+  .app[data-panel="business-evidence"] .evidence-panel,
+  .app[data-panel="execution-trace"] .trace-panel { display: flex; }
+}

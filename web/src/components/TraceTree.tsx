@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { TraceNode, Turn } from "../model";
+import type { Retrieval, TraceNode, Turn, Usage } from "../model";
 import { countKinds } from "../model";
 import { useT, type Key, type Translate } from "../i18n";
 import { Code } from "./Json";
@@ -100,10 +100,12 @@ function Details({ node }: { node: TraceNode }) {
       </>
     );
   }
+  if (node.kind === "retrieval") return <RetrievalEvidence retrieval={s} />;
   if (node.kind === "tool") {
     return (
       <>
-        <Code title={t("input")} value={s.input} />
+        {s.result?.retrieval && <RetrievalEvidence retrieval={s.result.retrieval} />}
+        <Code title={t("input")} value={s.input} fold />
         <Code title={t("result")} value={s.result} fold />
       </>
     );
@@ -210,7 +212,7 @@ function Card({ id, turn, open, toggle, onJump }: { id: string; turn: Turn; open
 
 function toolOutcome(node: TraceNode): [Key, string] {
   const data = node.start;
-  if (data.blocked_by) return ["toolBlocked", "guard"];
+  if (data.blocked_by || data.skipped || data.not_executed) return ["toolBlocked", "guard"];
   if (data.success === false || data.result_success === false) return ["toolFailed", "guard"];
   if (data.result?.action_status === "pending_confirmation") return ["awaitingConfirmation", "wait"];
   if (data.success === true) return ["toolSuccess", "write"];
@@ -243,6 +245,77 @@ function ToolResults({ turn }: { turn: Turn }) {
   );
 }
 
+export function RetrievalEvidence({ retrieval }: { retrieval: Retrieval }) {
+  const t = useT();
+  return (
+    <div className="retrieval-evidence">
+      <div className="evidence-heading">
+        <h3>{retrieval.strategy ?? t("runtimeRetrieval")}</h3>
+        {retrieval.required_groups?.length ? <span>{retrieval.covered_groups?.length ?? 0}/{retrieval.required_groups.length} {t("policyGroups")}</span> : null}
+      </div>
+      <div className="usage">
+        {retrieval.recall_calls != null && <span>{t("recallCount")} <b>{retrieval.recall_calls}</b></span>}
+        {retrieval.rerank_calls != null && <span>{t("rerankCount")} <b>{retrieval.rerank_calls}</b>{retrieval.rerank_status ? " · " + retrieval.rerank_status : ""}</span>}
+      </div>
+      {retrieval.required_groups?.length ? <ul className="policy-groups">
+        {retrieval.required_groups.map((group) => <li key={group}>
+          <span>{group}</span><b>{retrieval.covered_groups?.includes(group) ? (t("completed")) : t("unknownRecording")}</b>
+        </li>)}
+      </ul> : null}
+      {retrieval.final_ids?.length ? <div className="usage evidence-ids">
+        {retrieval.final_ids.map((id) => <code className="chip plain" key={id}>{id}</code>)}
+      </div> : null}
+      <Code title={t("raw")} value={retrieval} fold />
+    </div>
+  );
+}
+
+function UsageSummary({ usage }: { usage: Usage }) {
+  const t = useT();
+  return <div className="sec usage">
+    <span>{t("in")} <b>{usage.input_tokens.toLocaleString()}</b></span>
+    <span>{t("cacheRead")} <b>{usage.cache_read_input_tokens.toLocaleString()}</b></span>
+    <span>{t("cacheWrite")} <b>{usage.cache_creation_input_tokens.toLocaleString()}</b></span>
+    <span>{t("out")} <b>{usage.output_tokens.toLocaleString()}</b></span>
+  </div>;
+}
+
+function EvaluationTrace({ turn }: { turn: Turn }) {
+  const t = useT();
+  const evidence = turn.evaluation;
+  if (!evidence) return null;
+  const handoffs = evidence.workflow.handoffs?.filter((h) => h.from_role && h.from_role !== h.to_role);
+  return (
+    <section className="evaluation-trace" aria-label={t("traceProjection")}>
+      <div className="evidence-heading"><h3>{t("traceProjection")}</h3></div>
+      {handoffs?.map((h) => <div key={h.from_role + h.to_role} className="trace-role">
+        <code>{h.from_role} → {h.to_role}</code>
+      </div>)}
+      <UsageSummary usage={evidence.usage} />
+      {evidence.tools.some((tool) => tool.source === "policy_evidence_gate") &&
+        <div className="usage" aria-label="Policy Evidence Gate">
+          <span>{t("privateReads")} <b>{evidence.private_reads}</b></span>
+          <span>{t("transactions")} <b>{evidence.transactions}</b></span>
+        </div>}
+      {evidence.tools.map((tool, index) => (
+        <div className="eval-tool" key={index}>
+          <div className="usage">
+            <code>{tool.name}</code>
+            <span className={"chip " + (tool.blocked ? "guard" : "plain")}>
+              {t(tool.blocked ? "toolBlocked" : tool.success === true ? "toolSuccess" : tool.success === false ? "toolFailed" : "toolRecorded")}
+            </span>
+            {tool.role && <span>{tool.role}</span>}
+            {tool.skill && <code>{tool.skill}</code>}
+            {tool.op_id && <code>{tool.op_id}</code>}
+          </div>
+          {tool.source === "policy_evidence_gate" && <span className="chip tool">Policy Evidence Gate</span>}
+          {tool.retrieval && <RetrievalEvidence retrieval={tool.retrieval} />}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 export function fmtMs(ms: number) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
@@ -267,7 +340,8 @@ export function TraceTree({ turn, onJump }: { turn: Turn; onJump: () => void }) 
           {turn.cost != null && ` · ¥${turn.cost.toFixed(6)}`}
         </span>
       </div>
-      {role && <div className="trace-role"><span>{t("activeRole")}</span><code>{role.name}</code></div>}
+      {(turn.primaryAgent || role) && <div className="trace-role"><span>{t("activeRole")}</span><code>{turn.primaryAgent ?? role?.name}</code></div>}
+      <EvaluationTrace turn={turn} />
       <ToolResults turn={turn} />
       {turn.roots.map((id) => (
         <div className="mod" key={id}>

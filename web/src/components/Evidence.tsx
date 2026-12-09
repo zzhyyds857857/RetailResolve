@@ -17,7 +17,7 @@ interface OperationEvent {
   payload?: { reason?: string };
 }
 
-export function RequestPlan({ snapshot }: { snapshot: Snapshot | null }) {
+export function RequestPlan({ snapshot, projected }: { snapshot: Snapshot | null; projected?: boolean }) {
   const t = useT();
   const plan = snapshot?.state?.request_plan?.plan?.payload;
   const goals: Goal[] = plan?.goals ?? [];
@@ -29,7 +29,7 @@ export function RequestPlan({ snapshot }: { snapshot: Snapshot | null }) {
       <div className="evidence-heading">
         <h3 id="request-plan-title">{t("requestPlan")}</h3><span>{goals.length}</span>
       </div>
-      {goals.length === 0 ? <p className="subtle">{t("noRequests")}</p> : (
+      {goals.length === 0 ? <p className="subtle">{t(projected && !plan ? "unknownRecording" : "noRequests")}</p> : (
         <ul className="goal-list">
           {goals.map((goal) => (
             <li key={goal.id} className="goal">

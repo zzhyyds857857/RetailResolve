@@ -1,4 +1,4 @@
-import type { GraphSpec, LiveEvent, RuntimeProfile, SessionInfo, Snapshot } from "./model";
+import type { GraphSpec, LiveEvent, RuntimeProfile, SessionInfo, Snapshot, Usage } from "./model";
 import type { Lang } from "./i18n";
 
 export interface Scenario {
@@ -19,6 +19,10 @@ export interface ReplayMetadata {
   model_calls: number;
   cost_cny?: number;
   sha256: string;
+  capture?: "evaluation_trace";
+  scenario?: "S12" | "H09";
+  usage?: Usage;
+  evidence_index_sha256?: string;
 }
 
 export interface ReplayItem {
@@ -83,6 +87,9 @@ export const api = {
       } else if (activeTurn === undefined || event.turn !== activeTurn || event.type === "session") {
         throw new Error("Invalid recording turn sequence");
       } else if (event.type === "turn_end" || event.type === "turn_error") {
+        if (metadata?.capture === "evaluation_trace" && (!event.evaluation?.workflow
+          || !Array.isArray(event.evaluation.tools) || !Array.isArray(event.evaluation.changes)))
+          throw new Error("Invalid evaluation trace");
         activeTurn = undefined;
         finishedTurns += 1;
       } else if (event.type === "db" && (!Array.isArray(event.changes) || !event.snapshot?.state)) {

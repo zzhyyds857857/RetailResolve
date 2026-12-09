@@ -5,5 +5,7 @@ evaluation/data/semantic_routing/** -text
 core/retail_semantic_model.json -text
 web/replays/00-cancel-order-zh.jsonl -text
 web/replays/06-real-cancel-order-zh.jsonl -text
+web/replays/07-p5c-s12-multi.jsonl -text
+web/replays/08-p5c-h09-policy.jsonl -text
 evaluation/p3_data/** -text
 evaluation/p31_data/** -text

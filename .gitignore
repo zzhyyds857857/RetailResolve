@@ -9,6 +9,8 @@
 /assets/*
 !/assets/*.svg
 !/assets/*.gif
+!/assets/p5c-workbench.jpg
+!/assets/p5c-policy-evidence.jpg
 !/LICENSE
 !/THIRD_PARTY_NOTICES.md
 !/compose.yml
@@ -77,6 +79,7 @@
 !/tests/test_task_facts.py
 !/tests/test_p4_memory_facts.py
 !/tests/test_p5_batch.py
+!/tests/test_p5c_replay_redaction.py
 !/tests/test_retail_plan.py
 !/tests/test_evolve.py
 !/tests/test_retail_ledger.py
@@ -101,6 +104,7 @@
 !/web/index.html
 !/web/tsconfig.json
 !/web/vite.config.ts
+!/web/export_p5c_replays.py
 !/web/src/
 !/web/public/
 !/web/replays/

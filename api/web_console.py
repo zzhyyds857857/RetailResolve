@@ -345,9 +345,16 @@ def runtime_capabilities(runtime) -> dict:
         "workflow": config.workflow_mode,
         "context": config.context_mode,
         "skills": config.skill_mode,
+        "model": getattr(config, "model", None),
+        "context_strategy": getattr(config, "context_strategy", None),
+        "memory_recall": getattr(config, "memory_recall", None) if config.enable_memory else None,
+        "budget_cny": getattr(config, "budget_cny", None),
+        "pricing_policy": getattr(config, "ledger_settlement_policy", None),
         "configured": {
             "knowledge": config.enable_knowledge, "memory": config.enable_memory,
             "support": config.support_enabled, "profile": config.profile_enabled,
+            "request_plan": getattr(config, "request_plan", False),
+            "publish_revision": getattr(config, "publish_revision", False),
             "task_facts": config.task_facts, "semantic_routing": config.semantic_routing,
         },
         "initialized": {
@@ -359,6 +366,7 @@ def runtime_capabilities(runtime) -> dict:
                                         "_retail_semantic_router", None) is not None,
         },
         "retrieval": ({"embedding": config.embedding_model, "mode": config.retrieval_mode,
+                       "strategy": getattr(config, "retrieval_strategy", None),
                        "reranker": config.reranker_model} if config.enable_knowledge else None),
     }
 
@@ -437,7 +445,7 @@ class SessionManager:
             session.turn_snapshots[0] = session.snapshot
             session.log({"type": "session", "id": session_id, "mode": mode, "language": language,
                          "greeting": GREETINGS[language], "graph": graph_spec(mode), "ts": time.time(),
-                         "snapshot": session.snapshot})
+                         "snapshot": session.snapshot, "capabilities": runtime_capabilities(runtime)})
             if not ready.done():
                 session.owner = asyncio.current_task()
                 self.sessions[session_id] = session
@@ -602,8 +610,11 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
                     continue
                 if trace.get("result_success"):
                     used.add("knowledge")
-                    if trace.get("reranked"):
+                    retrieval = (trace.get("result") or {}).get("retrieval") or {}
+                    if trace.get("reranked") or retrieval.get("rerank_status") == "applied":
                         used.add("reranker")
+                    if trace.get("source") == "policy_evidence_gate":
+                        used.add("policy_evidence_gate")
                 if not trace.get("result_success") or (trace.get("result") or {}).get("degraded"):
                     degraded.add("knowledge")
             if getattr(result, "support_stage", ""):
@@ -616,6 +627,9 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             push({"type": "turn_end", "response": result.response, "success": result.success,
                   "capabilities_used": sorted(used), "capabilities_degraded": sorted(degraded),
                   "tools_used": list(result.tools_used or []), "escalated": bool(result.escalated),
+                  "primary_agent": getattr(result, "primary_agent", None),
+                  "cost_stop_reason": summary.get("cost_stop_reason"),
+                  "reserved_cny": summary.get("reserved_cny"),
                   "workflow": live_events.clip(getattr(result, "workflow", {}) or {}),
                   "response_guard": live_events.clip(getattr(result, "response_guard", {}) or {}),
                   "latency_ms": round((time.monotonic() - started) * 1000, 1),
@@ -669,6 +683,13 @@ def _search_business(path: Path, query: str, user_id: Optional[str], limit: int 
                           "variants": len(p.get("variants") or {})} for p in products]}
 
 
+class ReplayUsage(BaseModel):
+    input_tokens: int = Field(ge=0)
+    cache_read_input_tokens: int = Field(ge=0)
+    cache_creation_input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
 class ReplayMetadata(BaseModel):
     provider: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
     model: str = Field(min_length=1, max_length=128)
@@ -679,6 +700,10 @@ class ReplayMetadata(BaseModel):
     model_calls: int = Field(gt=0)
     cost_cny: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    capture: Optional[Literal["evaluation_trace"]] = None
+    scenario: Optional[Literal["S12", "H09"]] = None
+    usage: Optional[ReplayUsage] = None
+    evidence_index_sha256: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
@@ -689,6 +714,7 @@ def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
     session = {}
     turns = set()
     outcomes = {}
+    evaluated_turns = {}
     cost = None
     metadata = None
     manifest = path.with_suffix(".meta.json")
@@ -718,6 +744,8 @@ def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
                     outcomes[event.get("turn")] = event_type == "turn_end" and event.get("success") is True
                     if "session_cost_cny" in event:
                         cost = event["session_cost_cny"]
+                    if event.get("evaluation") is not None:
+                        evaluated_turns[event.get("turn")] = event["evaluation"]
                 elif event.get("kind") == "model":
                     data = event.get("data") or {}
                     if event_type == "start":
@@ -737,7 +765,31 @@ def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
         "source": source, "name": path.stem if source == "builtin" else path.parent.name,
         "turns": len(turns), "modified": modified, "mode": session.get("mode"),
     }
-    if requested_models == {"scripted-zh-demo"}:
+    if metadata and metadata.capture == "evaluation_trace":
+        if (source != "builtin" or digest.hexdigest() != metadata.sha256
+                or session.get("capture") != metadata.capture
+                or metadata.scenario is None or metadata.usage is None
+                or metadata.evidence_index_sha256 is None or metadata.mode != item["mode"]
+                or cost != metadata.cost_cny or turns != outcomes.keys()
+                or turns != evaluated_turns.keys() or model_calls
+                or (metadata.status == "success" and not all(outcomes.values()))):
+            return None
+        totals = {key: 0 for key in ReplayUsage.model_fields}
+        requests = 0
+        try:
+            for recorded in evaluated_turns.values():
+                count = recorded["model_requests"]
+                if type(count) is not int or count < 0:
+                    return None
+                requests += count
+                for key, number in ReplayUsage.model_validate(recorded["usage"], strict=True).model_dump().items():
+                    totals[key] += number
+        except (TypeError, KeyError, ValueError):
+            return None
+        if requests != metadata.model_calls or totals != metadata.usage.model_dump():
+            return None
+        item.update(origin="real", metadata=metadata.model_dump(mode="json", exclude_none=True))
+    elif requested_models == {"scripted-zh-demo"}:
         item["origin"] = "scripted"
     elif (metadata and digest.hexdigest() == metadata.sha256
           and metadata.mode == item["mode"] and provider_calls and provider_calls <= model_calls

@@ -438,3 +438,48 @@ def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, mon
         events[2]["data"]["model"] = "scripted-zh-demo"
         recording.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
         assert client.get("/api/web/replays").json()["items"][0]["origin"] == "scripted"
+
+
+def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypatch):
+    """The public projection loads by GET and does not construct a retail runtime."""
+    import hashlib
+    import re
+
+    manager = web_console.SessionManager(tmp_path / "sessions")
+    async def no_runtime(*args, **kwargs):
+        pytest.fail("Reading a replay must not start a model or create a session")
+    monkeypatch.setattr(manager, "create", no_runtime)
+    with TestClient(web_console.create_app(manager)) as client:
+        items = {r["name"]: r for r in client.get("/api/web/replays").json()["items"]}
+        assert items["06-real-cancel-order-zh"]["metadata"]["git_sha"] == "3ab1dab85a80453ef293c95d802c76e451f2cb3b"
+        for name, count, requests in (("07-p5c-s12-multi", 8, 33), ("08-p5c-h09-policy", 2, 7)):
+            item = items[name]
+            meta = item["metadata"]
+            assert item["origin"] == "real" and item["turns"] == count
+            assert meta["capture"] == "evaluation_trace" and meta["model_calls"] == requests
+            replay = client.get(f"/api/web/replays/builtin/{name}")
+            assert replay.status_code == 200 and hashlib.sha256(replay.content).hexdigest() == meta["sha256"]
+            assert not re.search(r"response_id|system_prompt|/root/|/mnt/|[A-Za-z0-9._+-]+@example\.com", replay.text)
+            data = [json.loads(line) for line in replay.text.splitlines()]
+            assert data[0]["capabilities"]["profile"] == "full"
+            end = [e for e in data if e["type"] == "turn_end"]
+            assert sum(e["evaluation"]["model_requests"] for e in end) == requests
+            if meta["scenario"] == "S12":
+                if not re.search(r"物流单号\s+\[已脱敏\]", end[5]["response"]):
+                    pytest.fail("S12 turn 6 must mask its tracking identifier", pytrace=False)
+                assert end[6]["operation_outcomes"] == ["displayed"]
+                assert end[7]["operation_outcomes"] == ["executed"]
+                assert "226.49" in end[6]["response"] and "226.49" in end[7]["response"]
+                before = end[6]["evaluation"]["snapshot"]
+                after = end[7]["evaluation"]["snapshot"]
+                assert before["business"]["orders"]["#W7728728"]["status"] == "delivered"
+                assert after["business"]["orders"]["#W7728728"]["status"] == "return requested"
+                op_id, = before["state"]["pending_actions"]
+                assert after["state"]["confirmation_decisions"][op_id]["turn"] == 8
+            else:
+                observation, = end[1]["evaluation"]["tools"]
+                retrieval = observation["retrieval"]
+                assert retrieval["strategy"] == "bounded_policy_evidence"
+                assert len(retrieval["covered_groups"]) == 4 and retrieval["rerank_calls"] == 0
+                assert end[1]["evaluation"]["private_reads"] == end[1]["evaluation"]["transactions"] == 0
+        assert not list(manager.root.iterdir())
