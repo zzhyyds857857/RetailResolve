@@ -465,6 +465,8 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
             end = [e for e in data if e["type"] == "turn_end"]
             assert sum(e["evaluation"]["model_requests"] for e in end) == requests
             if meta["scenario"] == "S12":
+                if not re.search(r"物流单号\s+\[已脱敏\]", end[5]["response"]):
+                    pytest.fail("S12 turn 6 must mask its tracking identifier", pytrace=False)
                 assert end[6]["operation_outcomes"] == ["displayed"]
                 assert end[7]["operation_outcomes"] == ["executed"]
                 assert "226.49" in end[6]["response"] and "226.49" in end[7]["response"]

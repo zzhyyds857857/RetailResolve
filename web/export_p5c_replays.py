@@ -34,6 +34,27 @@ def pick(row, keys):
     return {key: row[key] for key in keys if key in row}
 
 
+def tracking_ids(value):
+    """Extract literal tracking identifiers or refuse an ambiguous export."""
+    values = value if isinstance(value, list) else [value]
+    identifiers = set()
+    for entry in values:
+        if entry is None:
+            continue
+        if not isinstance(entry, str):
+            raise ValueError("Unexpected tracking_id value type in private evidence")
+        if identifier := entry.strip():
+            identifiers.add(identifier)
+    return identifiers
+
+
+def redact_text(text, private_values):
+    for value in sorted(private_values, key=lambda s: (-len(s), s)):
+        text = text.replace(value, "[已脱敏]")
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[邮箱已脱敏]", text)
+    return re.sub(r"\b(?:paypal|gift_card|credit_card)_\d+\b", "[支付账户已脱敏]", text)
+
+
 def public_order(order):
     return {
         **pick(order, ("order_id", "status", "return_items")),
@@ -97,15 +118,10 @@ def convert(root, hashes, audited, metadata, name):
     identities = {value for row in rows for trace in row["tool_traces"] if trace["tool_name"] in PRIVATE_READS
                   for key, value in (trace.get("result") or {}).items()
                   if key in {"name", "user_id"} and isinstance(value, str)}
-    tracking = {str(f["tracking_id"]) for row in rows for trace in row["tool_traces"]
-                for f in ((trace.get("result") or {}).get("order") or {}).get("fulfillments", [])
-                if f.get("tracking_id")}
-
-    def redact(text):
-        for identity in sorted(identities | tracking, key=lambda s: (-len(s), s)):
-            text = text.replace(identity, "[已脱敏]")
-        text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[邮箱已脱敏]", text)
-        return re.sub(r"\b(?:paypal|gift_card|credit_card)_\d+\b", "[支付账户已脱敏]", text)
+    tracking = {identifier for row in rows for trace in row["tool_traces"]
+                for fulfillment in ((trace.get("result") or {}).get("order") or {}).get("fulfillments", [])
+                for identifier in tracking_ids(fulfillment.get("tracking_id"))}
+    private_values = identities | tracking
 
     state = {"bound_user": None, "business": {"users": {}, "orders": {}, "products": {}},
              "state": {"retail_events": {}, "pending_actions": {}, "confirmation_decisions": {}}}
@@ -127,7 +143,7 @@ def convert(root, hashes, audited, metadata, name):
         if (n != spoken["turn"] or spoken["message"] != row["user_message"]
                 or spoken["reply"] != row["assistant_message"] or not row["agent_success"]):
             raise ValueError("Service log and dialogue disagree")
-        public.append({"type": "turn_start", "turn": n, "message": redact(spoken["message"])})
+        public.append({"type": "turn_start", "turn": n, "message": redact_text(spoken["message"], private_values)})
         observations = []
         changes = []
         outcomes = []
@@ -182,7 +198,7 @@ def convert(root, hashes, audited, metadata, name):
         workflow = pick(row["workflow"], ("node_path", "phase", "handoffs", "resumed", "waiting_reason"))
         public.append({
             "type": "turn_end", "turn": n, "ts": datetime.fromisoformat(row["created_at"]).timestamp(),
-            "response": redact(spoken["reply"]), "success": True, "primary_agent": row["primary_agent"],
+            "response": redact_text(spoken["reply"], private_values), "success": True, "primary_agent": row["primary_agent"],
             "latency_ms": spoken["latency_ms"], "cost_cny": float(cost - last_cost), "session_cost_cny": float(cost),
             "operation_outcomes": outcomes, "response_guard": pick(row["response_guard"], ("mode", "findings")),
             "evaluation": {"captured_at": row["created_at"], "model_requests": requests[n],
