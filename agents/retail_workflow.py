@@ -44,6 +44,11 @@ class RetailGraphState(TypedDict, total=False):
     handoff: RoleHandoff
 
 
+def retail_thread_id(db_path: Path, actor: str, session_id: str) -> str:
+    identity = json.dumps([str(db_path), actor, session_id], ensure_ascii=False)
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 class RetailWorkflow:
     """只持久化有界状态；Request、模型上下文与工具结果留在当前调用。"""
 
@@ -59,8 +64,7 @@ class RetailWorkflow:
 
     def config(self, client_user_id, conv_id):
         # 包含业务库边界，不能由外部传入任意 checkpoint id。
-        identity = json.dumps([str(self.service.store.db_path), client_user_id, conv_id], ensure_ascii=False)
-        return {"configurable": {"thread_id": hashlib.sha256(identity.encode()).hexdigest()}}
+        return {"configurable": {"thread_id": retail_thread_id(self.service.store.db_path, client_user_id, conv_id)}}
 
     async def start(self):
         async with self._start_lock:

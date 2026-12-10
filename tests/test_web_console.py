@@ -136,14 +136,17 @@ class _Agent:
                              tools_used=out.tools_used, tool_traces=out.tool_traces)
 
 
-def test_turn_streams_nodes_model_tool_and_db_change(tmp_path, authorize_http):
-    async def factory(folder, mode, language):
+def test_turn_streams_nodes_model_tool_and_db_change(tmp_path, authorize_http, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
+    monkeypatch.setenv("LLM_MODEL", "scripted")
+
+    async def factory(folder, mode, language, *, session_id):
         ledger = RetailLedger(path=folder / "ledger.sqlite", budget_cny=1.0, input_price_cny_per_mtok=2.0,
-                              output_price_cny_per_mtok=8.0, run_id="test", model="fake")
+                              output_price_cny_per_mtok=8.0, run_id=f"web-{session_id}", model="fake")
         store = RetailStore(folder / "retail.sqlite", _seed(), language=language)
         agent = _Agent(store, BudgetedClient(_Inner(), ledger, "agent"))
         service = RetailService(store, agent, workflow_mode="langgraph", language=language,
-                                checkpoint_path=folder / "cp.sqlite")
+                                checkpoint_path=folder / "checkpoints.sqlite")
 
         async def close():
             await service.workflow.close()
@@ -219,8 +222,8 @@ def web_mcp_runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(retail_runtime, "build_budgeted_client", fake_client)
 
-    async def factory(folder, mode, language):
-        runtime = await web_console.build_session_runtime(folder, mode, language)
+    async def factory(folder, mode, language, *, session_id):
+        runtime = await web_console.build_session_runtime(folder, mode, language, session_id=session_id)
         runtimes.append(runtime)
         # The isolated scenario uses identity lookup only.
         runtime.service.plan_client = None
@@ -264,8 +267,10 @@ def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog, a
             assert runtimes[-1].mcp_client.call_count == 1
             assert client.get(url + "/db").json()["bound_user"] == "sofia_li_9219"
             assert client.get(url + "/snapshots").json()["turns"] == [0, 1]
-            assert client.delete(url).json() == {"closed": session_id}
-            assert client.delete(url).json() == {"closed": session_id}
+            retired = client.delete(url)
+            assert (retired.status_code, retired.json()["detail"]) == (409, "SESSION_DELETE_RETIRED")
+            assert client.post(url + "/archive").json() == {"closed": session_id}
+            assert client.post(url + "/archive").json() == {"closed": session_id}
             assert client.post(url + "/turns", json={"message": "Any updates?"}).status_code == 404
             assert client.get(f"/api/web/replays/recorded/{session_id}").status_code == 200
             assert runtimes[-1].service.workflow._connection is None
@@ -277,7 +282,7 @@ def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog, a
 
 
 @pytest.mark.parametrize("fault", ["normal", "process-exit", "broken-pipe"])
-def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, monkeypatch, caplog, fault, authorize_http):
+def test_web_shutdown_joins_active_sse_and_releases_resources(web_mcp_runtime, monkeypatch, caplog, fault, authorize_http):
     manager, runtimes, processes = web_mcp_runtime
     app = web_console.create_app(manager)
 
@@ -316,11 +321,14 @@ def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, mon
             delete = duplicate = None
             try:
                 await asyncio.wait_for(started.wait(), 5)
-                delete = asyncio.create_task(client.delete(url))
+                assert (await client.post(url + "/archive")).status_code == 409
+                assert (await client.post(url + "/release")).status_code == 409
+                assert (await client.delete(url)).status_code == 409
+                delete = asyncio.create_task(manager.close(session_id))
                 await asyncio.wait_for(session.close_requested.wait(), 5)
                 assert not delete.done()
                 assert (await client.post(url + "/turns", json={"message": "another turn"})).status_code == 404
-                duplicate = asyncio.create_task(client.delete(url))
+                duplicate = asyncio.create_task(manager.close(session_id))
                 await asyncio.sleep(0)
                 assert not duplicate.done()
                 assert runtime.service.workflow._connection is not None
@@ -343,8 +351,9 @@ def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, mon
             if fault != "normal":
                 assert "find_user_id_by_email" in caplog.text and "执行失败" in caplog.text
             if fault == "process-exit":
-                assert (await asyncio.wait_for(delete, 20)).json() == {"closed": session_id}
-            assert (await asyncio.wait_for(duplicate, 20)).json() == {"closed": session_id}
+                await asyncio.wait_for(delete, 20)
+            await asyncio.wait_for(duplicate, 20)
+            assert (await client.post(url + "/archive")).json() == {"closed": session_id}
             if fault == "broken-pipe":
                 assert "MCP 客户端关闭出现问题" in caplog.text
             assert session.task.done() and session.owner.done()
@@ -386,7 +395,7 @@ def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypa
                 await close_runtime()
 
             monkeypatch.setattr(first_runtime, "close", pause_close)
-            delete = asyncio.create_task(client.delete(f"{path}/{session_id}"))
+            delete = asyncio.create_task(client.post(f"{path}/{session_id}/archive"))
             try:
                 await asyncio.wait_for(closing.wait(), 5)
                 assert first_process.returncode is None

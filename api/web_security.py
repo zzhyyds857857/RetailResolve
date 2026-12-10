@@ -39,6 +39,8 @@ def project_event(event: dict[str, Any]) -> dict[str, Any] | None:
             "operation_outcomes": event["operation_outcomes"],
             "snapshot": event["customer_snapshot"],
         }
+        if event.get("published_turn") is not None:
+            safe["published_turn"] = event["published_turn"]
         role = event.get("primary_agent")
         if role in LIVE_ROLES:
             safe["primary_agent"] = role

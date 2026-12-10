@@ -1,0 +1,103 @@
+"""Web publication records stored in the original RetailStore transaction."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from dataclasses import dataclass
+
+from mcp_tools.retail_domain import DomainError
+
+
+UNKNOWN_REPLY = {
+    "zh": "该操作结果尚待核对。请先查看已确认的业务记录。",
+    "en": "The outcome still needs verification. Please check the confirmed business records first.",
+}
+
+
+@dataclass(frozen=True)
+class Publication:
+    business_turn: int
+    committed_at: int
+    user_text: str
+    reply: str
+    states: list[str]
+    previews: list[dict]
+
+    def customer(self) -> dict:
+        return {
+            "version": 1, "business_turn": self.business_turn, "committed_at": self.committed_at,
+            "user_text": self.user_text, "reply": self.reply, "operation_states": self.states,
+            "previews": self.previews,
+        }
+
+
+def initialize_publication(conn: sqlite3.Connection, storage_id: str) -> None:
+    conn.execute("""CREATE TABLE web_published_turns (
+        actor TEXT NOT NULL, session_id TEXT NOT NULL, business_turn INTEGER NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(actor, session_id, business_turn)
+    )""")
+    conn.executemany("INSERT INTO meta(key,value) VALUES (?,?)", (
+        ("web_recovery_version", "1"), ("web_storage_id", storage_id),
+    ))
+
+
+def _publication_payload(row: sqlite3.Row) -> dict:
+    return json.loads(row["payload"])
+
+
+def read_publications(conn: sqlite3.Connection, actor: str, session_id: str, *,
+                      after: int = 0, limit: int = 51) -> list[dict]:
+    rows = conn.execute("""SELECT payload FROM web_published_turns
+        WHERE actor=? AND session_id=? AND business_turn>?
+        ORDER BY business_turn LIMIT ?""", (actor, session_id, after, limit))
+    return [_publication_payload(row) for row in rows]
+
+
+def record_publication(conn: sqlite3.Connection, actor: str, session_id: str, turn: int, *,
+                       message: str, reply: str, guard: dict, previews, failed, language: str) -> None:
+    from api.web_recordings import clean_customer_text
+
+    safe_message = clean_customer_text(message)
+    safe_reply = clean_customer_text(reply)
+    if len(safe_message) > 64 * 1024 or len(safe_reply) > 64 * 1024:
+        raise DomainError("Customer publication exceeded its size limit")
+    selected = []
+    if failed:
+        raise DomainError("The original preview did not enter the published state")
+    for op_id in previews:
+        row = conn.execute(
+            """SELECT p.op_id,p.kind,p.order_id,p.display_text,p.amount_cents
+               FROM pending_actions p JOIN sessions s ON s.client_user_id=p.client_user_id AND s.conv_id=p.conv_id
+               WHERE p.client_user_id=? AND p.conv_id=? AND p.op_id=? AND p.status='displayed'
+                 AND p.displayed_turn=? AND p.retail_user_id=s.retail_user_id
+                 AND (p.order_id IS NULL OR EXISTS (
+                   SELECT 1 FROM orders o WHERE o.order_id=p.order_id AND o.user_id=p.retail_user_id
+                 ))""", (actor, session_id, op_id, turn),
+        ).fetchone()
+        if row is None or row["display_text"] not in reply:
+            raise DomainError("The customer reply lacks its original displayed preview")
+        selected.append({"op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
+                         "amount_cents": row["amount_cents"], "currency": "USD",
+                         "display_text": clean_customer_text(row["display_text"])})
+
+    unknown = "unknown_action_result" in guard.get("findings", ())
+    states = ["displayed"] if selected else []
+    if unknown:
+        if selected:
+            raise DomainError("Cannot publish a confirmation preview alongside an unknown outcome")
+        safe_reply = UNKNOWN_REPLY[language]
+        states.append("unknown")
+    item = Publication(turn, time.time_ns() // 1_000_000, safe_message, safe_reply, states, selected).customer()
+    found = conn.execute(
+        "SELECT payload FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
+        (actor, session_id, turn),
+    ).fetchone()
+    if found:
+        existing = _publication_payload(found)
+        item["committed_at"] = existing["committed_at"]
+        if item != existing:
+            raise DomainError("Conflicting formal publication for the original business turn")
+        return
+    conn.execute("INSERT INTO web_published_turns VALUES (?,?,?,?)",
+                 (actor, session_id, turn, json.dumps(item, ensure_ascii=False, sort_keys=True)))

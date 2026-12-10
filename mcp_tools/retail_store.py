@@ -1267,17 +1267,49 @@ class RetailStore:
                 (client_user_id, conv_id, seq, int(turn), item["role"], item["kind"], item.get("agent"),
                  json.dumps(item["content"], ensure_ascii=False, default=str), _now()))
 
+    def initialize_web_storage(self, storage_id: str) -> None:
+        from mcp_tools.web_publication import initialize_publication
+
+        with self._tx() as connection:
+            initialize_publication(connection, storage_id)
+        self._web_storage_id = storage_id
+
+    def web_publication(self, client_user_id: str, conv_id: str, turn: int) -> dict | None:
+        from mcp_tools.web_publication import read_publications
+
+        if not getattr(self, "_web_storage_id", None):
+            return None
+        with closing(self._connect()) as connection:
+            items = read_publications(connection, client_user_id, conv_id, after=turn - 1, limit=1)
+        return items[0] if items and items[0]["business_turn"] == turn else None
+
     def publish_turn(self, client_user_id, conv_id, turn, message, reply, rows, response_guard, previews,
                      *, support_state=None):
         """Commit the reply, evidence, preview markers and optional support record together."""
         with self._tx() as connection:
+            web_store = getattr(self, "_web_storage_id", None)
+            if web_store:
+                from mcp_tools.web_publication import record_publication
+
+                existing = connection.execute(
+                    "SELECT 1 FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
+                    (client_user_id, conv_id, turn),
+                ).fetchone()
+                if existing:
+                    record_publication(connection, client_user_id, conv_id, turn, message=message, reply=reply,
+                                       guard=response_guard or {}, previews=previews, failed=(), language=self.language)
+                    return []
             if support_state is not None:
                 self._save_support_state(connection, client_user_id, conv_id, support_state)
             self._save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard)
             if rows is not None:
                 self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
-            return [op_id for op_id, appended in previews.items()
-                    if not self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)]
+            failed = [op_id for op_id, appended in previews.items()
+                      if not self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)]
+            if web_store:
+                record_publication(connection, client_user_id, conv_id, turn, message=message, reply=reply,
+                                   guard=response_guard or {}, previews=previews, failed=failed, language=self.language)
+            return failed
 
     def save_interrupted_turn(self, client_user_id, conv_id, turn, message, rows, stop):
         """Record the user and tool evidence once without publishing an assistant reply."""

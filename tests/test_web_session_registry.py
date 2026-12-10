@@ -1,0 +1,186 @@
+from contextlib import closing
+from pathlib import Path
+import asyncio
+import json
+import uuid
+
+from fastapi import HTTPException
+import pytest
+from starlette.responses import Response, StreamingResponse
+
+from api.auth import AuthService
+from api.web_delivery import AuthorizedResponse
+from api.web_recordings import RecordingUnavailable, read_recording
+from api.web_session_registry import WebSessionRegistry
+
+
+def _identity(tmp_path):
+    auth = AuthService(tmp_path / "auth.sqlite")
+    auth.initialize()
+    aid = auth.create_account("customer", "session-test-password", "customer", ["customer-1"])
+    token = auth.login("customer", "session-test-password", "peer", "bearer")
+    principal = auth.authenticate(token, "bearer")
+    return auth, aid, principal
+
+
+def _register(registry, principal, session="session", storage_id=None):
+    value = storage_id or uuid.uuid4()
+    registry.register(principal, session, value, profile="lite", mode="single", language="zh",
+                      fingerprint="test-recipe", thread_id=session + "-thread")
+    return value
+
+
+def _schema(auth):
+    with closing(auth._connect()) as db:
+        return (
+            db.execute("PRAGMA user_version").fetchone()[0],
+            db.execute("PRAGMA schema_version").fetchone()[0],
+            [tuple(row) for row in db.execute("SELECT name, sql FROM sqlite_schema ORDER BY name")],
+            [tuple(row) for row in db.execute("SELECT * FROM product_sessions")],
+        )
+
+
+def test_web_migration_rollback_idempotence_and_legacy_ownership(tmp_path, monkeypatch):
+    auth, _, principal = _identity(tmp_path)
+    auth.register_session(principal, "legacy", "web")
+    registry = WebSessionRegistry(auth)
+    before = _schema(auth)
+
+    def fail(_):
+        raise RuntimeError("injected before version update")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(registry, "_verify_schema", fail)
+        with pytest.raises(RuntimeError, match="injected"):
+            registry.migrate()
+    assert _schema(auth) == before
+    registry.migrate()
+    once = _schema(auth)
+    registry.migrate()
+    assert _schema(auth) == once
+    assert once[0] == 1
+    assert once[3] == before[3]
+    assert registry.require(principal, "legacy").storage_id is None
+    auth.require_owner(principal, "legacy", "web")
+
+
+def test_provisioning_and_archive_preserve_parent_and_enforce_current_credentials(tmp_path):
+    auth, _, principal = _identity(tmp_path)
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    storage_id = _register(registry, principal)
+    assert registry.require(principal, "session").init_state == "provisioning"
+    assert registry.list(principal) == []
+    registry.mark_ready(principal, "session")
+    assert registry.list(principal)[0].storage_id == str(storage_id)
+    with pytest.raises(HTTPException) as busy:
+        registry.archive(principal, "session", busy=True)
+    assert busy.value.status_code == 409
+    assert not registry.require(principal, "session").archived
+    registry.archive(principal, "session", busy=False)
+    before = registry.require(principal, "session", archived=True)
+    registry.archive(principal, "session", busy=True)
+    assert registry.require(principal, "session", archived=True) == before
+    auth.revoke(principal.auth_session_id)
+    with pytest.raises(HTTPException) as denied:
+        registry.archive(principal, "session", busy=False)
+    assert denied.value.status_code == 401
+
+
+def test_grant_epoch_does_not_rebind_after_original_grants_return(tmp_path):
+    auth, aid, principal = _identity(tmp_path)
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    _register(registry, principal)
+    registry.mark_ready(principal, "session")
+    registry.update_account_access(aid, role="customer", disabled=False, grants=frozenset({"another"}))
+    registry.update_account_access(aid, role="customer", disabled=False, grants=principal.authorized_customer_ids)
+    with pytest.raises(HTTPException) as stale:
+        registry.require(principal, "session")
+    assert stale.value.status_code == 404
+    assert registry.list(principal) == []
+
+
+def _record(folder: Path, *, session="legacy", storage=None):
+    folder.mkdir(parents=True, mode=0o700)
+    head = {"type": "session", "id": session, "mode": "multi", "language": "zh", "greeting": "hi"}
+    if storage:
+        head.update(storage_id=str(storage), recording_version=1)
+    events = [head, {"type": "turn_start", "turn": 1, "seq": 1, "ts": 1},
+              {"type": "turn_end", "turn": 1, "seq": 2, "ts": 2, "response": "Customer reply",
+               "success": False, "operation_outcomes": [], "private_field": "private diagnostic"}]
+    path = folder / "customer-events.jsonl"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    return path
+
+
+def test_legacy_recording_ignores_metadata_and_rejects_indirection(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    path = _record(root / "legacy")
+    path.with_suffix(".meta.json").write_text("decoy", encoding="utf-8")
+    data = read_recording(root, "legacy", None)
+    assert data.turns == 1 and b"Customer reply" in data.payload
+    assert b"private diagnostic" not in data.payload
+    other = root / "related"
+    other.hardlink_to(path)
+    with pytest.raises(RecordingUnavailable):
+        read_recording(root, "legacy", None)
+    other.unlink()
+    path.rename(other)
+    path.symlink_to(other)
+    with pytest.raises(RecordingUnavailable):
+        read_recording(root, "legacy", None)
+
+
+def test_new_recording_never_falls_back_to_legacy_or_returns_a_partial_tail(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir(mode=0o700)
+    _record(root / "legacy")
+    storage = uuid.uuid4()
+    with pytest.raises(RecordingUnavailable):
+        read_recording(root, "legacy", str(storage))
+    path = _record(root / "v1" / str(storage), storage=storage)
+    assert b"Customer reply" in read_recording(root, "legacy", str(storage)).payload
+    with path.open("ab") as h:
+        h.write(b'{"type": "turn_end"')
+    with pytest.raises(RecordingUnavailable):
+        read_recording(root, "legacy", str(storage))
+
+
+def test_delivery_rechecks_after_headers_and_between_sse_events():
+    async def run(stream):
+        revoked = False
+        observed = []
+
+        def verify():
+            if revoked:
+                raise HTTPException(401, "revoked")
+
+        async def send(event):
+            nonlocal revoked
+            observed.append(event)
+            if event.get("body") == b"first" or (not stream and event["type"] == "http.response.start"):
+                revoked = True
+
+        async def receive():
+            await asyncio.sleep(100)
+            return {"type": "http.disconnect"}
+
+        async def chunks():
+            yield b"first"
+            yield b"second"
+
+        response = (StreamingResponse(chunks(), media_type="text/event-stream")
+                    if stream else Response(b"private"))
+        decorated = AuthorizedResponse(response, verify)
+        if stream:
+            await decorated({"type": "http"}, receive, send)
+            assert [item.get("body") for item in observed] == [None, b"first", b""]
+        else:
+            with pytest.raises(HTTPException, match="revoked"):
+                await decorated({"type": "http"}, receive, send)
+            assert [item["type"] for item in observed] == ["http.response.start"]
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))
