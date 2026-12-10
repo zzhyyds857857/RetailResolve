@@ -42,13 +42,35 @@ def initialize_publication(conn: sqlite3.Connection, storage_id: str) -> None:
     ))
 
 
+_PUBLIC_FIELDS = {"version", "business_turn", "committed_at", "user_text", "reply", "operation_states", "previews"}
+_PREVIEW_FIELDS = {"op_id", "kind", "order_id", "amount_cents", "currency", "display_text"}
+_PUBLIC_STATES = {"displayed", "executed", "withdrawn", "not_executed", "unknown"}
+
+
 def _publication_payload(row: sqlite3.Row) -> dict:
-    return json.loads(row["payload"])
+    payload = json.loads(row["payload"])
+    if (not isinstance(payload, dict) or set(payload) != _PUBLIC_FIELDS or payload["version"] != 1
+            or type(payload["business_turn"]) is not int or payload["business_turn"] != row["business_turn"]
+            or type(payload["committed_at"]) is not int or payload["committed_at"] < 0
+            or any(not isinstance(payload[key], str) or len(payload[key]) > 64 * 1024
+                   for key in ("user_text", "reply"))
+            or not isinstance(payload["operation_states"], list)
+            or any(not isinstance(state, str) or state not in _PUBLIC_STATES for state in payload["operation_states"])
+            or not isinstance(payload["previews"], list)):
+        raise DomainError("Invalid customer publication")
+    for preview in payload["previews"]:
+        if (not isinstance(preview, dict) or set(preview) != _PREVIEW_FIELDS
+                or any(not isinstance(preview[key], str) for key in ("op_id", "kind", "display_text"))
+                or preview["currency"] != "USD"
+                or (preview["order_id"] is not None and not isinstance(preview["order_id"], str))
+                or (preview["amount_cents"] is not None and type(preview["amount_cents"]) is not int)):
+            raise DomainError("Invalid customer preview")
+    return payload
 
 
 def read_publications(conn: sqlite3.Connection, actor: str, session_id: str, *,
                       after: int = 0, limit: int = 51) -> list[dict]:
-    rows = conn.execute("""SELECT payload FROM web_published_turns
+    rows = conn.execute("""SELECT business_turn,payload FROM web_published_turns
         WHERE actor=? AND session_id=? AND business_turn>?
         ORDER BY business_turn LIMIT ?""", (actor, session_id, after, limit))
     return [_publication_payload(row) for row in rows]
@@ -90,7 +112,7 @@ def record_publication(conn: sqlite3.Connection, actor: str, session_id: str, tu
         states.append("unknown")
     item = Publication(turn, time.time_ns() // 1_000_000, safe_message, safe_reply, states, selected).customer()
     found = conn.execute(
-        "SELECT payload FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
+        "SELECT business_turn,payload FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
         (actor, session_id, turn),
     ).fetchone()
     if found:

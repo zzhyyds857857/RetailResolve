@@ -59,8 +59,10 @@ class RetailMCPClient:
         startup_timeout: float = 30.0,
         call_timeout: float = 30.0,
         stderr_log_path: Optional[str | Path] = None,
+        existing_database=None,
     ):
-        self.db_path = Path(db_path).expanduser().resolve()
+        self._existing_database = existing_database
+        self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
         self.language = str(language or "zh").lower()
         self.expected_specs = dict(expected_specs)
@@ -88,13 +90,18 @@ class RetailMCPClient:
 
     def _server_env(self) -> Dict[str, str]:
         """只传运行所需配置，不继承模型密钥或其他服务地址。"""
-        return {
+        env = {
             "RETAIL_DB_PATH": str(self.db_path),
             "RETAIL_SEED_PATH": str(self.seed_path),
             "RETAIL_LANGUAGE": self.language,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
+        if self._existing_database:
+            env.update(RETAIL_EXISTING_WEB_ROOT=str(self._existing_database.root),
+                       RETAIL_EXISTING_WEB_SESSION=self._existing_database.session_id,
+                       RETAIL_EXISTING_WEB_STORAGE=self._existing_database.storage_id)
+        return env
 
     async def start(self) -> None:
         """启动子进程并完成初始化与工具发现；失败时清理已开资源。"""

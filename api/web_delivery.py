@@ -66,3 +66,18 @@ class AuthorizedResponse(Response):
             await self.response(scope, receive, guarded_send)
         except* _DeliveryStopped:
             pass
+
+
+
+class DeferredRecordingResponse(Response):
+    """The bounded recording slot covers capture through ASGI delivery."""
+
+    def __init__(self, slots, build):
+        self.slots = slots
+        self.build = build
+        super().__init__(status_code=200)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with self.slots:
+            response = await self.build()
+            await response(scope, receive, send)

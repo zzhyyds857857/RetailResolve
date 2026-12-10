@@ -429,6 +429,7 @@ class RetailRuntimeConfig:
     adaptive_rerank: bool = True
     workflow_mode: str = "langgraph"
     checkpoint_path: Optional[Path] = None
+    existing_web_bundle: Any = None
     semantic_routing: bool = True
     semantic_model_path: Optional[Path] = None
     # 评测按供应商缓存分价结算；生产默认沿用统一单价上界。
@@ -958,8 +959,11 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         )
     material = _knowledge_material(config, use_v2) if public_knowledge is None else None
 
+    bundle = config.existing_web_bundle
+    if bundle and config.workflow_mode != "langgraph":
+        raise RuntimeError("Web recovery requires the original LangGraph workflow")
     ledger = RetailLedger(
-        path=config.ledger_path,
+        path=config.ledger_path, existing_database=bundle.ledger if bundle else None,
         budget_cny=config.budget_cny,
         input_price_cny_per_mtok=config.input_price_cny_per_mtok,
         output_price_cny_per_mtok=config.output_price_cny_per_mtok,
@@ -991,7 +995,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         startup_cleanup.push_async_callback(client.aclose)
 
     store = RetailStore(
-        config.db_path, config.seed_path, language=config.language
+        config.db_path, config.seed_path, language=config.language,
+        existing_database=bundle.store if bundle else None,
     )
     language = store.language
     mcp_client = RetailMCPClient(
@@ -1006,6 +1011,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         startup_timeout=config.mcp_timeout_seconds,
         call_timeout=config.mcp_timeout_seconds,
         stderr_log_path=config.mcp_stderr_log,
+        existing_database=bundle.store if bundle else None,
     )
     memory = None
     if config.enable_memory:
@@ -1177,6 +1183,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         adaptive_rag=use_v2 and config.retrieval_strategy == "adaptive",
         workflow_mode=config.workflow_mode,
         checkpoint_path=config.checkpoint_path,
+        existing_checkpoint=bundle.checkpoint if bundle else None,
+        existing_thread_id=bundle.thread_id if bundle else None,
         confirmation_client=client.for_stage("confirm", count_turn=True),
         confirmation_model=config.model,
         context_engine=context_engine,

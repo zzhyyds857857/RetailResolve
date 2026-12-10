@@ -52,9 +52,12 @@ def retail_thread_id(db_path: Path, actor: str, session_id: str) -> str:
 class RetailWorkflow:
     """只持久化有界状态；Request、模型上下文与工具结果留在当前调用。"""
 
-    def __init__(self, service, checkpoint_path=None):
+    def __init__(self, service, checkpoint_path=None, *, existing_database=None, existing_thread_id=None):
         self.service = service
-        self.path = Path(checkpoint_path or service.store.db_path.with_suffix(".checkpoints.sqlite")).resolve()
+        self._existing_database = existing_database
+        self._existing_thread_id = existing_thread_id
+        self.path = (existing_database.path if existing_database else
+                     Path(checkpoint_path or service.store.db_path.with_suffix(".checkpoints.sqlite")).resolve())
         if self.path == service.store.db_path:
             raise ValueError("checkpoint 文件不能与业务数据库相同")
         self._call: ContextVar[dict] = ContextVar("retail_graph_call")
@@ -73,9 +76,18 @@ class RetailWorkflow:
     async def _start(self):
         if self._graph is not None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = await aiosqlite.connect(str(self.path))
-        saver = AsyncSqliteSaver(self._connection)
+        if self._existing_database:
+            from api.web_session_storage import ExistingSessionSaver
+
+            async def validate(conn):
+                await ExistingSessionSaver(conn, self._existing_database.storage_id, self._existing_thread_id).setup()
+
+            self._connection = await self._existing_database.connect_saver(writable=True, validate=validate)
+            saver = ExistingSessionSaver(self._connection, self._existing_database.storage_id, self._existing_thread_id)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._connection = await aiosqlite.connect(str(self.path))
+            saver = AsyncSqliteSaver(self._connection)
         builder = StateGraph(RetailGraphState)
         for name in ("prepare_state", "route_agent", "run_agent", "leave_return", "cancel_return", "update_result", "wait_user", "resume_input", "recover_result"):
             builder.add_node(name, self._live_node(name, getattr(self, "_" + name)))

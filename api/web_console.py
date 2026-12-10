@@ -40,10 +40,13 @@ from agents.runtime_resources import PublicRetailResources
 from api.auth import (
     Auth, AuthPrincipal, AuthService, OptionalPrincipal, Principal, build_auth_router, require_admin,
 )
-from api.web_delivery import AuthorizedResponse
+from api.web_delivery import AuthorizedResponse, DeferredRecordingResponse
+from api.web_existing_sqlite import ExistingDatabase
 from api.web_recordings import RecordingUnavailable, read_recording, recording_lock
 from api.web_session_registry import SessionAccess, WebSessionRegistry
-from api.web_session_storage import initialize_checkpoint, initialize_ledger, read_formal_history, recipe_fingerprint
+from api.web_session_storage import (
+    initialize_checkpoint, initialize_ledger, open_business_readonly, read_formal_history, recipe_fingerprint,
+)
 from api.web_security import CUSTOMER_FIELDS, project_business, project_event
 from monitor import live_events  # noqa: E402
 
@@ -148,8 +151,10 @@ _STATE_KEYS: Dict[str, Callable[[Dict[str, Any]], str]] = {
 _DIFF_IGNORE = {"updated_at"}
 
 
-def _connect_ro(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+def _connect_ro(path: Path, existing: ExistingDatabase | None = None) -> sqlite3.Connection:
+    if existing is not None:
+        return open_business_readonly(existing)
+    connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -174,11 +179,11 @@ def _payloads(connection: sqlite3.Connection, sql: str, args: Iterable[Any]) -> 
     return [json.loads(row[0]) for row in connection.execute(sql, tuple(args)).fetchall()]
 
 
-def read_business(path: Path, customer_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
+def read_business(path: Path, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
     result: Dict[str, Dict[str, Any]] = {"users": {}, "orders": {}, "products": {}}
     if not customer_id:
         return result
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         for user in _payloads(connection, "SELECT payload FROM users WHERE user_id=?", [customer_id]):
             result["users"][user["user_id"]] = project_business("users", user)
         orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id=?", [customer_id])
@@ -193,10 +198,10 @@ def read_business(path: Path, customer_id: Optional[str]) -> Dict[str, Dict[str,
     return result
 
 
-def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str]) -> dict:
+def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> dict:
     if not customer_id:
         return {}
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         rows = connection.execute(
             "SELECT p.op_id, p.kind, p.order_id, p.status, p.amount_cents, p.note"
             " FROM pending_actions p WHERE p.client_user_id=? AND p.conv_id=? AND p.retail_user_id=?"
@@ -212,10 +217,10 @@ def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: 
     } for row in rows}
 
 
-def read_state(path: Path, client_id: str, conv_id: str) -> Dict[str, Dict[str, Any]]:
+def read_state(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
     """本会话的内部状态表（待确认动作、确认判定、请求清单、事实、上下文、业务事件）。"""
     result: Dict[str, Dict[str, Any]] = {}
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         for table, key_of in _STATE_KEYS.items():
             rows = connection.execute(
                 f"SELECT * FROM {table} WHERE client_user_id=? AND conv_id=?", (client_id, conv_id)).fetchall()
@@ -223,8 +228,8 @@ def read_state(path: Path, client_id: str, conv_id: str) -> Dict[str, Dict[str, 
     return result
 
 
-def bound_user(path: Path, client_id: str, conv_id: str) -> Optional[str]:
-    with closing(_connect_ro(path)) as connection:
+def bound_user(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Optional[str]:
+    with closing(_connect_ro(path, existing)) as connection:
         row = connection.execute("SELECT retail_user_id FROM sessions WHERE client_user_id=? AND conv_id=?",
                                  (client_id, conv_id)).fetchone()
     return row[0] if row and row[0] else None
@@ -342,17 +347,24 @@ class WebSession:
     def diagnostic_path(self) -> Path:
         return self.folder / "diagnostics.jsonl"
 
+    def existing_business(self) -> ExistingDatabase | None:
+        if self.storage_id is None:
+            return None
+        return ExistingDatabase(self.folder.parents[1], self.id, self.storage_id, "retail.sqlite")
+
     def authorized_customer(self) -> Optional[str]:
-        customer = bound_user(self.db_path, self.client_id, self.conv_id)
+        customer = bound_user(self.db_path, self.client_id, self.conv_id, existing=self.existing_business())
         if self.authorized_customer_ids is not None and customer not in self.authorized_customer_ids:
             return None
         return customer
 
     def read_snapshot(self) -> Dict[str, Any]:
         customer = self.authorized_customer()
+        existing = self.existing_business()
         return {
-            "bound_user": customer, "business": read_business(self.db_path, customer),
-            "state": {"pending_actions": read_customer_operations(self.db_path, self.client_id, self.conv_id, customer)},
+            "bound_user": customer, "business": read_business(self.db_path, customer, existing=existing),
+            "state": {"pending_actions": read_customer_operations(self.db_path, self.client_id, self.conv_id,
+                                                                  customer, existing=existing)},
         }
 
     def baseline(self, table: str, key: str) -> Optional[Dict[str, Any]]:
@@ -411,6 +423,7 @@ class SessionManager:
         self.resources = PublicRetailResources()
         self._create_lock = asyncio.Lock()
         self._closing: Dict[str, asyncio.Task] = {}
+        self.recording_slots = asyncio.Semaphore(2)
 
     def template_for(self, language: str) -> Path:
         """首次使用时由种子导入一份模板库，之后每个会话直接复制文件。"""
@@ -749,8 +762,9 @@ class TurnInput(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _search_business(path: Path, query: str, customer_id: Optional[str]) -> Dict[str, Any]:
-    snapshot = read_business(path, customer_id)
+def _search_business(path: Path, query: str, customer_id: Optional[str],
+                     existing: ExistingDatabase | None = None) -> Dict[str, Any]:
+    snapshot = read_business(path, customer_id, existing=existing)
     term = query.casefold()
     return {
         "counts": {table: len(rows) for table, rows in snapshot.items()},
@@ -884,32 +898,25 @@ PUBLIC_REPLAYS = frozenset({
 })
 
 
-def _replay_path(sessions_root: Path, source: str, name: str) -> Path:
-    if source == "builtin" and name in PUBLIC_REPLAYS:
-        path = BUILTIN_REPLAYS / f"{name}.jsonl"
-        parent = BUILTIN_REPLAYS.resolve()
-    elif source == "recorded" and name.isascii() and name.replace("-", "").isalnum():
-        path = sessions_root / name / "customer-events.jsonl"
-        parent = sessions_root.resolve() / name
-    else:
+def _builtin_replay_path(name: str) -> Path:
+    if name not in PUBLIC_REPLAYS:
         raise HTTPException(404, "replay not found")
-    if path.resolve().parent != parent or path.is_symlink() or not path.is_file():
+    path = BUILTIN_REPLAYS / f"{name}.jsonl"
+    if path.resolve().parent != BUILTIN_REPLAYS.resolve() or path.is_symlink() or not path.is_file():
         raise HTTPException(404, "replay not found")
     return path
 
 
-def _replay_files(sessions_root: Path, owned: list[str]) -> List[Dict[str, Any]]:
+def _builtin_replays() -> List[Dict[str, Any]]:
     items = []
-    for source, names in (("builtin", sorted(PUBLIC_REPLAYS)), ("recorded", owned)):
-        for name in names:
-            try:
-                path = _replay_path(sessions_root, source, name)
-            except HTTPException:
-                continue
-            if item := _replay_item(path, source):
-                items.append(item)
-    return sorted(items, key=lambda item: (item["source"] != "builtin",
-                                           item["name"] if item["source"] == "builtin" else -item["modified"]))
+    for name in sorted(PUBLIC_REPLAYS):
+        try:
+            path = _builtin_replay_path(name)
+        except HTTPException:
+            continue
+        if item := _replay_item(path, "builtin"):
+            items.append(item)
+    return items
 
 
 def build_router(manager: SessionManager) -> APIRouter:
@@ -1059,7 +1066,8 @@ def build_router(manager: SessionManager) -> APIRouter:
         access = await asyncio.to_thread(registry.require, principal, session.id)
         if q.strip():
             customer = await asyncio.to_thread(session.authorized_customer)
-            content = await asyncio.to_thread(_search_business, session.db_path, q.strip(), customer)
+            content = await asyncio.to_thread(_search_business, session.db_path, q.strip(), customer,
+                                              session.existing_business())
         else:
             content = session.snapshot
         return session_response(JSONResponse(content), registry, principal, access, archived=False)
@@ -1096,20 +1104,26 @@ def build_router(manager: SessionManager) -> APIRouter:
                 return session_response(JSONResponse({"items": items[:50], "next_cursor": next_cursor,
                                                      "state": "readonly"}, headers={"Cache-Control": "no-store"}),
                                         registry, principal, access, archived=True)
-        try:
-            recording = await asyncio.to_thread(read_recording, manager.root, session_id, access.storage_id)
-        except RecordingUnavailable:
-            raise HTTPException(404, "SESSION_HISTORY_UNAVAILABLE") from None
-        items = [item for line in recording.payload.splitlines()
-                 if (item := json.loads(line))["type"] == "turn_end" and item["turn"] > cursor]
-        return session_response(JSONResponse({"items": items[:50],
-                                             "next_cursor": items[49]["turn"] if len(items) > 50 else None,
-                                             "state": "readonly"}, headers={"Cache-Control": "no-store"}),
-                                registry, principal, access, archived=True)
+        async def recorded_history():
+            actual = await asyncio.to_thread(registry.require, principal, session_id, archived=True)
+            if (actual.storage_id, actual.grant_epoch) != (access.storage_id, access.grant_epoch):
+                raise HTTPException(404, "session not found")
+            try:
+                recording = await asyncio.to_thread(read_recording, manager.root, session_id, access.storage_id)
+            except RecordingUnavailable:
+                raise HTTPException(404, "SESSION_HISTORY_UNAVAILABLE") from None
+            items = [item for line in recording.payload.splitlines()
+                     if (item := json.loads(line))["type"] == "turn_end" and item["turn"] > cursor]
+            return session_response(JSONResponse({"items": items[:50],
+                                                 "next_cursor": items[49]["turn"] if len(items) > 50 else None,
+                                                 "state": "readonly"}, headers={"Cache-Control": "no-store"}),
+                                    registry, principal, access, archived=True)
+
+        return DeferredRecordingResponse(manager.recording_slots, recorded_history)
 
     @router.get("/replays")
     async def replays(principal: OptionalPrincipal, auth: Auth):
-        public = await asyncio.to_thread(_replay_files, manager.root, [])
+        public = await asyncio.to_thread(_builtin_replays)
         if principal is None:
             return JSONResponse({"items": public}, headers={"Cache-Control": "no-store"})
         registry = WebSessionRegistry(auth)
@@ -1117,11 +1131,15 @@ def build_router(manager: SessionManager) -> APIRouter:
         included = []
         for access in owned:
             try:
-                recording = await asyncio.to_thread(read_recording, manager.root, access.session_id, access.storage_id)
+                async with manager.recording_slots:
+                    recording = await asyncio.to_thread(read_recording, manager.root, access.session_id,
+                                                        access.storage_id)
+                    summary = recording.summary(access.session_id) if recording.turns else None
+                    del recording
             except RecordingUnavailable:
                 continue
-            if recording.turns:
-                public.append(recording.summary(access.session_id))
+            if summary:
+                public.append(summary)
                 included.append(access)
 
         def verify():
@@ -1138,15 +1156,22 @@ def build_router(manager: SessionManager) -> APIRouter:
                 raise HTTPException(401, "Authentication required")
             registry = WebSessionRegistry(auth)
             access = await asyncio.to_thread(registry.require, principal, name, archived=True)
-            try:
-                recording = await asyncio.to_thread(read_recording, manager.root, name, access.storage_id)
-            except RecordingUnavailable:
-                raise HTTPException(404, "replay not found") from None
-            return session_response(Response(recording.payload, media_type="application/x-ndjson",
-                                             headers={"Cache-Control": "no-store"}),
-                                    registry, principal, access, archived=True)
-        path = _replay_path(manager.root, source, name)
-        if source != "builtin" or _replay_item(path, source) is None:
+            async def recorded_download():
+                actual = await asyncio.to_thread(registry.require, principal, name, archived=True)
+                if (actual.storage_id, actual.grant_epoch) != (access.storage_id, access.grant_epoch):
+                    raise HTTPException(404, "session not found")
+                try:
+                    recording = await asyncio.to_thread(read_recording, manager.root, name, access.storage_id)
+                except RecordingUnavailable:
+                    raise HTTPException(404, "replay not found") from None
+                return session_response(Response(recording.payload, media_type="application/x-ndjson",
+                                                 headers={"Cache-Control": "no-store"}),
+                                        registry, principal, access, archived=True)
+            return DeferredRecordingResponse(manager.recording_slots, recorded_download)
+        if source != "builtin":
+            raise HTTPException(404, "replay not found")
+        path = _builtin_replay_path(name)
+        if _replay_item(path, "builtin") is None:
             raise HTTPException(404, "replay not found")
         return FileResponse(path, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
@@ -1155,7 +1180,8 @@ def build_router(manager: SessionManager) -> APIRouter:
         session = manager.get(session_id)
         return {
             "capabilities": runtime_capabilities(session.runtime),
-            "snapshot": await asyncio.to_thread(read_state, session.db_path, session.client_id, session.conv_id),
+            "snapshot": await asyncio.to_thread(read_state, session.db_path, session.client_id, session.conv_id,
+                                                existing=session.existing_business()),
             "budget": session.runtime.ledger.summary(),
         }
 

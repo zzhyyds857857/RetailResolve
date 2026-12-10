@@ -754,15 +754,36 @@ class RetailStore:
         seed_path: str | Path,
         expected_seed_sha256: str = EXPECTED_SEED_SHA256,
         language: str = "zh",
+        *,
+        existing_database=None,
     ):
-        self.db_path = Path(db_path).expanduser().resolve()
+        self._existing_database = existing_database
+        self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
         self.expected_seed_sha256 = expected_seed_sha256
         self.language = str(language or "zh").lower()
         if self.language not in {"zh", "en"}:
             raise RetailStoreError(f"不支持的语言: {language}")
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+        if existing_database:
+            if Path(db_path) != existing_database.path or existing_database.name != "retail.sqlite":
+                raise RetailStoreError("Unexpected existing business database")
+            seed_hash = _sha256_file(self.seed_path)
+            if self.expected_seed_sha256 and seed_hash != self.expected_seed_sha256:
+                raise RetailStoreError("Unverified business seed")
+            with closing(self._connect()) as conn:
+                self._verify_existing(conn, seed_hash)
+                self._web_storage_id = existing_database.storage_id
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._initialize()
+
+    def _verify_web_identity(self, conn: sqlite3.Connection) -> None:
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        fields = {r["name"] for r in conn.execute("PRAGMA table_info(web_published_turns)")}
+        if (meta.get("web_storage_id") != self._existing_database.storage_id
+                or meta.get("web_recovery_version") != "1"
+                or fields != {"actor", "session_id", "business_turn", "payload"}):
+            raise RetailStoreError("Web business identity or structure mismatch")
 
     def _t(self, zh: str, en: str) -> str:
         """按当前业务语言选择提示语；默认中文。"""
@@ -771,12 +792,11 @@ class RetailStore:
     # ── 连接与初始化 ─────────────────────────────────────────────────────
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=30.0,
-            isolation_level=None,
-        )
-        connection.row_factory = sqlite3.Row
+        if self._existing_database is not None:
+            connection = self._existing_database.connect(writable=True, validate=self._verify_web_identity, timeout=30)
+        else:
+            connection = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+            connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection

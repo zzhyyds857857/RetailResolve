@@ -3,22 +3,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 from contextlib import closing
 from dataclasses import fields
 from pathlib import Path
-from stat import S_ISREG
 from urllib.parse import urlsplit
 
 import aiosqlite
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-from api.web_recordings import RecordingUnavailable, recording_directory
+from api.web_existing_sqlite import ExistingDatabase
+from api.web_recordings import RecordingUnavailable
 from mcp_tools.web_publication import read_publications
 
 _CONFIG_PATHS = {
-    "db_path", "checkpoint_path", "ledger_path", "event_log_path", "mcp_stderr_log",
+    "db_path", "checkpoint_path", "ledger_path", "event_log_path", "mcp_stderr_log", "existing_web_bundle",
     "chroma_path", "qwen_python", "qwen_model_dir", "tokenizer_path", "semantic_model_path",
     "seed_path", "policy_path", "knowledge_path", "support_knowledge_path", "support_manifest_path",
 }
@@ -61,6 +60,42 @@ async def initialize_checkpoint(path: Path, storage_id: str, thread_id: str) -> 
         await conn.commit()
 
 
+class ExistingSessionSaver(AsyncSqliteSaver):
+    """Use the original Saver writes with read-only setup validation."""
+
+    def __init__(self, conn, storage_id: str, thread_id: str):
+        super().__init__(conn)
+        self.storage_id = storage_id
+        self.thread_id = thread_id
+        self._verified = False
+
+    async def setup(self) -> None:
+        async with self.lock:
+            if self._verified:
+                return
+            async with self.conn.execute(
+                "SELECT version,storage_id,thread_id FROM web_checkpoint_bundle WHERE singleton=1",
+            ) as cursor:
+                if await cursor.fetchone() != (1, self.storage_id, self.thread_id):
+                    raise ValueError("Unexpected checkpoint bundle identity")
+            for table, keys, fields_expected in (
+                ("checkpoints", ("thread_id", "checkpoint_ns", "checkpoint_id"),
+                 {"parent_checkpoint_id", "type", "checkpoint", "metadata"}),
+                ("writes", ("thread_id", "checkpoint_ns", "checkpoint_id", "task_id", "idx"),
+                 {"task_path", "channel", "type", "value"}),
+            ):
+                async with self.conn.execute(f"PRAGMA table_info({table})") as cursor:
+                    fields = await cursor.fetchall()
+                pk = tuple(row[1] for row in sorted((r for r in fields if r[5]), key=lambda r: r[5]))
+                if pk != keys or not fields_expected <= {row[1] for row in fields}:
+                    raise ValueError("Unexpected checkpoint schema")
+            async with self.conn.execute("PRAGMA journal_mode") as cursor:
+                info = await cursor.fetchone()
+                if info != ("wal",):
+                    raise ValueError("The original checkpoint is not using WAL")
+            self._verified = True
+
+
 def initialize_ledger(path: Path, run_id: str) -> None:
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as conn, conn:
         row = conn.execute("SELECT value FROM meta WHERE key='run_id'").fetchone()
@@ -73,33 +108,18 @@ def initialize_ledger(path: Path, run_id: str) -> None:
         )""")
 
 
+def open_business_readonly(database: ExistingDatabase) -> sqlite3.Connection:
+    def validate(conn):
+        meta = dict(conn.execute("SELECT key,value FROM meta WHERE key IN ('web_storage_id','web_recovery_version')"))
+        if meta != {"web_storage_id": database.storage_id, "web_recovery_version": "1"}:
+            raise RecordingUnavailable("Business store identity mismatch")
+
+    return database.connect(writable=False, validate=validate)
+
+
 def read_formal_history(root: Path, session_id: str, storage_id: str, actor: str, *,
                         after: int = 0, limit: int = 51) -> list[dict]:
-    with recording_directory(root, session_id, storage_id) as fd:
-        name = "retail.sqlite"
-        file = root / "v1" / storage_id / name
-        before = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if (not S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_dev != os.fstat(fd).st_dev
-                or before.st_uid != os.geteuid() or before.st_mode & 0o022):
-            raise RecordingUnavailable("Untrusted business store")
-        for suffix in ("-wal", "-shm", "-journal"):
-            try:
-                side = os.stat(name + suffix, dir_fd=fd, follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if (not S_ISREG(side.st_mode) or side.st_nlink != 1 or side.st_dev != before.st_dev
-                    or side.st_uid != before.st_uid or side.st_mode & 0o022):
-                raise RecordingUnavailable("Untrusted database sidecar")
-
-        with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as conn:
-            conn.row_factory = sqlite3.Row
-            conn.execute("BEGIN")
-            now = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            path_now = os.stat(file, follow_symlinks=False)
-            identities = {(item.st_dev, item.st_ino) for item in (before, now, path_now)}
-            if len(identities) != 1:
-                raise RecordingUnavailable("Business store changed")
-            meta = dict(conn.execute("SELECT key,value FROM meta WHERE key IN ('web_storage_id','web_recovery_version')"))
-            if meta != {"web_storage_id": storage_id, "web_recovery_version": "1"}:
-                raise RecordingUnavailable("Business store identity mismatch")
-            return read_publications(conn, actor, session_id, after=after, limit=limit)
+    database = ExistingDatabase(root, session_id, storage_id, "retail.sqlite")
+    with closing(open_business_readonly(database)) as conn:
+        conn.execute("BEGIN")
+        return read_publications(conn, actor, session_id, after=after, limit=limit)

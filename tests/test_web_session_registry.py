@@ -184,3 +184,101 @@ def test_delivery_rechecks_after_headers_and_between_sse_events():
 
     asyncio.run(run(False))
     asyncio.run(run(True))
+
+
+
+def test_n04a_existing_open_rejects_missing_replaced_and_readonly_files(tmp_path):
+    from contextlib import closing
+    from api.web_existing_sqlite import ExistingDatabase, ExistingDatabaseError
+    import sqlite3
+
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o700)
+    storage = str(uuid.uuid4())
+    folder = root / "v1" / storage
+    folder.mkdir(parents=True, mode=0o700)
+    target = ExistingDatabase(root, "session", storage, "retail.sqlite")
+
+    def validate(_):
+        return None
+
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=True, validate=validate)
+    assert not target.path.exists()
+    with closing(sqlite3.connect(target.path)) as conn:
+        conn.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
+    stage = target.path.read_bytes()
+    with closing(target.connect(writable=False, validate=validate)) as conn:
+        assert conn.execute("SELECT count(*) FROM sample").fetchone()[0] == 0
+    with closing(target.connect(writable=True, validate=validate)) as conn:
+        assert not conn.in_transaction
+    assert stage == target.path.read_bytes()
+    target.path.chmod(0o400)
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=True, validate=validate)
+    target.path.chmod(0o600)
+    folder.chmod(0o500)
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=True, validate=validate)
+    folder.chmod(0o700)
+    foreign = root / "other.sqlite"
+    target.path.rename(foreign)
+    target.path.symlink_to(foreign)
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=False, validate=validate)
+    assert foreign.read_bytes() == stage
+
+
+
+def test_n04a_validation_only_saver_rejects_old_writes_schema(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from api.web_existing_sqlite import ExistingDatabase
+    from api.web_session_storage import ExistingSessionSaver, initialize_checkpoint
+
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o700)
+    storage = str(uuid.uuid4())
+    folder = root / "v1" / storage
+    folder.mkdir(parents=True, mode=0o700)
+    target = ExistingDatabase(root, "session", storage, "checkpoints.sqlite")
+
+    async def scenario():
+        await initialize_checkpoint(target.path, storage, "thread")
+        with closing(sqlite3.connect(target.path)) as conn, conn:
+            conn.execute("ALTER TABLE writes DROP COLUMN task_path")
+            expected = [tuple(row) for row in conn.execute("PRAGMA table_info(writes)")]
+
+        async def setup(conn):
+            await ExistingSessionSaver(conn, storage, "thread").setup()
+
+        with pytest.raises(ValueError, match="Unexpected checkpoint schema"):
+            await target.connect_saver(writable=True, validate=setup)
+        with closing(sqlite3.connect(target.path)) as conn:
+            assert [tuple(row) for row in conn.execute("PRAGMA table_info(writes)")] == expected
+
+    asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_n04a_existing_open_rejects_untrusted_sidecars(tmp_path, sidecar):
+    import sqlite3
+    from api.web_existing_sqlite import ExistingDatabase, ExistingDatabaseError
+
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o700)
+    storage = str(uuid.uuid4())
+    folder = root / "v1" / storage
+    folder.mkdir(parents=True, mode=0o700)
+    target = ExistingDatabase(root, "session", storage, "retail.sqlite")
+    with closing(sqlite3.connect(target.path)) as conn:
+        conn.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
+    original = target.path.read_bytes()
+    decoy = tmp_path / "foreign-sidecar"
+    decoy.write_bytes(b"foreign")
+    (folder / (target.name + sidecar)).symlink_to(decoy)
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=True, validate=lambda conn: None)
+    assert target.path.read_bytes() == original
+    assert decoy.read_bytes() == b"foreign"

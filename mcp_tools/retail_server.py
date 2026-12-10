@@ -62,13 +62,23 @@ def _build_server() -> Tuple[
     Server, Dict[str, AgentToolSpec], RetailStore, str
 ]:
     """打开共用业务库并注册固定工具白名单。"""
-    db_path = Path(_required_env("RETAIL_DB_PATH")).expanduser().resolve()
+    db_path = Path(_required_env("RETAIL_DB_PATH")).expanduser()
     seed_path = Path(_required_env("RETAIL_SEED_PATH")).expanduser().resolve()
     language = os.getenv("RETAIL_LANGUAGE", "zh").strip().lower() or "zh"
     if language not in ("zh", "en"):
         raise RuntimeError(f"不支持的 RETAIL_LANGUAGE: {language!r}")
 
-    store = RetailStore(db_path, seed_path, language=language)
+    existing_database = None
+    if any(name in os.environ for name in (
+        "RETAIL_EXISTING_WEB_ROOT", "RETAIL_EXISTING_WEB_SESSION", "RETAIL_EXISTING_WEB_STORAGE",
+    )):
+        from api.web_existing_sqlite import ExistingDatabase
+
+        existing_database = ExistingDatabase(Path(_required_env("RETAIL_EXISTING_WEB_ROOT")),
+                                             _required_env("RETAIL_EXISTING_WEB_SESSION"),
+                                             _required_env("RETAIL_EXISTING_WEB_STORAGE"),
+                                             "retail.sqlite")
+    store = RetailStore(db_path, seed_path, language=language, existing_database=existing_database)
     specs = retail_tools(store, None, language=language)
     if set(specs) != set(EXPECTED_TOOL_NAMES):
         raise RuntimeError(

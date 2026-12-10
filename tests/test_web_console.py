@@ -510,3 +510,157 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
                 assert len(retrieval["covered_groups"]) == 4 and retrieval["rerank_calls"] == 0
                 assert end[1]["evaluation"]["private_reads"] == end[1]["evaluation"]["transactions"] == 0
         assert not list(manager.root.iterdir())
+
+
+
+def test_n04a_reuses_the_original_databases_on_real_runtime_start(web_mcp_runtime, authorize_http, monkeypatch,
+                                                                 tmp_path):
+    import sqlite3
+    import uuid
+    from mcp.client import stdio
+    from contextlib import closing
+    from dataclasses import replace
+
+    from agents.retail_runtime import start_product_runtime
+    from api.web_existing_sqlite import ExistingWebBundle
+    from api.web_session_storage import read_formal_history
+    from mcp_tools.retail_client import RetailMCPClient, RetailMCPError
+
+    manager, runtimes, processes = web_mcp_runtime
+    app = web_console.create_app(manager)
+    sql = []
+    authorizer_actions = []
+    child_log = tmp_path / "mcp-sql.jsonl"
+    child_source = tmp_path / "sitecustomize.py"
+    child_source.write_text(
+        r"""import json, os, sqlite3
+original = sqlite3.connect
+def log(event, statement):
+    with open(os.environ["RR_TEST_MCP_SQL"], "a", encoding="utf-8") as output:
+        output.write(json.dumps([event, statement]) + "\n")
+class Observed(sqlite3.Connection):
+    def execute(self, statement, parameters=(), /):
+        log("attempt", statement)
+        return super().execute(statement, parameters)
+    def executemany(self, statement, parameters, /):
+        log("attempt", statement)
+        return super().executemany(statement, parameters)
+    def executescript(self, statement, /):
+        log("attempt", statement)
+        return super().executescript(statement)
+def connect(*args, **kwargs):
+    connection = original(*args, **kwargs, factory=Observed)
+    connection.set_trace_callback(lambda statement: log("trace", statement))
+    def authorize(action, first, second, database, source):
+        log("authorizer", action)
+        return sqlite3.SQLITE_OK
+    connection.set_authorizer(authorize)
+    return connection
+sqlite3.connect = connect
+""", encoding="utf-8",
+    )
+    open_child = stdio._create_platform_compatible_process
+    old_connect = sqlite3.connect
+
+    class ObservedConnection(sqlite3.Connection):
+        def execute(self, statement, parameters=(), /):
+            sql.append(statement)
+            return super().execute(statement, parameters)
+
+        def executescript(self, statement, /):
+            sql.append(statement)
+            return super().executescript(statement)
+
+        def executemany(self, statement, parameters, /):
+            sql.append(statement)
+            return super().executemany(statement, parameters)
+
+    def authorize(action, first, second, database, source):
+        authorizer_actions.append(action)
+        return sqlite3.SQLITE_OK
+
+    def observe(*args, **kwargs):
+        kwargs.setdefault("factory", ObservedConnection)
+        conn = old_connect(*args, **kwargs)
+        conn.set_trace_callback(sql.append)
+        conn.set_authorizer(authorize)
+        return conn
+
+    def snapshot(paths):
+        result = {}
+        for path in paths:
+            with closing(old_connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+                result[path.name] = list(conn.iterdump())
+        return result
+
+    async def scenario():
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            authorize_http(client, app, "sofia_li_9219")
+            answer = await client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
+            assert answer.status_code == 200, answer.text
+            session_id = answer.json()["id"]
+            live = manager.get(session_id)
+            thread_id = runtimes[0].service.workflow.config(live.client_id, session_id)["configurable"]["thread_id"]
+            bundle = ExistingWebBundle(manager.root, session_id, live.storage_id, thread_id)
+            assert (await client.post(f"/api/web/sessions/{session_id}/release")).status_code == 204
+            files = (bundle.store.path, bundle.ledger.path, bundle.checkpoint.path)
+            before = snapshot(files)
+            file_ids = {file: (file.stat().st_dev, file.stat().st_ino) for file in files}
+            cfg = web_console.web_runtime_config(live.folder, "single", "en", profile="lite", session_id=session_id)
+            async def observed_child(**kwargs):
+                assert kwargs["env"].get("RETAIL_EXISTING_WEB_ROOT") == str(manager.root)
+                kwargs["env"].update(PYTHONPATH=str(tmp_path), RR_TEST_MCP_SQL=str(child_log))
+                return await open_child(**kwargs)
+
+            monkeypatch.setattr(stdio, "_create_platform_compatible_process", observed_child)
+            monkeypatch.setattr(sqlite3, "connect", observe)
+            runtime = await start_product_runtime(replace(cfg, existing_web_bundle=bundle), manager.resources)
+            try:
+                assert runtime.store.db_path == bundle.store.path
+                assert runtime.ledger.path == bundle.ledger.path
+                assert runtime.ledger.summary()["requests"] == 0
+                assert runtime.mcp_client.call_count == 0
+                graph = runtime.service.workflow
+                config = graph.config(live.client_id, session_id)
+                assert config["configurable"]["thread_id"] == thread_id
+                assert (await graph._graph.aget_state(config)).next == ()
+                assert await asyncio.to_thread(read_formal_history, manager.root, session_id, live.storage_id,
+                                               live.client_id) == []
+            finally:
+                await runtime.close()
+            assert len(processes) == 2 and all(p.returncode == 0 for p in processes)
+            assert file_ids == {file: (file.stat().st_dev, file.stat().st_ino) for file in files}
+            assert snapshot(files) == before
+            child_records = [json.loads(line) for line in child_log.read_text(encoding="utf-8").splitlines()]
+            assert {kind for kind, _ in child_records} == {"attempt", "trace", "authorizer"}
+            sql.extend(value for kind, value in child_records if kind in ("attempt", "trace"))
+            authorizer_actions.extend(value for kind, value in child_records if kind == "authorizer")
+            forbidden = {sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_CREATE_INDEX, sqlite3.SQLITE_ALTER_TABLE,
+                         sqlite3.SQLITE_DROP_TABLE, sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+            assert not forbidden & set(authorizer_actions)
+            observed = [statement.strip().split(None, 1)[0].upper() for statement in sql if statement.strip()]
+            assert observed.count("SELECT")
+            assert not {"CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE", "REPLACE"} & set(observed)
+
+            # Child-only fault: start the actual stdio server with an absent
+            # original file, without the Web/parent Store opening it first.
+            missing = ExistingWebBundle(manager.root, session_id, str(uuid.uuid4()), thread_id)
+            missing.store.path.parent.mkdir(mode=0o700)
+            child = RetailMCPClient(db_path=missing.store.path, seed_path=cfg.seed_path, language="en",
+                                   expected_specs=runtime.mcp_client.expected_specs,
+                                   project_root=web_console.ROOT, existing_database=missing.store)
+            with pytest.raises(RetailMCPError):
+                await child.start()
+            await child.close()
+            assert not missing.store.path.exists()
+            assert len(processes) == 3 and all(p.returncode is not None for p in processes)
+
+            # The successful write check runs only on this test's isolated
+            # database, away from the observed recovery assembly window.
+            monkeypatch.setattr(sqlite3, "connect", old_connect)
+            assert runtime.store.begin_turn(live.client_id, session_id) == 1
+            assert runtime.store.current_turn(live.client_id, session_id) == 1
+
+    asyncio.run(scenario())
