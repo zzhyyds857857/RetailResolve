@@ -80,7 +80,7 @@ class OfflineService:
                                  skipped=outcome == "skipped", blocked_by=outcome)
         self.store.publish_turn(actor, conv_id, turn, message, "Published response.", [], {}, {})
         result = RetailTurnResult("Published response.", True, AgentType.RETAIL, turn, 0,
-                                  request_id=f"{conv_id}-{turn}")
+                                  request_id=f"{conv_id}-{turn}", support_state_error=DRAFT)
         self.traces[result.request_id] = {"client_user_id": actor, "private": DRAFT}
         return result
 
@@ -303,6 +303,8 @@ def test_independent_api_rejects_impersonation_and_protects_administration(tmp_p
         _login(admin, "/auth", "ops")
         result = b.post("/chat", json={"message": "owner-b"})
         assert result.status_code == 200, result.text
+        assert DRAFT not in result.text
+        assert result.json()["support_state_error"] == "support_state_unavailable"
         conv_id = result.json()["conv_id"]
         request_id = result.json()["request_id"]
         actor_b = auth.authenticate(b.headers["Authorization"].split()[-1], "bearer").business_actor

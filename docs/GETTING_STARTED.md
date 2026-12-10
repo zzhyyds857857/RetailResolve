@@ -50,7 +50,7 @@ uv run --locked python -m api.main
 curl http://127.0.0.1:8000/health
 ```
 
-真实会话使用 `POST /chat`，JSON 字段为 `message`、`user_id`、`conv_id`。使用响应中的会话 ID 续接。独立 CLI 入口如下：
+Web 实时会话与普通 API 需要登录。先按[账号初始化指引](../SECURITY_V1_2.md#配置与演示账号)创建本地演示账号。工作台使用登录表单，独立 API 可使用 `POST /auth/token` 获取 Bearer 凭据。首次 `POST /chat` 发送 `message`，续接时附上服务端返回的 `conv_id`。本地 CLI 启动方式如下。
 
 ```bash
 uv run --locked python -m api.main --cli
@@ -58,7 +58,9 @@ uv run --locked python -m api.main --cli
 
 API 与 CLI 同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。[入口源码](../api/main.py) · [数据路径](#模型资产和数据路径)
 
-API 保留 `GET /health`、`/monitor`、`/trace/tools`、`/trace/tool/{request_id}`、`/metrics` 和 Skill 目录。启用知识组件时可调用 `POST /search` 和 `GET /knowledge/stats`。旧客服的 `POST /eval/run`、`/knowledge/add` 和 `/knowledge/upload` 已退役。评测通过 harness 运行，零售知识材料按固定语料装配。 [评测入口](../evaluation/README.md) · [知识配置](#检索与画像可选项)
+公开 `GET /health` 只返回健康状态。监控、Trace、指标、技能和知识诊断由管理员访问。 [完整权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
+
+历史客服入口的 `POST /eval/run`、`/knowledge/add` 和 `/knowledge/upload` 已退役。评测通过 harness 运行，零售知识材料按固定语料装配。 [评测入口](../evaluation/README.md) · [知识配置](#检索与画像可选项)
 
 ## 准备 Full 资源
 

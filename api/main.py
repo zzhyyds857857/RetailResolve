@@ -184,7 +184,7 @@ async def chat(req: ChatRequest, principal: Principal, auth: Auth):
             req.message, principal.business_actor, conv_id
         )
     except ValueError as ex:
-        raise HTTPException(400, str(ex)) from ex
+        raise HTTPException(400, "The turn could not be accepted") from ex
     return ChatResponse(
         conv_id=conv_id,
         request_id=result.request_id,
@@ -205,7 +205,7 @@ async def chat(req: ChatRequest, principal: Principal, auth: Auth):
         support_enabled=result.support_enabled,
         support_scope=result.support_scope,
         support_stage=result.support_stage,
-        support_state_error=result.support_state_error,
+        support_state_error="support_state_unavailable" if result.support_state_error else "",
         support_context_limit=result.support_context_limit,
     )
 
