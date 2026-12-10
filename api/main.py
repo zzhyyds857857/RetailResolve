@@ -17,10 +17,12 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Response
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, HTTPException, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from api.auth import Auth, AuthService, Principal, build_auth_router, require_admin
 
 from agents.runtime_profiles import load_product_env
 
@@ -50,6 +52,8 @@ async def lifespan(_app: FastAPI):
     print(BANNER, flush=True)
     resources = PublicRetailResources()
     runtime = None
+    _app.state.auth = AuthService.from_env()
+    await run_in_threadpool(_app.state.auth.initialize)
     try:
         runtime = await start_product_runtime(RetailRuntimeConfig.from_product_env(), resources)
         _retail_runtime = runtime
@@ -75,21 +79,19 @@ app = FastAPI(
     title="RetailResolve 智能客服",
     version="0.1.0",
     lifespan=lifespan,
-    docs_url="/docs",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.include_router(build_auth_router("/auth"))
 
 
 class ChatRequest(BaseModel):
-    message: str
-    user_id: str = "anonymous"
-    conv_id: Optional[str] = None
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4000)
+    conv_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
 class ChatResponse(BaseModel):
@@ -136,32 +138,11 @@ def _require_runtime():
 
 @app.get("/health")
 async def health():
-    runtime = _require_runtime()
-    config = runtime.config
-    summary = runtime.service.summary()
-    body = {
-        "status": "ok",
-        "mode": "retail",
-        "runtime_profile": config.product_profile,
-        "agent_mode": summary.get("agent_mode", config.agent_mode),
-        "agents": summary["agent"],
-        "store": runtime.store.stats(),
-        "budget": runtime.ledger.summary(),
-        "embedding_model": config.embedding_model if runtime.knowledge_base is not None else "disabled",
-        "retrieval_mode": config.retrieval_mode if runtime.knowledge_base is not None else "disabled",
-        "reranker_model": config.reranker_model if runtime.knowledge_base is not None else "disabled",
-        "retrieval_strategy": getattr(config, "retrieval_strategy", "relevance"),
-    }
-    if config.support_enabled:
-        body["support"] = {
-            "enabled": True,
-            "collection": runtime.knowledge_base.collection_name,
-            "language": config.language,
-        }
-    return body
+    _require_runtime()
+    return {"status": "ok"}
 
 
-@app.get("/skills", tags=["Skills"])
+@app.get("/skills", dependencies=[Depends(require_admin)], tags=["Skills"])
 async def skills_summary():
     runtime = _require_runtime()
     library = runtime.service.skill_library
@@ -177,7 +158,7 @@ async def skills_summary():
     return {**summary, "mode": "inline", "count": len(skills), "skills": skills}
 
 
-@app.post("/skills/reload", tags=["Skills"])
+@app.post("/skills/reload", dependencies=[Depends(require_admin)], tags=["Skills"])
 async def reload_skills():
     manager = _require_runtime().skill_manager
     if manager is None:
@@ -187,12 +168,20 @@ async def reload_skills():
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, principal: Principal, auth: Auth):
+    if not req.message.strip():
+        raise HTTPException(422, "A message is required")
+    if req.conv_id is not None:
+        await run_in_threadpool(auth.require_owner, principal, req.conv_id, "api")
     runtime = _require_runtime()
-    conv_id = req.conv_id or str(uuid.uuid4())
+    conv_id = req.conv_id or uuid.uuid4().hex
+    if req.conv_id is None:
+        await run_in_threadpool(auth.register_session, principal, conv_id, "api")
+    await run_in_threadpool(runtime.store.set_customer_scope, principal.business_actor, conv_id,
+                            principal.authorized_customer_ids)
     try:
         result = await runtime.service.handle_turn(
-            req.message, req.user_id, conv_id
+            req.message, principal.business_actor, conv_id
         )
     except ValueError as ex:
         raise HTTPException(400, str(ex)) from ex
@@ -221,7 +210,7 @@ async def chat(req: ChatRequest):
     )
 
 
-@app.get("/monitor")
+@app.get("/monitor", dependencies=[Depends(require_admin)])
 async def monitor_summary():
     service = _require_runtime().service
     summary = service.summary()
@@ -229,7 +218,7 @@ async def monitor_summary():
     return summary
 
 
-@app.get("/trace/tool/{request_id}", response_model=ToolTraceResponse)
+@app.get("/trace/tool/{request_id}", dependencies=[Depends(require_admin)], response_model=ToolTraceResponse)
 async def get_tool_trace(request_id: str):
     trace = _require_runtime().service.get_tool_trace(request_id)
     return ToolTraceResponse(
@@ -239,19 +228,19 @@ async def get_tool_trace(request_id: str):
     )
 
 
-@app.get("/trace/tools", response_model=RecentToolTracesResponse)
+@app.get("/trace/tools", dependencies=[Depends(require_admin)], response_model=RecentToolTracesResponse)
 async def list_recent_tool_traces(limit: int = 20):
     return RecentToolTracesResponse(
         items=_require_runtime().service.get_recent_tool_traces(limit=limit)
     )
 
 
-@app.get("/metrics")
+@app.get("/metrics", dependencies=[Depends(require_admin)])
 async def prometheus_metrics():
-    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST, headers={"Cache-Control": "no-store"})
 
 
-@app.post("/search")
+@app.post("/search", dependencies=[Depends(require_admin)])
 async def search(query: str, top_k: int = 5):
     from agents.retail_support import analyze_message, build_support_packet
     from agents.retail_tools import retail_evidence_applicable
@@ -276,7 +265,7 @@ async def search(query: str, top_k: int = 5):
     return {"query": query, "results": result.data, "reranked": result.reranked}
 
 
-@app.get("/knowledge/stats", tags=["知识库"])
+@app.get("/knowledge/stats", dependencies=[Depends(require_admin)], tags=["知识库"])
 async def knowledge_stats():
     runtime = _require_runtime()
     knowledge = runtime.knowledge_base

@@ -60,7 +60,7 @@ export interface PendingAction {
   amount?: number;
 }
 
-export type OperationOutcome = "displayed" | "executed" | "withdrawn";
+export type OperationOutcome = "displayed" | "executed" | "withdrawn" | "unknown";
 
 export interface Usage {
   input_tokens: number;
@@ -231,7 +231,7 @@ export function reducer(state: State, action: Action): State {
       };
     case "turn_start": {
       const turn: Turn = {
-        n: ev.turn!, message: ev.message, nodes: {}, roots: [], path: [], running: true, changes: [], operationOutcomes: [],
+        n: ev.turn!, message: ev.message ?? "", nodes: {}, roots: [], path: [], running: true, changes: [], operationOutcomes: [],
         startedAt: ev.ts ?? 0,
       };
       return { ...state, turns: [...state.turns.filter((t) => t.n !== turn.n), turn] };
@@ -293,7 +293,7 @@ export function reducer(state: State, action: Action): State {
         capabilitiesUsed: ev.capabilities_used, capabilitiesDegraded: ev.capabilities_degraded,
       }));
       const snaps = { ...next.snapshots };
-      const snapshot: Snapshot | null = ev.evaluation?.snapshot ?? next.snapshot;
+      const snapshot: Snapshot | null = ev.snapshot ?? ev.evaluation?.snapshot ?? next.snapshot;
       if (!snaps[ev.turn!] && snapshot) snaps[ev.turn!] = snapshot;
       const cost = ev.session_cost_cny ?? (ev.cost_cny == null ? next.cost : (next.cost ?? 0) + ev.cost_cny);
       return { ...next, snapshot, snapshots: snaps, cost };

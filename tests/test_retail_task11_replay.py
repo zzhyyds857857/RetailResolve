@@ -18,7 +18,7 @@ from evaluation.harness import config
 from evaluation.retail_ledger import BudgetedClient
 
 
-def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, monkeypatch):
+def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, monkeypatch, authorize_http):
     if not config.SEED_PATH.is_file() or not config.POLICY_PATH.is_file():
         pytest.skip("requires the local public retail seed and policy")
     path = Path(__file__).with_name("data") / "retail_task11_replay.json"
@@ -63,7 +63,11 @@ def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, mo
     monkeypatch.setattr(web_console, "asset_paths", lambda: (config.SEED_PATH, config.POLICY_PATH))
 
     manager = web_console.SessionManager(tmp_path / "sessions", runtime_factory=web_console.build_session_runtime)
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    customer = seed["orders"]["#W5490111"]["user_id"]
+    with TestClient(app) as client:
+        authorize_http(client, app, customer)
         created = client.post("/api/web/sessions", json={"profile": "lite", "mode": "multi", "language": "en"})
         assert created.status_code == 200, created.text
         session_id = created.json()["id"]
@@ -74,18 +78,25 @@ def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, mo
                 events = [json.loads(line[6:]) for line in stream.iter_lines() if line.startswith("data: ")]
             result = events[-1]
             assert result["type"] == "turn_end", result
-            rejected += [entry for event in events if event.get("name") == "request_plan_validate"
+            raw = client.get(f"/api/web/diagnostics/sessions/{session_id}/events").text
+            turn_events = [e for line in raw.splitlines() if (e := json.loads(line)).get("turn") == turn]
+            rejected += [entry for event in turn_events if event.get("name") == "request_plan_validate"
                          for entry in event["data"]["rejected"]]
-            blocking = [event["data"] for event in events if event.get("name") == "request_plan_write_blocked"]
+            blocking = [event["data"] for event in turn_events if event.get("name") == "request_plan_write_blocked"]
             if turn < 3:
                 assert result["success"] and not blocking
             else:
                 assert blocking and all(row["reason"] == "plan_requires_clarification" for row in blocking)
                 assert "PENDING CONFIRMATION" not in result["response"]
         snapshot = client.get(f"{base}/snapshots/3").json()
-        committed = manager.get(session_id).runtime.store.stats()["counts"]["action_operations"]
-        other = client.post("/api/web/sessions", json={"mode": "multi", "language": "en"}).json()["snapshot"]
-        assert not other["state"]["request_plan"] and not other["state"]["retail_events"]
+        assert "request_plan" not in snapshot["state"]
+        store = manager.get(session_id).runtime.store
+        snapshot["business"] = store.business_snapshot()
+        snapshot["state"] = client.get(f"/api/web/diagnostics/sessions/{session_id}").json()["snapshot"]
+        committed = store.stats()["counts"]["action_operations"]
+        other_id = client.post("/api/web/sessions", json={"mode": "multi", "language": "en"}).json()["id"]
+        other = client.get(f"/api/web/diagnostics/sessions/{other_id}").json()["snapshot"]
+        assert not other["request_plan"] and not other["retail_events"]
 
     assert [row["reason"] for row in rejected] == ["ambiguous_target", "ambiguous_target"]
     orders = snapshot["business"]["orders"]

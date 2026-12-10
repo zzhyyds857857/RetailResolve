@@ -564,11 +564,21 @@ def test_chat_reports_knowledge_used_only_for_valid_hits(
     monkeypatch, rag_result, expected
 ):
     import api.main as api_main
+    from api.auth import AuthPrincipal
 
     agent = _TestAgent(_KnowledgeToolClient(), "test-model")
     agent.set_shared_tools(_knowledge_tools(rag_result))
 
+    principal = AuthPrincipal("u1", "customer", frozenset(), "login")
+
+    def require_owner(verified, conv_id, entry):
+        assert (verified, conv_id, entry) == (principal, "c1", "api")
+
+    def set_scope(actor, conv_id, customers):
+        assert (actor, conv_id, customers) == ("account:u1", "c1", frozenset())
+
     async def handle_turn(message, user_id, conv_id):
+        assert user_id == principal.business_actor
         result = await agent.handle(make_request(message=message, user_id=user_id, conv_id=conv_id))
         return SimpleNamespace(
             **{name: getattr(result, name) for name in ("agent_type", "tools_used", "knowledge_hits", "latency_ms")},
@@ -579,13 +589,16 @@ def test_chat_reports_knowledge_used_only_for_valid_hits(
 
     monkeypatch.setattr(api_main, "_retail_runtime", SimpleNamespace(
         service=SimpleNamespace(handle_turn=handle_turn),
+        store=SimpleNamespace(set_customer_scope=set_scope),
     ))
 
     response = asyncio.run(
         api_main.chat(
             api_main.ChatRequest(
-                message="请处理退款", user_id="u1", conv_id="c1"
-            )
+                message="请处理退款", conv_id="c1"
+            ),
+            principal,
+            SimpleNamespace(require_owner=require_owner),
         )
     )
 

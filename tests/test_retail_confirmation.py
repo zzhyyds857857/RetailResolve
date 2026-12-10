@@ -1,9 +1,11 @@
 """确认分类器：只采纳已知操作的明确判定，漏判默认不批准，失败时交由规则回退。"""
 import asyncio
+import json
 
 import pytest
 
 from agents.retail_confirmation import classify_confirmations
+from evaluation.harness import config
 
 
 class _Client:
@@ -1138,7 +1140,7 @@ def _use_product_defaults(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
+def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch, authorize_http):
     from fastapi.testclient import TestClient
 
     from api import main as api_main
@@ -1150,16 +1152,19 @@ def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
     with TestClient(api_main.app) as client:
-        health = client.get("/health").json()
-        assert (health["mode"], health["agent_mode"]) == ("retail", "multi")
+        seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+        customer = next(key for key, row in seed["users"].items() if row["email"] == email)
+        authorize_http(client, api_main.app, customer)
+        assert client.get("/health").json() == {"status": "ok"}
         runtime = api_main._retail_runtime
+        assert runtime.config.agent_mode == "multi"
         assert runtime.config.workflow_mode == "langgraph"
         assert runtime.config.context_mode == "compiled"
         assert runtime.service.skill_library is not None
         assert runtime.service.plan_client is not None
         assert runtime.config.publish_revision
         model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
-        response = client.post("/chat", json={"message": f"My email is {email}.", "user_id": "client"})
+        response = client.post("/chat", json={"message": f"My email is {email}."})
         assert response.status_code == 200
         chat = response.json()
         assert chat["intent_group"] == "retail"
@@ -1170,6 +1175,48 @@ def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch):
         assert client.get("/metrics").status_code == 200
         for path in ("/eval/run", "/knowledge/add", "/knowledge/upload"):
             assert client.post(path).status_code == 404
+
+
+def test_authenticated_customer_grants_are_enforced_over_stdio_mcp(cancellation_runtime):
+    from agents.agent_orchestrator import Request
+
+    build, _, own, email = cancellation_runtime
+    seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+    other = next(order for order in seed["orders"].values() if order["user_id"] != own["user_id"])
+    customer = seed["users"][other["user_id"]]
+
+    async def run():
+        runtime = build("single")
+        await runtime.start()
+        try:
+            store = runtime.store
+            actor, conv = "account:authorized-test", "owned-session"
+            store.set_customer_scope(actor, conv, frozenset({own["user_id"]}))
+            turn = store.begin_turn(actor, conv)
+            request = Request("Please verify my identity.", actor, conv, turn=turn, request_id="security-offline")
+            call = runtime.mcp_client.call_tool
+            found = await call("find_user_id_by_email", request, {"email": customer["email"]})
+            assert not found["success"] and store.bound_user_id(actor, conv) is None
+            names = customer["name"]
+            found = await call("find_user_id_by_name_zip", request, {
+                "first_name": names["first_name"], "last_name": names["last_name"],
+                "zip_code": customer["address"]["zip"],
+            })
+            assert not found["success"] and store.bound_user_id(actor, conv) is None
+            assert (await call("find_user_id_by_email", request, {"email": email}))["success"]
+            assert (await call("get_order_details", request, {"order_id": own["order_id"]}))["success"]
+            assert not (await call("get_order_details", request, {"order_id": other["order_id"]}))["success"]
+            before = store.business_snapshot()
+            denied = await call("cancel_pending_order", request, {
+                "order_id": other["order_id"], "reason": "ordered by mistake",
+            })
+            assert not denied["success"] and store.active_pending(actor, conv) == []
+            assert store.business_snapshot() == before and runtime.ledger.entries() == []
+            assert runtime.mcp_client.call_count == 6
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
 
 
 def test_cli_defaults_to_retail_multi(cancellation_runtime, monkeypatch, capsys):
@@ -1207,7 +1254,7 @@ def test_retired_retail_mode_fails_before_entrypoint_initializes(monkeypatch, se
 
 
 @pytest.mark.parametrize("mode", ["single", "multi"])
-def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, monkeypatch, mode):
+def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, monkeypatch, mode, authorize_http):
     from fastapi.testclient import TestClient
 
     from agents.agent_orchestrator import AgentType, Request
@@ -1222,6 +1269,7 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
     monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
 
     with TestClient(api_main.app) as client:
+        authorize_http(client, api_main.app)
         response = client.get("/skills")
         assert response.status_code == 200
         catalog = response.json()
@@ -1251,7 +1299,7 @@ def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, 
         assert "cancel_pending_order" in skill["tools"]
 
         model.tool_name, model.tool = "load_skill", {"name": skill["name"]}
-        chat = client.post("/chat", json={"message": "Explain how cancellation works.", "user_id": "client"})
+        chat = client.post("/chat", json={"message": "Explain how cancellation works."})
         assert chat.status_code == 200
         traces = client.get("/trace/tool/" + chat.json()["request_id"]).json()["trace"]["tool_traces"]
         assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in traces)
@@ -1747,7 +1795,7 @@ def test_single_agent_prompt_matches_registered_tools(cancellation_runtime, monk
     asyncio.run(run())
 
 
-def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch):
+def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch, authorize_http):
     from fastapi.testclient import TestClient
     from prometheus_client.parser import text_string_to_metric_families
 
@@ -1769,15 +1817,18 @@ def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_
         }
 
     with TestClient(api_main.app) as client:
+        seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
+        customer = next(key for key, row in seed["users"].items() if row["email"] == email)
+        authorize_http(client, api_main.app, customer)
         before = samples(client)
         for address in (email, "missing-account@example.invalid"):
             model.tool_name, model.tool = "find_user_id_by_email", {"email": address}
-            response = client.post("/chat", json={"message": f"My email is {address}.", "user_id": "client"})
+            response = client.post("/chat", json={"message": f"My email is {address}."})
             assert response.status_code == 200
         assert api_main._retail_runtime.mcp_client.call_count == 2
 
         model.failure = RuntimeError("scripted model failure")
-        failure = client.post("/chat", json={"message": "Please help.", "user_id": "client"})
+        failure = client.post("/chat", json={"message": "Please help."})
         assert failure.status_code == 200
         assert "something went wrong" in failure.json()["response"].lower()
 

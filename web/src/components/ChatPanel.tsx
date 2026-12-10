@@ -103,6 +103,9 @@ export function ChatPanel(props: {
                     {turn.operationOutcomes.includes("displayed") && <span className="chip wait">{t("awaitingConfirmation")}</span>}
                     {turn.operationOutcomes.includes("executed") && <span className="chip write">{t("eventExecuted")}</span>}
                     {turn.operationOutcomes.includes("withdrawn") && <span className="chip step">{t("withdrawn")}</span>}
+                    {turn.operationOutcomes.includes("unknown") && <span className="chip wait">
+                      {lang === "zh" ? "操作结果待核对" : "Operation outcome requires verification"}
+                    </span>}
                     {failed && <span className="chip error">{t("executionFailed")}</span>}
                     {turn.interrupted && <span className="chip wait">{t("connectionInterrupted")}</span>}
                     {turn.cost != null && <span className="chip plain mono">¥{turn.cost.toFixed(6)}</span>}

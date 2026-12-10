@@ -136,7 +136,7 @@ class _Agent:
                              tools_used=out.tools_used, tool_traces=out.tool_traces)
 
 
-def test_turn_streams_nodes_model_tool_and_db_change(tmp_path):
+def test_turn_streams_nodes_model_tool_and_db_change(tmp_path, authorize_http):
     async def factory(folder, mode, language):
         ledger = RetailLedger(path=folder / "ledger.sqlite", budget_cny=1.0, input_price_cny_per_mtok=2.0,
                               output_price_cny_per_mtok=8.0, run_id="test", model="fake")
@@ -148,10 +148,12 @@ def test_turn_streams_nodes_model_tool_and_db_change(tmp_path):
         async def close():
             await service.workflow.close()
 
-        return SimpleNamespace(service=service, ledger=ledger, close=close)
+        return SimpleNamespace(store=store, service=service, ledger=ledger, close=close)
 
     manager = web_console.SessionManager(tmp_path / "sessions", runtime_factory=factory)
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    with TestClient(app) as client:
+        authorize_http(client, app, "sofia_li_9219")
         created = client.post("/api/web/sessions", json={"mode": "single", "language": "en"}).json()
         assert created["snapshot"]["bound_user"] is None
         with client.stream("POST", f"/api/web/sessions/{created['id']}/turns",
@@ -160,15 +162,21 @@ def test_turn_streams_nodes_model_tool_and_db_change(tmp_path):
         kinds = [(e["type"], e.get("kind"), e.get("name")) for e in events]
         assert kinds[0][0] == "turn_start" and kinds[-1][0] == "turn_end"
         assert ("start", "node", "prepare_state") in kinds and ("end", "node", "update_result") in kinds
-        assert ("start", "model", "agent") in kinds and ("point", "tool", "find_user_id_by_email") in kinds
+        raw = [json.loads(line) for line in client.get(
+            f"/api/web/diagnostics/sessions/{created['id']}/events").text.splitlines()]
+        internal_kinds = [(e["type"], e.get("kind"), e.get("name")) for e in raw]
+        assert ("start", "model", "agent") in internal_kinds
+        assert ("point", "tool", "find_user_id_by_email") in internal_kinds
+        assert not any(e.get("kind") in {"tool", "model"} for e in events)
         seqs = [e["seq"] for e in events]
         assert seqs == sorted(seqs)
-        db = next(e for e in events if e["type"] == "db")
-        assert db["trigger"]["tool"] == "find_user_id_by_email"
+        db = next(e for e in raw if e["type"] == "db")
+        assert db["trigger"]["turn_end"]
         assert db["snapshot"]["bound_user"] == "sofia_li_9219"
         assert "#W4689314" in db["snapshot"]["business"]["orders"]
         assert events[-1]["response"] == "Found your account."
-        assert events[-1]["cost_cny"] > 0
+        assert raw[-1]["cost_cny"] > 0
+        assert "cost_cny" not in events[-1]
         # 回放文件与实时事件一致，可离线重放。
         replay = client.get(f"/api/web/replays/recorded/{created['id']}").text.splitlines()
         assert json.loads(replay[0])["type"] == "session" and len(replay) == len(events) + 1
@@ -221,11 +229,13 @@ def web_mcp_runtime(tmp_path, monkeypatch):
     return web_console.SessionManager(tmp_path / "sessions", runtime_factory=factory), runtimes, processes
 
 
-def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkeypatch):
+def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkeypatch, authorize_http):
     manager, runtimes, _ = web_mcp_runtime
     monkeypatch.delenv("RETAIL_MODE", raising=False)
     monkeypatch.delenv("RETAIL_AGENT_MODE", raising=False)
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    with TestClient(app) as client:
+        authorize_http(client, app, "sofia_li_9219")
         response = client.post("/api/web/sessions", json={})
         assert response.status_code == 200
         assert response.json()["mode"] == "multi"
@@ -234,12 +244,15 @@ def test_web_defaults_to_retail_multi_with_fixed_options(web_mcp_runtime, monkey
         assert (config.context_mode, config.skill_mode) == ("compiled", "on_demand")
         assert config.request_plan and config.publish_revision
         assert not config.support_enabled and not config.enable_knowledge
-        assert response.json()["capabilities"]["profile"] == "lite"
+        diagnostics = client.get(f"/api/web/diagnostics/sessions/{response.json()['id']}")
+        assert diagnostics.json()["capabilities"]["profile"] == "lite"
 
 
-def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog):
+def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog, authorize_http):
     manager, runtimes, processes = web_mcp_runtime
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    with TestClient(app) as client:
+        authorize_http(client, app, "sofia_li_9219")
         for _ in range(5):
             created = client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
             assert created.status_code == 200
@@ -264,7 +277,7 @@ def test_web_mcp_resources_close_across_http_requests(web_mcp_runtime, caplog):
 
 
 @pytest.mark.parametrize("fault", ["normal", "process-exit", "broken-pipe"])
-def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, monkeypatch, caplog, fault):
+def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, monkeypatch, caplog, fault, authorize_http):
     manager, runtimes, processes = web_mcp_runtime
     app = web_console.create_app(manager)
 
@@ -272,6 +285,7 @@ def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, mon
         async with app.router.lifespan_context(app), AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
+            authorize_http(client, app, "sofia_li_9219")
             created = await client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
             assert created.status_code == 200
             session_id = created.json()["id"]
@@ -345,7 +359,7 @@ def test_web_delete_joins_active_sse_and_releases_resources(web_mcp_runtime, mon
 
 
 
-def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypatch, caplog):
+def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypatch, caplog, authorize_http):
     manager, runtimes, processes = web_mcp_runtime
     app = web_console.create_app(manager)
     monkeypatch.setattr(web_console, "MAX_SESSIONS", 1)
@@ -356,6 +370,7 @@ def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypa
         async with app.router.lifespan_context(app), AsyncClient(
             transport=ASGITransport(app=app), base_url="http://test"
         ) as client:
+            authorize_http(client, app, "sofia_li_9219")
             first = await client.post(path, json=settings)
             assert first.status_code == 200
             session_id = first.json()["id"]
@@ -398,10 +413,11 @@ def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypa
     asyncio.run(scenario())
 
 
-def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, monkeypatch):
+def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, monkeypatch, authorize_http):
     builtins = tmp_path / "builtin"
     builtins.mkdir()
     monkeypatch.setattr(web_console, "BUILTIN_REPLAYS", builtins)
+    monkeypatch.setattr(web_console, "PUBLIC_REPLAYS", {"sample"})
     events = [
         {"type": "session", "mode": "multi"},
         {"type": "turn_start", "turn": 1},
@@ -420,7 +436,9 @@ def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, mon
     }
     manifest = recording.with_suffix(".meta.json")
     monkeypatch.setenv("RETAIL_MODE", "false")
-    with TestClient(web_console.create_app(web_console.SessionManager(tmp_path / "sessions"))) as client:
+    app = web_console.create_app(web_console.SessionManager(tmp_path / "sessions"))
+    with TestClient(app) as client:
+        authorize_http(client, app, "sofia_li_9219")
         live = client.post("/api/web/sessions", json={})
         assert live.status_code == 503 and "RETAIL_AGENT_MODE=single" in live.json()["detail"]
         assert "origin" not in client.get("/api/web/replays").json()["items"][0]

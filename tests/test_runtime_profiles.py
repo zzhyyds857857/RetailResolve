@@ -67,7 +67,7 @@ def test_full_requires_chinese_and_lite_preserves_english():
     assert resolve_product_profile(name="lite", language="en").language == "en"
 
 
-def test_web_rejects_profile_conflicts_without_blocking_builtin_replay(tmp_path, monkeypatch):
+def test_web_rejects_profile_conflicts_without_blocking_builtin_replay(tmp_path, monkeypatch, authorize_http):
     from fastapi.testclient import TestClient
     from api import web_console
 
@@ -75,7 +75,9 @@ def test_web_rejects_profile_conflicts_without_blocking_builtin_replay(tmp_path,
     monkeypatch.setenv("RETAIL_ENABLE_MEMORY", "false")
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     manager = web_console.SessionManager(tmp_path)
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    with TestClient(app) as client:
+        authorize_http(client, app)
         conflict = client.post("/api/web/sessions", json={})
         assert conflict.status_code == 503 and "RETAIL_ENABLE_MEMORY" in conflict.json()["detail"]
         assert client.post("/api/web/sessions", json={"request_plan": False}).status_code == 422
@@ -195,7 +197,7 @@ def test_resource_failure_releases_only_new_workers_and_allows_retry(fake_public
 
 @pytest.mark.skipif(os.getenv("P1_FULL_RESOURCE_TEST") != "1",
                     reason="requires explicitly prepared isolated Redis, Chroma and pinned local Qwen")
-def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch):
+def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch, authorize_http):
     import httpx
     from fastapi.testclient import TestClient
     from api import web_console
@@ -297,12 +299,19 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert events[-1]["type"] == "turn_end" and events[-1]["success"], events[-1]
         assert all("system" not in (e.get("data") or {}) and "messages_tail" not in (e.get("data") or {})
                    for e in events if e.get("kind") == "model")
-        return events[-1], events
+        raw = client.get(f"/api/web/diagnostics/sessions/{session_id}/events")
+        assert raw.status_code == 200
+        internal = [e for line in raw.text.splitlines() if (e := json.loads(line)).get("turn") == events[-1]["turn"]]
+        assert internal[-1]["response"] == events[-1]["response"]
+        return internal[-1], internal
 
     def memory_context(client, session):
         return client.portal.call(session.runtime.memory.get_context, session.client_id, session.conv_id)
 
     with TestClient(app) as client:
+        other_order = next(row for row in seed["orders"].values()
+                           if row["status"] == "pending" and str(row["items"][0]["product_id"]) != "9924732112")
+        authorize_http(client, app, order["user_id"], other_order["user_id"])
         started = time.monotonic()
         lite_response = client.post("/api/web/sessions", json={"profile": "lite"})
         assert lite_response.status_code == 200, lite_response.text
@@ -319,7 +328,7 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert another.status_code == 200, another.text
         b = manager.get(another.json()["id"])
         warm = time.monotonic() - started
-        assert first_response.json()["capabilities"]["initialized"]["support"]
+        assert client.get(f"/api/web/diagnostics/sessions/{a.id}").json()["capabilities"]["initialized"]["support"]
         assert a.runtime.knowledge_base is b.runtime.knowledge_base
         assert a.runtime.tool_manager is not b.runtime.tool_manager
         assert a.runtime.mcp_client is not b.runtime.mcp_client and a.runtime.ledger is not b.runtime.ledger
@@ -402,17 +411,14 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
             "mcp": a.runtime.mcp_client.call_count,
             "turn_p50_ms": round(median(case_elapsed), 1), "turn_p95_ms": round(max(case_elapsed), 1),
         }))
-        cookie = dict(client.cookies)
-        client.cookies.clear()
-        assert client.get(f"/api/web/sessions/{a.id}/db").status_code == 404
-        assert client.get(f"/api/web/replays/recorded/{a.id}").status_code == 404
-        client.cookies.update(cookie)
+        token = client.headers.pop("Authorization")
+        assert client.get(f"/api/web/sessions/{a.id}/db").status_code == 401
+        assert client.get(f"/api/web/replays/recorded/{a.id}").status_code == 401
+        client.headers["Authorization"] = token
         assert client.delete(f"/api/web/sessions/{a.id}").status_code == 200
         assert all(proc.poll() is None for proc in processes)
         scripted_b.begin(1)
         assert "knowledge" in send(client, b.id, messages[0])[0]["capabilities_used"]
-        other_order = next(row for row in seed["orders"].values()
-                           if row["status"] == "pending" and str(row["items"][0]["product_id"]) != "9924732112")
         product = other_order["items"][0]["product_id"]
         other_customer = seed["users"][other_order["user_id"]]
         scripted_b.begin(6)

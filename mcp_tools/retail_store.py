@@ -23,6 +23,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, apply_write, canonical_args
 
+AUTH_ACTOR_PREFIX = "account:"
 SCHEMA_VERSION = "1"
 SUPPORT_STATE_FORMAT_VERSION = 1
 MAX_SUPPORT_STATE_BYTES = 256 * 1024
@@ -869,6 +870,12 @@ class RetailStore:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (client_user_id, conv_id)
             );
+            CREATE TABLE IF NOT EXISTS session_customer_grants (
+                client_user_id TEXT NOT NULL,
+                conv_id TEXT NOT NULL,
+                customer_id TEXT NOT NULL,
+                PRIMARY KEY (client_user_id, conv_id, customer_id)
+            );
             CREATE TABLE IF NOT EXISTS pending_returns (
                 op_id TEXT PRIMARY KEY,
                 client_user_id TEXT NOT NULL,
@@ -1346,6 +1353,32 @@ class RetailStore:
             ).fetchone()
             return int(row["turn_count"]) if row else 0
 
+    def set_customer_scope(self, actor: str, conv_id: str, customers: frozenset[str]) -> None:
+        """Project trusted HTTP grants into the business DB shared by the stdio tool process."""
+        if not actor.startswith(AUTH_ACTOR_PREFIX):
+            raise ValueError("Customer scope requires an authenticated actor")
+        with self._tx() as connection:
+            existing = {row[0] for row in connection.execute(
+                "SELECT customer_id FROM session_customer_grants WHERE client_user_id=? AND conv_id=?",
+                (actor, conv_id),
+            )}
+            if existing == customers:
+                return
+            connection.execute("DELETE FROM session_customer_grants WHERE client_user_id=? AND conv_id=?",
+                               (actor, conv_id))
+            connection.executemany("INSERT INTO session_customer_grants VALUES (?, ?, ?)",
+                                   ((actor, conv_id, customer) for customer in customers))
+
+    @staticmethod
+    def _customer_allowed(connection, actor: str, conv_id: str, customer_id: str) -> bool:
+        # The local CLI and offline harness use a separate, non-HTTP actor namespace.
+        if not actor.startswith(AUTH_ACTOR_PREFIX):
+            return True
+        return connection.execute(
+            "SELECT 1 FROM session_customer_grants WHERE client_user_id=? AND conv_id=? AND customer_id=?",
+            (actor, conv_id, customer_id),
+        ).fetchone() is not None
+
     def bound_user_id(self, client_user_id: str, conv_id: str) -> Optional[str]:
         with closing(self._connect()) as connection:
             row = connection.execute(
@@ -1353,7 +1386,10 @@ class RetailStore:
                 " WHERE client_user_id=? AND conv_id=?",
                 (client_user_id, conv_id),
             ).fetchone()
-            return str(row["retail_user_id"]) if row and row["retail_user_id"] else None
+            customer = row["retail_user_id"] if row else None
+            return str(customer) if customer and self._customer_allowed(
+                connection, client_user_id, conv_id, customer
+            ) else None
 
     def _require_binding(
         self,
@@ -1374,7 +1410,10 @@ class RetailStore:
                     "by email or by full name and zip code first.",
                 )
             )
-        return str(row["retail_user_id"])
+        customer = str(row["retail_user_id"])
+        if not self._customer_allowed(connection, client_user_id, conv_id, customer):
+            raise RetailStoreError(self._t("该客户不在当前账号的授权范围内。", "Customer access denied."))
+        return customer
 
     def _bind(
         self,
@@ -1384,6 +1423,8 @@ class RetailStore:
         method: str,
     ) -> Dict[str, Any]:
         with self._tx() as connection:
+            if not self._customer_allowed(connection, client_user_id, conv_id, retail_user_id):
+                return {"success": False, "error": self._t("未找到可绑定的客户。", "No matching customer.")}
             session = self._ensure_session(connection, client_user_id, conv_id)
             bound = session["retail_user_id"]
             if bound and bound != retail_user_id:
@@ -1444,6 +1485,7 @@ class RetailStore:
                 "SELECT user_id FROM users WHERE email_lower=?",
                 (email_lower,),
             ).fetchall()
+            rows = [row for row in rows if self._customer_allowed(connection, client_user_id, conv_id, row[0])]
         if not rows:
             return {
                 "success": False,
@@ -1491,6 +1533,7 @@ class RetailStore:
                 " WHERE first_lower=? AND last_lower=? AND zip=?",
                 (first, last, zip_value),
             ).fetchall()
+            rows = [row for row in rows if self._customer_allowed(connection, client_user_id, conv_id, row[0])]
         if not rows:
             return {
                 "success": False,
