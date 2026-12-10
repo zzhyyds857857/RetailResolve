@@ -22,7 +22,7 @@ def test_chinese_scenarios_and_english_option(tmp_path):
     with TestClient(web_console.create_app(web_console.SessionManager(tmp_path))) as client:
         zh = client.get("/api/web/scenarios").json()
         en = client.get("/api/web/scenarios?language=en").json()
-        assert client.get("/openapi.json").json()["info"]["title"] == "RetailResolve Web Console"
+        assert client.get("/openapi.json").status_code == 404
     assert zh["greeting"] == web_console.GREETINGS["zh"]
     assert en["greeting"] == web_console.GREETINGS["en"]
     assert [s["id"] for s in zh["items"]] == [s["id"] for s in en["items"]]
@@ -32,7 +32,7 @@ def test_chinese_scenarios_and_english_option(tmp_path):
 
 
 @pytest.mark.parametrize("withdraw", [False, True], ids=["cancel", "withdraw"])
-def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
+def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw, authorize_http):
     if not config.SEED_PATH.is_file() or not config.POLICY_PATH.is_file():
         pytest.skip("requires the frozen local retail seed and policy")
 
@@ -129,7 +129,9 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
     monkeypatch.setattr(web_console, "asset_paths", lambda: (config.SEED_PATH, config.POLICY_PATH))
     manager = web_console.SessionManager(tmp_path / "sessions")
 
-    with TestClient(web_console.create_app(manager)) as client:
+    app = web_console.create_app(manager)
+    with TestClient(app) as client:
+        authorize_http(client, app, before["user_id"])
         created = client.post("/api/web/sessions", json={"mode": "multi"}).json()
         assert created["language"] == "zh" and created["greeting"] == "您好，请问有什么可以帮您？"
         session = manager.get(created["id"])
@@ -144,12 +146,19 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw):
                 assert response.status_code == 200
                 events = [json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: ")]
             start, end = events[0], events[-1]
-            assert start["type"] == "turn_start" and start["message"] == message
+            assert start["type"] == "turn_start" and "message" not in start
             assert end["type"] == "turn_end", events
-            guard = next(event for event in events if event.get("name") == "response_guard")
+            diagnostics = client.get(f"/api/web/diagnostics/sessions/{session.id}").json()
+            raw = [json.loads(line) for line in client.get(
+                f"/api/web/diagnostics/sessions/{session.id}/events").text.splitlines()]
+            guard = next(event for event in reversed(raw) if event.get("name") == "response_guard")
             saved = runtime.service.store.visible_history(session.client_id, session.conv_id)[-1]
             assert end["response"] == guard["data"]["final"] == saved["content"]
-            return end, client.get(url + "/db").json()
+            customer = client.get(url + "/db").json()
+            assert "response_guard" not in end
+            assert not any(e.get("kind") == "guard" for e in events)
+            return raw[-1], {**customer, "state": diagnostics["snapshot"],
+                             "business": runtime.store.business_snapshot()}
 
         prepare, snap = send(request)
         assert prepare["success"] and snap["bound_user"] == before["user_id"]

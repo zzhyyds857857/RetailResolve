@@ -86,6 +86,16 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [state, rawDispatch] = useReducer(reducer, emptyState);
   const dispatch = useCallback((event: LiveEvent) => rawDispatch({ type: "event", event }), []);
   const reset = useCallback(() => rawDispatch({ type: "reset" }), []);
+  const [account, setAccount] = useState<Awaited<ReturnType<typeof api.currentAccount>> | null>(null);
+  const [authPending, setAuthPending] = useState(true);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  useEffect(() => {
+    let active = true;
+    api.currentAccount().then((current) => { if (active) setAccount(current); })
+      .catch(() => undefined).finally(() => { if (active) setAuthPending(false); });
+    return () => { active = false; };
+  }, []);
   const [source, setSource] = useState<Source>(() => readPref("ow.source", "replay"));
   const [panel, setPanel] = useState("conversation");
   const [agentMode, setAgentMode] = useState<string>(() => readPref<string>("ow.mode", "multi"));
@@ -152,7 +162,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       }
     });
     return () => controller.abort();
-  }, [source]);
+  }, [source, account]);
 
   useEffect(() => { setFlashSeq((n) => n + 1); }, [state.snapshot]);
   // 会话创建前也显示所选模式的骨架图。
@@ -207,6 +217,36 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     return () => controller.abort();
   }, [source, recording, chineseFallback, loadReplay, clearReplay]);
 
+  async function signIn() {
+    setAuthPending(true);
+    try {
+      setAccount(await api.login(username, password));
+      setToast("");
+    } catch (error) {
+      setToast(String(error));
+    } finally {
+      setPassword("");
+      setAuthPending(false);
+    }
+  }
+
+  async function signOut() {
+    setAuthPending(true);
+    try {
+      if (sessionRef.current) await api.closeSession(sessionRef.current);
+      await api.logout();
+      setAccount(null);
+      sessionRef.current = null;
+      setReplayKey("");
+      clearReplay();
+      reset();
+    } catch (error) {
+      setToast(String(error));
+    } finally {
+      setAuthPending(false);
+    }
+  }
+
   function closeLive() {
     const id = sessionRef.current;
     sessionRef.current = null;
@@ -227,7 +267,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function send(text: string) {
-    if (source !== "live" || inFlight.current) return;
+    if (source !== "live" || !account || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setToast("");
@@ -237,8 +277,12 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     try {
       const id = await ensureSession();
       await api.streamTurn(id, text, (event) => {
-        if (event.type === "turn_start") setPendingMessage("");
-        dispatch(event);
+        if (event.type === "turn_start") {
+          setPendingMessage("");
+          dispatch({ ...event, message: text });
+        } else {
+          dispatch(event);
+        }
       });
     } catch (e) {
       const error = String(e);
@@ -444,9 +488,20 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
         )}
       </div>
 
+      {account && <button className="btn" type="button" disabled={busy || authPending}
+        onClick={() => void signOut()}>{lang === "zh" ? "退出登录" : "Sign out"}</button>}
+      {source === "live" && !account && (
+        <form className="composer" onSubmit={(event) => { event.preventDefault(); void signIn(); }}>
+          <input autoComplete="username" aria-label={lang === "zh" ? "账号" : "Account"} required
+            value={username} onChange={(event) => setUsername(event.target.value)} />
+          <input type="password" autoComplete="current-password" aria-label={lang === "zh" ? "密码" : "Password"} required
+            value={password} onChange={(event) => setPassword(event.target.value)} />
+          <button className="send" type="submit" disabled={authPending}>{lang === "zh" ? "登录" : "Sign in"}</button>
+        </form>
+      )}
       <main className="columns">
         <ChatPanel greeting={state.session ? state.session.greeting ?? "" : t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
-          turns={turns} live={source === "live"} busy={busy || running}
+          turns={turns} live={source === "live" && account !== null} busy={busy || running}
           starting={starting} scenarios={scenarios} scenario={scenario} onScenario={setScenario} onSend={send}
           selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n === liveTurn ? null : n); setPinnedSnap(n === liveTurn ? null : n); }}
           pending={pendingActions(source === "replay" ? viewSnapshot : state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />

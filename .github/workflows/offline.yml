@@ -33,5 +33,5 @@ jobs:
           tests/test_runtime_profiles.py tests/test_token_context.py
           tests/test_adaptive_rag.py tests/test_qwen_reranker.py tests/test_retail_knowledge_v2.py
           tests/test_p31_evidence.py tests/test_p4_memory_facts.py tests/test_p5_batch.py
-          tests/test_p5c_replay_redaction.py
+          tests/test_p5c_replay_redaction.py tests/test_auth_security.py
           tests/test_web_console.py::test_evaluation_trace_replays_are_verified_and_read_only

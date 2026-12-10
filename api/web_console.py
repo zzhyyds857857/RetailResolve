@@ -14,7 +14,6 @@ import hashlib
 import json
 import logging
 import os
-import secrets
 import shutil
 import sqlite3
 import sys
@@ -31,13 +30,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from anyio import CancelScope  # noqa: E402
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response  # noqa: E402
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field  # noqa: E402
 
 from agents.runtime_profiles import ProfileError, resolve_product_profile
 from agents.runtime_resources import PublicRetailResources
+from api.auth import (
+    Auth, AuthPrincipal, AuthService, OptionalPrincipal, Principal, build_auth_router, require_admin,
+)
+from api.web_security import CUSTOMER_FIELDS, project_business, project_event
 from monitor import live_events  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -167,28 +170,42 @@ def _payloads(connection: sqlite3.Connection, sql: str, args: Iterable[Any]) -> 
     return [json.loads(row[0]) for row in connection.execute(sql, tuple(args)).fetchall()]
 
 
-def read_business(path: Path, user_id: Optional[str], order_ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
-    """当前会话相关的业务实体：绑定用户、其订单、被查询过的订单及订单内商品。"""
+def read_business(path: Path, customer_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
     result: Dict[str, Dict[str, Any]] = {"users": {}, "orders": {}, "products": {}}
+    if not customer_id:
+        return result
     with closing(_connect_ro(path)) as connection:
-        if user_id:
-            for user in _payloads(connection, "SELECT payload FROM users WHERE user_id=?", [user_id]):
-                result["users"][user["user_id"]] = user
-            for order in _payloads(connection, "SELECT payload FROM orders WHERE user_id=?", [user_id]):
-                result["orders"][order["order_id"]] = order
-        extra = [o for o in order_ids if o not in result["orders"]]
-        if extra:
-            marks = ",".join("?" * len(extra))
-            for order in _payloads(connection, f"SELECT payload FROM orders WHERE order_id IN ({marks})", extra):
-                result["orders"][order["order_id"]] = order
-        product_ids = sorted({str(item.get("product_id")) for order in result["orders"].values()
-                              for item in order.get("items") or [] if item.get("product_id")})
+        for user in _payloads(connection, "SELECT payload FROM users WHERE user_id=?", [customer_id]):
+            result["users"][user["user_id"]] = project_business("users", user)
+        orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id=?", [customer_id])
+        for order in orders:
+            result["orders"][order["order_id"]] = project_business("orders", order)
+        product_ids = sorted({str(item["product_id"]) for order in orders for item in order.get("items", ())})
         if product_ids:
-            marks = ",".join("?" * len(product_ids))
-            for product in _payloads(connection, f"SELECT payload FROM products WHERE product_id IN ({marks})",
-                                     product_ids):
-                result["products"][product["product_id"]] = product
+            marks = ",".join("?" for _ in product_ids)
+            products = _payloads(connection, f"SELECT payload FROM products WHERE product_id IN ({marks})", product_ids)
+            for product in products:
+                result["products"][product["product_id"]] = project_business("products", product)
     return result
+
+
+def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str]) -> dict:
+    if not customer_id:
+        return {}
+    with closing(_connect_ro(path)) as connection:
+        rows = connection.execute(
+            "SELECT p.op_id, p.kind, p.order_id, p.status, p.amount_cents, p.note"
+            " FROM pending_actions p WHERE p.client_user_id=? AND p.conv_id=? AND p.retail_user_id=?"
+            " AND p.displayed_turn IS NOT NULL AND (p.order_id IS NULL OR EXISTS ("
+            " SELECT 1 FROM orders o WHERE o.order_id=p.order_id AND o.user_id=p.retail_user_id))",
+            (actor, conv_id, customer_id),
+        ).fetchall()
+    return {row["op_id"]: {
+        "op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
+        "target_key": row["order_id"] or "account_address",
+        "status": "withdrawn" if row["note"] == "cancelled: user_withdrawal" else row["status"],
+        "amount": None if row["amount_cents"] is None else row["amount_cents"] / 100,
+    } for row in rows}
 
 
 def read_state(path: Path, client_id: str, conv_id: str) -> Dict[str, Dict[str, Any]]:
@@ -300,7 +317,7 @@ class WebSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     turn: int = 0
     seq: int = 0
-    touched_orders: set = field(default_factory=set)
+    authorized_customer_ids: Optional[frozenset[str]] = None
     snapshot: Dict[str, Any] = field(default_factory=dict)
     turn_snapshots: Dict[int, Dict[str, Any]] = field(default_factory=dict)
     task: Optional[asyncio.Task] = None
@@ -314,24 +331,34 @@ class WebSession:
 
     @property
     def log_path(self) -> Path:
-        return self.folder / "events.jsonl"
+        return self.folder / "customer-events.jsonl"
+
+    @property
+    def diagnostic_path(self) -> Path:
+        return self.folder / "diagnostics.jsonl"
+
+    def authorized_customer(self) -> Optional[str]:
+        customer = bound_user(self.db_path, self.client_id, self.conv_id)
+        if self.authorized_customer_ids is not None and customer not in self.authorized_customer_ids:
+            return None
+        return customer
 
     def read_snapshot(self) -> Dict[str, Any]:
-        user = bound_user(self.db_path, self.client_id, self.conv_id)
-        return {"bound_user": user,
-                "business": read_business(self.db_path, user, sorted(self.touched_orders)),
-                "state": read_state(self.db_path, self.client_id, self.conv_id)}
+        customer = self.authorized_customer()
+        return {
+            "bound_user": customer, "business": read_business(self.db_path, customer),
+            "state": {"pending_actions": read_customer_operations(self.db_path, self.client_id, self.conv_id, customer)},
+        }
 
     def baseline(self, table: str, key: str) -> Optional[Dict[str, Any]]:
-        if self.template is None:
+        if self.template is None or table not in CUSTOMER_FIELDS:
             return None
-        key_column = {"users": "user_id", "orders": "order_id", "products": "product_id"}[table]
-        with closing(_connect_ro(self.template)) as connection:
-            row = connection.execute(f"SELECT payload FROM {table} WHERE {key_column}=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else None
+        customer = self.authorized_customer()
+        return read_business(self.template, customer)[table].get(key)
 
-    def log(self, event: Dict[str, Any]) -> None:
-        with self.log_path.open("a", encoding="utf-8") as handle:
+    def log(self, event: Dict[str, Any], *, diagnostic=False) -> None:
+        path = self.diagnostic_path if diagnostic else self.log_path
+        with path.open("a", encoding="utf-8") as handle:
             handle.write(redact_paths(json.dumps(event, ensure_ascii=False, default=str)) + "\n")
 
 
@@ -391,7 +418,7 @@ class SessionManager:
             RetailStore(path, asset_paths()[0], language=language)
         return path
 
-    async def create(self, mode: str, language: str, *, profile=None, browser_owner=None) -> WebSession:
+    async def create(self, mode: str, language: str, *, profile=None, principal: Optional[AuthPrincipal] = None) -> WebSession:
         async with self._create_lock:
             while True:
                 closing = [owner for owner in self._closing.values() if not owner.done()]
@@ -400,19 +427,21 @@ class SessionManager:
                 if closing:
                     await asyncio.shield(closing[0])
                 else:
-                    oldest = min(self.sessions.values(), key=lambda s: s.created)
-                    await self.close(oldest.id)
+                    actor = principal.business_actor if principal else None
+                    owned_idle = [session for session in self.sessions.values()
+                                  if session.client_id == actor and not session.lock.locked()]
+                    if not owned_idle:
+                        raise HTTPException(429, "Web session capacity reached")
+                    await self.close(min(owned_idle, key=lambda session: session.created).id)
             session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
             folder = self.root / session_id
             folder.mkdir(parents=True)
-            if browser_owner is not None:
-                (folder / "_owner").write_text(owner_hash(browser_owner), encoding="ascii")
             template = await asyncio.to_thread(self.template_for, language)
             shutil.copyfile(template, folder / "retail.sqlite")
             ready = asyncio.get_running_loop().create_future()
             close_requested = asyncio.Event()
             owner = asyncio.create_task(
-                self._own_session(session_id, folder, template, mode, language, ready, close_requested, profile),
+                self._own_session(session_id, folder, template, mode, language, ready, close_requested, profile, principal),
                 name=f"web-session:{session_id}",
             )
             try:
@@ -428,7 +457,7 @@ class SessionManager:
                 raise
             return session
 
-    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested, profile):
+    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested, profile, principal):
         # AnyIO requires the same task to enter and exit the MCP task groups.
         runtime = None
         session = None
@@ -439,13 +468,18 @@ class SessionManager:
             else:
                 runtime = await self._factory(folder, mode, language)
             session = WebSession(id=session_id, mode=mode, language=language, folder=folder, runtime=runtime,
-                                 client_id=f"web-{session_id}", conv_id=f"conv-{session_id}", template=template,
-                                 close_requested=close_requested)
+                                 client_id=principal.business_actor if principal else f"web-{session_id}",
+                                 conv_id=session_id, template=template, close_requested=close_requested,
+                                 authorized_customer_ids=principal.authorized_customer_ids if principal else None)
+            if principal is not None:
+                await asyncio.to_thread(runtime.store.set_customer_scope, session.client_id, session.conv_id,
+                                        principal.authorized_customer_ids)
             session.snapshot = session.read_snapshot()
             session.turn_snapshots[0] = session.snapshot
             session.log({"type": "session", "id": session_id, "mode": mode, "language": language,
                          "greeting": GREETINGS[language], "graph": graph_spec(mode), "ts": time.time(),
-                         "snapshot": session.snapshot, "capabilities": runtime_capabilities(runtime)})
+                         "snapshot": session.snapshot})
+            session.log({"type": "session", "capabilities": runtime_capabilities(runtime)}, diagnostic=True)
             if not ready.done():
                 session.owner = asyncio.current_task()
                 self.sessions[session_id] = session
@@ -533,13 +567,6 @@ async def build_session_runtime(folder: Path, mode: str, language: str, *, profi
     return await start_product_runtime(config, resources)
 
 
-def _order_ids_in(value: Any) -> List[str]:
-    text = json.dumps(value, ensure_ascii=False, default=str)
-    import re
-
-    return sorted(set(re.findall(r"#W\d{7}", text)))
-
-
 async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
     """启动一轮对话，返回事件队列；None 表示本轮事件结束。客户端断开不影响本轮执行。"""
     queue: asyncio.Queue = asyncio.Queue()
@@ -556,11 +583,11 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
         event = {**event, "seq": session.seq, "turn": turn}
         event.setdefault("ts", time.time())
         event = json.loads(redact_paths(json.dumps(event, ensure_ascii=False, default=str)))
-        session.log(event)
-        if threading.get_ident() == loop_thread:
-            queue.put_nowait(event)
-        else:
-            loop.call_soon_threadsafe(queue.put_nowait, event)
+        session.log(event, diagnostic=True)
+        customer_event = project_event(event)
+        if customer_event is not None:
+            session.log(customer_event)
+            queue.put_nowait(customer_event)
 
     def refresh(trigger: Dict[str, Any]) -> None:
         current = session.read_snapshot()
@@ -573,6 +600,9 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             push({"type": "db", "trigger": trigger, "changes": changes, "snapshot": current})
 
     def sink(event: Dict[str, Any]) -> None:
+        if threading.get_ident() != loop_thread:
+            loop.call_soon_threadsafe(sink, event)
+            return
         kind, name, phase = event.get("kind"), event.get("name"), event.get("type")
         if kind == "memory" and name in {"memory_read", "memory_write", "profile_read", "memory_unavailable"}:
             if name == "memory_unavailable":
@@ -581,18 +611,7 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
                 used.add("profile" if name == "profile_read" else "memory")
         if name == "task_facts" and phase == "start":
             used.add("task_facts")
-        if kind == "model":
-            allowed = {"model", "response_model", "stop_reason", "messages_total", "tool_count",
-                       "max_tokens", "usage", "cost_cny", "request_id", "stage", "token_estimate"}
-            event = {**event, "data": {key: value for key, value in (event.get("data") or {}).items()
-                                       if key in allowed}}
-        if kind == "context" and name == "compile":
-            event = {**event, "data": {"compaction": (event.get("data") or {}).get("compaction", {})}}
         push(event)
-        if phase == "point" and kind == "tool":
-            data = event.get("data") or {}
-            session.touched_orders.update(_order_ids_in(data.get("input")))
-            refresh({"tool": event.get("name"), "event": event.get("id")})
 
     async def work() -> None:
         started = time.monotonic()
@@ -601,8 +620,22 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             push({"type": "turn_start", "message": message})
             with live_events.capture(sink):
                 result = await session.runtime.service.handle_turn(message, session.client_id, session.conv_id)
+            previous_operations = session.snapshot["state"].get("pending_actions", {})
             refresh({"turn_end": True})
             session.turn_snapshots[turn] = session.snapshot
+            operations = session.snapshot["state"]["pending_actions"]
+            outcomes = set()
+            for key, op in operations.items():
+                status = op["status"]
+                if status == previous_operations.get(key, {}).get("status"):
+                    continue
+                outcome = {"displayed": "displayed", "consumed": "executed", "withdrawn": "withdrawn"}.get(status)
+                if outcome:
+                    outcomes.add(outcome)
+            if "unknown_action_result" in (getattr(result, "response_guard", {}) or {}).get("findings", []):
+                outcomes.add("unknown")
+            customer_snapshot = {"bound_user": None, "business": {},
+                                 "state": {"pending_actions": operations}}
             summary = session.runtime.ledger.summary()
             for trace in getattr(result, "tool_traces", ()):
                 if (trace.get("tool_name") != "search_knowledge_base" or trace.get("blocked_by")
@@ -625,6 +658,7 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             if routing.get("encoder_calls"):
                 used.add("semantic_routing")
             push({"type": "turn_end", "response": result.response, "success": result.success,
+                  "operation_outcomes": sorted(outcomes), "customer_snapshot": customer_snapshot,
                   "capabilities_used": sorted(used), "capabilities_degraded": sorted(degraded),
                   "tools_used": list(result.tools_used or []), "escalated": bool(result.escalated),
                   "primary_agent": getattr(result, "primary_agent", None),
@@ -659,28 +693,20 @@ class SessionInput(BaseModel):
 
 
 class TurnInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _search_business(path: Path, query: str, user_id: Optional[str], limit: int = 30) -> Dict[str, Any]:
-    pattern = f"%{query.lower()}%"
-    with closing(_connect_ro(path)) as connection:
-        users = _payloads(connection, "SELECT payload FROM users WHERE user_id = ? AND "
-                          "(lower(user_id) LIKE ? OR email_lower LIKE ? OR first_lower || ' ' || last_lower LIKE ?)",
-                          [user_id, pattern, pattern, pattern])
-        orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id = ? AND "
-                           "(lower(order_id) LIKE ? OR lower(user_id) LIKE ?) LIMIT ?",
-                           [user_id, pattern, pattern, limit])
-        products = _payloads(connection, "SELECT payload FROM products WHERE lower(payload) LIKE ? LIMIT ?",
-                             [pattern, limit])
-        counts = {
-            "users": connection.execute("SELECT COUNT(*) FROM users WHERE user_id = ?", [user_id]).fetchone()[0],
-            "orders": connection.execute("SELECT COUNT(*) FROM orders WHERE user_id = ?", [user_id]).fetchone()[0],
-            "products": connection.execute("SELECT COUNT(*) FROM products").fetchone()[0],
-        }
-    return {"counts": counts, "users": users, "orders": orders,
-            "products": [{"product_id": p["product_id"], "name": p.get("name"),
-                          "variants": len(p.get("variants") or {})} for p in products]}
+def _search_business(path: Path, query: str, customer_id: Optional[str]) -> Dict[str, Any]:
+    snapshot = read_business(path, customer_id)
+    term = query.casefold()
+    return {
+        "counts": {table: len(rows) for table, rows in snapshot.items()},
+        **{table: [row for key, row in rows.items()
+                   if term in key.casefold() or any(term in str(value).casefold() for value in row.values())][:30]
+           for table, rows in snapshot.items()},
+    }
 
 
 class ReplayUsage(BaseModel):
@@ -800,54 +826,51 @@ def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
     return item
 
 
-OWNER_COOKIE = "retailresolve_owner"
+PUBLIC_REPLAYS = frozenset({
+    "00-cancel-order-zh", "01-cancel-order", "02-return-item", "03-exchange-item",
+    "04-update-address", "05-cancel-order-single-agent", "06-real-cancel-order-zh",
+    "07-p5c-s12-multi", "08-p5c-h09-policy",
+})
 
 
-def owner_hash(owner: str) -> str:
-    return hashlib.sha256(owner.encode("utf-8")).hexdigest()
+def _replay_path(sessions_root: Path, source: str, name: str) -> Path:
+    if source == "builtin" and name in PUBLIC_REPLAYS:
+        path = BUILTIN_REPLAYS / f"{name}.jsonl"
+        parent = BUILTIN_REPLAYS.resolve()
+    elif source == "recorded" and name.isascii() and name.replace("-", "").isalnum():
+        path = sessions_root / name / "customer-events.jsonl"
+        parent = sessions_root.resolve() / name
+    else:
+        raise HTTPException(404, "replay not found")
+    if path.resolve().parent != parent or path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "replay not found")
+    return path
 
 
-def allows_recording(folder: Path, owner: Optional[str]) -> bool:
-    marker = folder / "_owner"
-    try:
-        expected = marker.read_text(encoding="ascii")
-    except FileNotFoundError:
-        return True  # Existing replay format has no ownership marker.
-    except (OSError, UnicodeError):
-        return False
-    return owner is not None and secrets.compare_digest(expected, owner_hash(owner))
-
-
-def _replay_files(sessions_root: Path, owner=None) -> List[Dict[str, Any]]:
+def _replay_files(sessions_root: Path, owned: list[str]) -> List[Dict[str, Any]]:
     items = []
-    for source, folder, pattern in (("builtin", BUILTIN_REPLAYS, "*.jsonl"),
-                                    ("recorded", sessions_root, "*/events.jsonl")):
-        for path in folder.glob(pattern):
-            if source == "recorded" and not allows_recording(path.parent, owner):
+    for source, names in (("builtin", sorted(PUBLIC_REPLAYS)), ("recorded", owned)):
+        for name in names:
+            try:
+                path = _replay_path(sessions_root, source, name)
+            except HTTPException:
                 continue
-            if not path.parent.name.startswith("_") and (item := _replay_item(path, source)):
+            if item := _replay_item(path, source):
                 items.append(item)
     return sorted(items, key=lambda item: (item["source"] != "builtin",
                                            item["name"] if item["source"] == "builtin" else -item["modified"]))
 
 
-def _replay_path(sessions_root: Path, source: str, name: str) -> Path:
-    if not name.replace("-", "").replace("_", "").isalnum():
-        raise HTTPException(400, "invalid replay name")
-    path = BUILTIN_REPLAYS / f"{name}.jsonl" if source == "builtin" else sessions_root / name / "events.jsonl"
-    if source not in ("builtin", "recorded") or not path.is_file():
-        raise HTTPException(404, "replay not found")
-    return path
-
-
 def build_router(manager: SessionManager) -> APIRouter:
     router = APIRouter(prefix="/api/web")
 
-    def authorize(request: Request, session_id: str) -> WebSession:
-        session = manager.get(session_id)
-        if not allows_recording(session.folder, request.cookies.get(OWNER_COOKIE)):
-            raise HTTPException(404, "session not found")
-        return session
+    async def authorize(session_id: str, principal: Principal, auth: Auth) -> WebSession:
+        await asyncio.to_thread(auth.require_owner, principal, session_id, "web")
+        return manager.get(session_id)
+
+    @router.get("/health")
+    async def health():
+        return {"status": "ok"}
 
     @router.get("/scenarios")
     async def scenarios(language: Literal["en", "zh"] = "zh"):
@@ -871,7 +894,7 @@ def build_router(manager: SessionManager) -> APIRouter:
         return {"profile": profile.name, "mode": profile.agent_mode, "language": profile.language}
 
     @router.post("/sessions")
-    async def create_session(body: SessionInput, request: Request, response: Response):
+    async def create_session(body: SessionInput, principal: Principal, auth: Auth):
         from agents.retail_runtime import validate_retail_mode
 
         try:
@@ -879,81 +902,100 @@ def build_router(manager: SessionManager) -> APIRouter:
             profile = resolve_product_profile(name=body.profile, agent_mode=body.mode, language=body.language)
         except RuntimeError as ex:
             raise HTTPException(503, str(ex)) from ex
-        browser_owner = request.cookies.get(OWNER_COOKIE) or secrets.token_urlsafe(32)
         try:
             session = await manager.create(profile.agent_mode, profile.language, profile=profile.name,
-                                           browser_owner=browser_owner)
+                                           principal=principal)
+        except HTTPException:
+            raise
         except ProfileError as ex:
             raise HTTPException(503, str(ex)) from ex
         except Exception:
             logger.exception("Web 会话初始化失败")
             raise HTTPException(503, "Web 会话初始化失败。请检查服务日志及本地配置。")
-        response.set_cookie(OWNER_COOKIE, browser_owner, httponly=True, samesite="strict",
-                            secure=request.url.scheme == "https", path="/api/web")
+        try:
+            await asyncio.to_thread(auth.register_session, principal, session.id, "web")
+        except Exception:
+            await manager.close(session.id)
+            raise
         return {"id": session.id, "mode": session.mode, "language": session.language,
                 "greeting": GREETINGS[session.language], "graph": graph_spec(session.mode),
-                "snapshot": session.snapshot, "capabilities": runtime_capabilities(session.runtime)}
+                "snapshot": session.snapshot}
 
     @router.delete("/sessions/{session_id}")
-    async def delete_session(request: Request, session_id: str):
-        if session_id in manager.sessions:
-            authorize(request, session_id)
+    async def delete_session(session_id: str, principal: Principal, auth: Auth):
+        await asyncio.to_thread(auth.require_owner, principal, session_id, "web", archived=True)
+        await asyncio.to_thread(auth.close_session, principal, session_id, "web")
         await manager.close(session_id)
         return {"closed": session_id}
 
     @router.post("/sessions/{session_id}/turns")
-    async def post_turn(request: Request, session_id: str, body: TurnInput):
-        session = authorize(request, session_id)
+    async def post_turn(body: TurnInput, principal: Principal, auth: Auth,
+                        session: WebSession = Depends(authorize)):
         if session.lock.locked():
-            detail = "当前回合仍在处理，请稍后再试。" if session.language == "zh" else "a turn is already running"
-            raise HTTPException(409, detail)
+            raise HTTPException(409, "A turn is already running")
         await session.lock.acquire()
         try:
-            queue = await run_turn(session, body.message.strip())
-        except Exception:
+            queue = await run_turn(session, body.message)
+        except BaseException:
             session.lock.release()
             raise
 
         async def stream():
-            # 锁由本轮任务结束时释放；客户端中途断开不中断执行。
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
+            while (event := await queue.get()) is not None:
+                if not await asyncio.to_thread(auth.stream_allowed, principal):
+                    return
+                yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @router.get("/sessions/{session_id}/db")
-    async def database(request: Request, session_id: str, q: str = ""):
-        session = authorize(request, session_id)
+    async def database(q: str = "", session: WebSession = Depends(authorize)):
         if q.strip():
-            return await asyncio.to_thread(_search_business, session.db_path, q.strip(),
-                                           session.snapshot.get("bound_user"))
+            customer = await asyncio.to_thread(session.authorized_customer)
+            return await asyncio.to_thread(_search_business, session.db_path, q.strip(), customer)
         return session.snapshot
 
     @router.get("/sessions/{session_id}/snapshots")
-    async def snapshots(request: Request, session_id: str):
-        return {"turns": sorted(authorize(request, session_id).turn_snapshots)}
+    async def snapshots(session: WebSession = Depends(authorize)):
+        return {"turns": sorted(session.turn_snapshots)}
 
     @router.get("/sessions/{session_id}/snapshots/{turn}")
-    async def snapshot(request: Request, session_id: str, turn: int):
-        session = authorize(request, session_id)
+    async def snapshot(turn: int, session: WebSession = Depends(authorize)):
         if turn not in session.turn_snapshots:
             raise HTTPException(404, "snapshot not found")
         return session.turn_snapshots[turn]
 
     @router.get("/replays")
-    async def replays(request: Request):
-        return {"items": await asyncio.to_thread(_replay_files, manager.root, request.cookies.get(OWNER_COOKIE))}
+    async def replays(principal: OptionalPrincipal, auth: Auth, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        owned = await asyncio.to_thread(auth.recorded_sessions, principal) if principal else []
+        return {"items": await asyncio.to_thread(_replay_files, manager.root, owned)}
 
     @router.get("/replays/{source}/{name}")
-    async def replay(request: Request, source: str, name: str):
+    async def replay(source: str, name: str, principal: OptionalPrincipal, auth: Auth):
+        if source == "recorded":
+            if principal is None:
+                raise HTTPException(401, "Authentication required")
+            await asyncio.to_thread(auth.require_owner, principal, name, "web", archived=True)
         path = _replay_path(manager.root, source, name)
-        if source == "recorded" and not allows_recording(path.parent, request.cookies.get(OWNER_COOKIE)):
+        if source == "builtin" and _replay_item(path, source) is None:
             raise HTTPException(404, "replay not found")
-        return FileResponse(path, media_type="application/x-ndjson")
+        return FileResponse(path, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    @router.get("/diagnostics/sessions/{session_id}", dependencies=[Depends(require_admin)])
+    async def diagnostics(session_id: str):
+        session = manager.get(session_id)
+        return {
+            "capabilities": runtime_capabilities(session.runtime),
+            "snapshot": await asyncio.to_thread(read_state, session.db_path, session.client_id, session.conv_id),
+            "budget": session.runtime.ledger.summary(),
+        }
+
+    @router.get("/diagnostics/sessions/{session_id}/events", dependencies=[Depends(require_admin)])
+    async def diagnostic_events(session_id: str):
+        return FileResponse(manager.get(session_id).diagnostic_path, media_type="application/x-ndjson",
+                            headers={"Cache-Control": "no-store"})
 
     return router
 
@@ -966,6 +1008,8 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
         from agents.runtime_profiles import load_product_env
 
         load_product_env(ROOT / ".env")
+        _app.state.auth = AuthService.from_env()
+        await asyncio.to_thread(_app.state.auth.initialize)
         manager.resources = PublicRetailResources()
         manager.root.mkdir(parents=True, exist_ok=True)
         try:
@@ -973,8 +1017,10 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
         finally:
             await manager.close_all()
 
-    app = FastAPI(title="RetailResolve Web Console", lifespan=lifespan, docs_url="/api/docs")
+    app = FastAPI(title="RetailResolve Web Console", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
     app.state.sessions = manager
+    app.include_router(build_auth_router("/api/web/auth"))
     app.include_router(build_router(manager))
     if WEB_DIST.is_dir():
         app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")

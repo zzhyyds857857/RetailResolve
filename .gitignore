@@ -227,3 +227,6 @@ logs/
 !/evaluation/p31_data/
 !/evaluation/p31_data/*.json*
 !/tests/test_p31_evidence.py
+
+!/SECURITY_V1_2.md
+!/tests/test_auth_security.py

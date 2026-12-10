@@ -32,8 +32,8 @@ flowchart LR
 
 | 入口 | 输入与输出 | 生命周期 |
 | --- | --- | --- |
-| [Web](../api/web_console.py) | 会话选择语言和架构，回合 API 返回 SSE，工作台把节点、工具及数据库快照关联到同一回合 | 每会话创建独立业务库、账本和 checkpoint。SessionManager 管理并发、回合执行与关闭。录制回放走独立读取路径 |
-| [普通 API](../api/main.py) | `POST /chat` 接收 `user_id`、`conv_id` 和 `message`，返回回复与相关状态 | FastAPI lifespan 创建并关闭零售运行时。请求体身份用于可信本地沙箱的逻辑隔离 |
+| [Web](../api/web_console.py) | 登录后选择语言和架构，客户回合 SSE 提供安全进度、已发布回复和业务状态 | 会话归属存入共享认证库，每会话使用独立业务库、账本和 checkpoint。SessionManager 管理运行时，录制与诊断各有权限边界 |
+| [普通 API](../api/main.py) | `POST /chat` 接收 `message` 和可选的服务端会话 ID `conv_id` | FastAPI lifespan 管理零售运行时，认证库提供可信账号和会话归属 |
 | [CLI](../api/main.py) | 终端接受同一会话的多轮消息，打印回复和工具摘要 | 零售 CLI 复用同一运行时，按会话 ID 恢复可读状态 |
 
 ### 数据与权限边界
@@ -44,7 +44,7 @@ flowchart LR
 - stdio MCP 子进程使用同一沙箱业务数据库。模型的工具参数经过运行时和服务端核验。只读商品资料、客户私有数据和写工具分别受角色及身份约束。 [工具与事务](TOOL_SECURITY.md)
 - 已识别的退款事实查询在服务端汇合到确定性发布。目标来自绑定用户的可信订单，登记金额和渠道来自业务库。 [退款事实发布](TOOL_SECURITY.md#退款事实发布)
 - Redis 和 Chroma 为可选 Memory/知识路径提供存储。Profile 与 Task Facts 的更新和可见范围各有独立规则。 [上下文和记忆](AGENT_DESIGN.md#上下文与记忆) · [检索](RAG_DESIGN.md)
-- 工具、模型、节点、预算与发布共有运行事件，Web 通过 SSE 呈现。普通 API 提供 `/health`、`/monitor`、`/trace/tools`、`/trace/tool/{request_id}` 与 `/metrics`，实际内容随运行时和事件可用性而变。回合的服务端发布边界是持久化回复，浏览器收讫需要单独证明。 [事件实现](../monitor/live_events.py) · [零售监控](../monitor/retail_metrics.py)
+- 客户 SSE 只接收经安全投影的进度与结果。工具、模型、草稿、预算和业务诊断走管理员接口。公开健康探针只返回可用状态。 [账号和 API 权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
 
 ### 兼容路径
 

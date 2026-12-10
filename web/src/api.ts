@@ -48,7 +48,35 @@ async function json<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+interface Account {
+  account_id: string;
+  role: "customer" | "admin";
+  csrf_token: string;
+}
+
+let csrf = "";
+const writeHeaders = () => ({ "Content-Type": "application/json", "X-CSRF-Token": csrf });
+
+async function currentAccount(): Promise<Account> {
+  const account = await fetch("/api/web/auth/me").then(json<Account>);
+  csrf = account.csrf_token;
+  return account;
+}
+
 export const api = {
+  currentAccount,
+  async login(username: string, password: string): Promise<Account> {
+    await fetch("/api/web/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    }).then(json<{ csrf_token: string }>);
+    return currentAccount();
+  },
+  async logout(): Promise<void> {
+    const response = await fetch("/api/web/auth/logout", { method: "POST", headers: writeHeaders() });
+    if (!response.ok) await json(response);
+    csrf = "";
+  },
   scenarios: (language: Lang) => fetch("/api/web/scenarios?language=" + language)
     .then((r) => json<{ greeting: string; items: Scenario[] }>(r)),
   graph: (mode: string, signal?: AbortSignal) => fetch(`/api/web/graph?mode=${mode}`, { signal }).then((r) => json<GraphSpec>(r)),
@@ -104,10 +132,10 @@ export const api = {
   createSession: (mode: string, language: Lang, profile: RuntimeProfile) =>
     fetch("/api/web/sessions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: writeHeaders(),
       body: JSON.stringify({ mode, language, profile }),
     }).then((r) => json<SessionInfo & { snapshot: Snapshot }>(r)),
-  closeSession: (id: string) => fetch(`/api/web/sessions/${id}`, { method: "DELETE" }),
+  closeSession: (id: string) => fetch(`/api/web/sessions/${id}`, { method: "DELETE", headers: writeHeaders() }),
   search: (id: string, q: string) =>
     fetch(`/api/web/sessions/${id}/db?q=${encodeURIComponent(q)}`).then((r) => json<any>(r)),
 
@@ -115,7 +143,7 @@ export const api = {
   async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void): Promise<void> {
     const res = await fetch(`/api/web/sessions/${id}/turns`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: writeHeaders(),
       body: JSON.stringify({ message }),
     });
     if (!res.ok) await json(res);
