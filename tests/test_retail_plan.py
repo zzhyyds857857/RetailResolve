@@ -290,9 +290,12 @@ def test_unrelated_historical_returns_do_not_suppress_clarification(tmp_path, ki
     after, _ = store.request_plan(client, conv)
     assert after["goals"][-1]["order_id"] is None and after["goals"][-1]["status"] == "open"
     assert all(target not in event["candidate_ids"] for event in after["unmatched_operations"])
-    response_event = next(e for e in emitted if e.get("name") == "response_guard")
+    diagnostics = [json.loads(line) for line in session.diagnostic_path.read_text(encoding="utf-8").splitlines()]
+    response_event = next(e for e in diagnostics if e.get("name") == "response_guard")
+    assert not any(e.get("name") == "response_guard" for e in emitted)
+    assert "response_guard" not in result
     assert response_event["data"]["final"] == text == store.visible_history(client, conv)[-1]["content"]
-    assert result["response_guard"]["plan_link_rejections"] == [
+    assert diagnostics[-1]["response_guard"]["plan_link_rejections"] == [
         {"goal_id": target, "kind": kind, "order_id": "#W6000011", "reason": "ambiguous_target"},
     ]
 
