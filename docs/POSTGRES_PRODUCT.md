@@ -23,3 +23,13 @@
 ## 验证入口
 
 `tests/test_postgres_product.py` 使用真实 Web 子进程和 MCP stdio，通过现有确定性模型脚本产生测试回合。设置 `RETAIL_POSTGRES_TEST_ADMIN_DSN` 指向隔离 PostgreSQL 的管理数据库，并设置固定测试合成数据与政策路径。测试为每个用例新建随机命名的数据库，结束时清理该数据库。GitHub Offline CI 运行既有无资产测试范围，PostgreSQL 产品集成结果来自隔离环境。
+
+## 本轮验收证据
+
+- 开发基线为已合并 PR #75 的 `ed14b87f7b418b79fb6a96c0685b8a5e9df155b0`，Tree `4fd2c10779ef77cfbfc5bea12e6627b2fa945304`。基线记录为 798 passed、28 skipped。
+- 最终本地代码提交 `d50fd40579009f74c0e4ce7ac13a718c194856d1` 和远端代码提交 `5cf8a2a0aaaec32d35d30ffa10a8b1d2743eb6c1` 对应同一 Tree `3c558b5c37cfba26a18eae703e505d25b234f928`。后续提交补记本文。
+- PostgreSQL 17.7 实测 Saver 初始化、Checkpoint 中断、断开连接重启及同一 `thread_id` 继续执行。版本化初始化在新测试库内执行两次，保留原种子。
+- 双进程主验收覆盖 7 个会话，读取实例与执行实例共享账号、订单和正式历史。两项主用例合计 2 笔合法取消提交，重复业务提交、异主成功读写及未知操作自动重放均为 0。故障注入使订单版本、确认消费、操作记录和执行事件一起回滚。并行确认两个不同 `op_id` 时只提交一笔。原撤回语义通过。
+- PostgreSQL 正面重启样本 2/2，主验收 Lite Multi 和补测 Full Single 各保留原会话、Checkpoint、正式历史和原确认。Full Single 使用真实 Redis、HTTP Chroma 和本地检索资源。PostgreSQL 端到端写入样本使用取消与撤回，其他操作沿用共享事务及原业务回归。
+- 早期代码 `8246389` 的 Python 集中专项为 122 passed，完整离线 pytest 为 800 passed、28 skipped。最终代码完整运行记录为 800 passed、28 skipped、1 failed，其中 PostgreSQL 主集成两项通过。唯一失败是 WSL 一度无响应期间，原 SQLite N12 Full Multi 在创建会话时发生 `httpx.ReadTimeout`。同一最终 Tree 隔离串行复测该用例及 PostgreSQL Full Single，共 2 passed，原失败记录保留。
+- 既有 Redis 示例默认值的字节一致性及显式环境覆盖通过检查。TypeScript、Vite、前端定向 4 项及 Chromium 的 PostgreSQL 标识、登录、预览和授权订单搜索通过。依赖锁、Compose 配置及 Git 差异检查通过。新增付费模型请求 0。
