@@ -693,6 +693,7 @@ class _BudgetedMessages:
                     response = await self._inner.create(**kwargs)
             except Exception as ex:
                 if dispatch:
+                    web.closed = True
                     web.complete(dispatch, "unknown")
                     live.set(ledger_request_id=reservation.request_id)
                     raise

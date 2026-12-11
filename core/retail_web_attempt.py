@@ -36,6 +36,7 @@ class WebAttempt:
     attempt: object
     generation: str
     request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    original_ops: tuple[dict, ...] = ()
     binding: Binding | None = None
     dispatch_seq: int = 0
     closed: bool = False
@@ -44,18 +45,18 @@ class WebAttempt:
     graph_writes: list = field(default_factory=list)
     checkpointer_ids: list = field(default_factory=list)
 
-    def issue(self, action: str, payload):
+    def issue(self, action: str, payload, *, op_id: str | None = None):
         if self.closed or self.binding is None:
             raise RuntimeError("The current Web attempt cannot dispatch")
         self.dispatch_seq += 1
         seq = self.dispatch_seq
         signature = fingerprint(payload)
         dispatch_id = self.registry.issue_dispatch(self.principal, self.attempt, self.generation, seq, action,
-                                                  signature, payload.get("op_id") if isinstance(payload, dict) else None)
+                                                  signature, op_id)
         return {
             "dispatch_id": dispatch_id, "dispatch_seq": seq, "generation": self.generation,
             "attempt_id": self.attempt.attempt_id, "attempt_seq": self.attempt.attempt_seq,
-            "fingerprint": signature, "action": action,
+            "fingerprint": signature, "action": action, "op_id": op_id,
         }
 
     def complete(self, dispatch: dict, status: str) -> None:
@@ -63,7 +64,7 @@ class WebAttempt:
 
     @contextmanager
     def protection(self, action: str, payload):
-        ticket = self.issue(action, payload)
+        ticket = self.issue(action, payload, op_id=payload.get("op_id"))
         token = current_dispatch.set(ticket)
         try:
             yield ticket
@@ -88,6 +89,10 @@ def protected_operation(operation):
         if binding is None or (binding.actor, binding.session_id) != (client_user_id, conv_id):
             raise RuntimeError("Web business operation does not match the admitted attempt")
         payload = {"actor": client_user_id, "session_id": conv_id, "args": args, "kwargs": kwargs}
+        if operation.__name__ == "cancel_pending":
+            ids = kwargs.get("op_ids")
+            if ids and len(ids) == 1:
+                payload["op_id"] = ids[0]
         with web.protection(operation.__name__, payload) as ticket:
             result = operation(store, client_user_id, conv_id, *args, **kwargs)
             status = "not_executed" if isinstance(result, dict) and result.get("success") is False else "executed"

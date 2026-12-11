@@ -18,6 +18,7 @@ import pytest
 
 ORDER = "#W8770097"
 PASSWORD = "offline-n04b-password"
+FAULTS = ("before-action", "after-action", "missing-mcp-result", "model-timeout")
 
 
 def serve(fd, root, phase):
@@ -36,7 +37,7 @@ def serve(fd, root, phase):
     plan_tools = deque([
         ("find_user_id_by_name_zip", {"first_name": "Ivan", "last_name": "Santos", "zip_code": "75277"}),
         ("get_order_details", {"order_id": ORDER}), ("load_skill", {"name": cancel[0]}), cancel,
-    ] if phase == "preview" else [cancel, None, cancel] if phase == "confirm" else [])
+    ] if phase == "preview" else [cancel, None, cancel] if phase == "confirm" or phase in FAULTS else [])
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -52,6 +53,8 @@ def serve(fd, root, phase):
 
         async def create(self, **kwargs):
             stage = self.stage
+            if phase == "model-timeout" and stage == "roles":
+                raise TimeoutError("Scripted downstream model timeout")
             block = None
             if stage == "plan":
                 ops = {"add": [], "drop": [], "link": []}
@@ -88,6 +91,35 @@ def serve(fd, root, phase):
 
     retail_runtime.build_budgeted_client = build_client
     stdio._create_platform_compatible_process = track_stdio
+    if phase in {"before-action", "after-action"}:
+        from agents.retail_workflow import RetailWorkflow
+
+        async def stop_at_graph_node(workflow, state):
+            raise RuntimeError(f"Scripted stop: {phase}")
+
+        if phase == "before-action":
+            RetailWorkflow._select_role = stop_at_graph_node
+        else:
+            RetailWorkflow._update_result = stop_at_graph_node
+    elif phase == "missing-mcp-result":
+        from mcp_tools.retail_client import RetailMCPClient
+
+        real_start = RetailMCPClient.start
+
+        async def drop_one_result(client):
+            await real_start(client)
+            real_send = client._session.send_request
+
+            async def send_request(request, *args, **kwargs):
+                result = await real_send(request, *args, **kwargs)
+                if getattr(request.root, "method", "") == "tools/call" and request.root.params.name == cancel[0]:
+                    raise EOFError("Scripted loss of the original MCP response")
+                return result
+
+            client._session.send_request = send_request
+
+        RetailMCPClient.start = drop_one_result
+
     web_console.asset_paths = lambda: (config.SEED_PATH, config.POLICY_PATH)
     manager = web_console.SessionManager(root / "sessions")
     uvicorn.run(web_console.create_app(manager), fd=fd, log_level="info")
@@ -155,16 +187,19 @@ def query(path, sql, args=()):
         return conn.execute(sql, args).fetchall()
 
 
-def turn(client, url, message):
+def turn(client, url, message, *, review=False):
     response = client.post(url + "/turns", json={"message": message})
     assert response.status_code == 200, response.text
     end = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")][-1]
+    if review:
+        assert end.get("review_required") or end.get("error") == "review_required", end
+        return None
     assert end["type"] == "turn_end" and not end.get("review_required"), end
     return end["published_turn"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and real process exit evidence")
-@pytest.mark.parametrize("action", ["confirm", "withdraw"])
+@pytest.mark.parametrize("action", ("confirm", "withdraw", *FAULTS))
 def test_n04b_web_restarts_original_session(tmp_path, action):
     from api.auth import AuthService
     from api.web_console import SCENARIO_MESSAGES_ZH
@@ -220,9 +255,34 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
         assert query(graph, "SELECT DISTINCT thread_id FROM checkpoints") == [(thread,)]
         assert query(graph, "SELECT checkpoint_id FROM checkpoints ORDER BY checkpoint_id DESC LIMIT 1") == [(checkpoint,)]
         assert ids == [(path.stat().st_dev, path.stat().st_ino) for path in (store, ledger, graph)]
-        turn(client, url, confirm if action == "confirm" else withdraw)
+        turn(client, url, withdraw if action == "withdraw" else confirm, review=action in FAULTS)
         if action == "confirm":
             turn(client, url, confirm)
+
+    if action in FAULTS:
+        assert query(tmp_path / "auth.sqlite", "SELECT recovery_state,safe_checkpoint_id FROM web_session_recovery") == [
+            ("dirty", checkpoint),
+        ]
+        decisions = query(store, "SELECT op_id FROM confirmation_decisions WHERE approved=1")
+        assert decisions == [(op_id,)]
+        expected_ops = [(op_id,)] if action in {"after-action", "missing-mcp-result"} else []
+        assert query(store, "SELECT op_id FROM action_operations") == expected_ops
+        assert query(store, "SELECT op_id FROM retail_events WHERE event_type='cancel_executed'") == expected_ops
+        if action == "model-timeout":
+            assert query(ledger, "SELECT count(*) FROM entries WHERE status='reserved'") == [(1,)]
+        elif action == "missing-mcp-result":
+            assert query(tmp_path / "auth.sqlite",
+                         "SELECT op_id FROM web_dispatches WHERE action='cancel_pending_order' AND status='pending'") == [
+                (op_id,),
+            ]
+        counts = query(ledger, "SELECT count(*) FROM entries")
+        with web_process(tmp_path, "dirty", expected_children=0) as (base, _), closing(login(base, "n04b-a")) as client:
+            assert client.post(url + "/open").status_code == 409
+            assert client.post(url + "/turns", json={"message": confirm}).status_code == 409
+            assert client.get(url + "/history").json()["items"][0] == original
+        assert query(ledger, "SELECT count(*) FROM entries") == counts
+        assert query(store, "SELECT op_id FROM action_operations") == expected_ops
+        return
 
     committed = action == "confirm"
     assert query(store, "SELECT op_id FROM action_operations") == ([(op_id,)] if committed else [])

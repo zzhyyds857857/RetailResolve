@@ -137,11 +137,13 @@ async def _call_tool(
 
     permit = _meta_mapping(request_meta).get("web_dispatch")
     if permit is not None or store._existing_database is not None:
-        fields = {"dispatch_id", "dispatch_seq", "generation", "attempt_id", "attempt_seq", "fingerprint", "action"}
+        fields = {"dispatch_id", "dispatch_seq", "generation", "attempt_id", "attempt_seq",
+                  "fingerprint", "action", "op_id"}
         if (not isinstance(permit, dict) or set(permit) != fields or consumed is None
                 or permit["generation"] != os.getenv("RETAIL_WEB_GENERATION") or not permit["generation"]
                 or not isinstance(permit["dispatch_id"], str) or permit["dispatch_id"] in consumed
                 or permit["action"] != name or permit["fingerprint"] != fingerprint(req.params.arguments or {})
+                or (permit["op_id"] is not None and not isinstance(permit["op_id"], str))
                 or not store.matches_web_binding(context.client_user_id, context.conv_id, context.turn,
                                                  context.request_id, permit["attempt_id"], permit["attempt_seq"])):
             raise _error(types.INVALID_PARAMS, "Invalid Web dispatch permit")

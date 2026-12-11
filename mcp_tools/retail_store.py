@@ -2098,14 +2098,20 @@ class RetailStore:
                     "SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?"
                     " AND args_json=? AND status='displayed' ORDER BY created_at DESC LIMIT 1",
                     (client_user_id, conv_id, kind, args_json)).fetchone()
-                if current_dispatch.get() is not None:
+                permit = current_dispatch.get()
+                if permit is not None:
+                    fixed_op_id = permit.get("op_id")
+                    if fixed_op_id and (not allow_execute or displayed is None or displayed["op_id"] != fixed_op_id):
+                        return {"success": False, "error_code": "original_confirmation_conflict",
+                                "error": "The request does not match the permitted original preview."}
                     approved = connection.execute(
                         """SELECT p.op_id FROM confirmation_decisions d JOIN pending_actions p ON p.op_id=d.op_id
                            WHERE d.client_user_id=? AND d.conv_id=? AND d.turn=? AND d.approved=1
                            AND p.client_user_id=d.client_user_id AND p.conv_id=d.conv_id AND p.kind=?""",
                         (client_user_id, conv_id, turn, kind),
                     ).fetchall()
-                    if approved and (displayed is None or displayed["op_id"] not in {row[0] for row in approved}):
+                    if approved and (not allow_execute or displayed is None
+                                     or displayed["op_id"] not in {row[0] for row in approved}):
                         return {"success": False, "error_code": "original_confirmation_conflict",
                                 "error": "The request does not match the confirmed original preview."}
                     if displayed is None:

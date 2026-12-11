@@ -774,8 +774,10 @@ async def admit_turn(session: WebSession, principal: AuthPrincipal, registry: We
         raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
     if session.close_requested.is_set() or session.owner.done() or session.owner.cancelling():
         raise HTTPException(409, "SESSION_BUSY")
+    originals = tuple(session.runtime.store.active_pending(session.client_id, session.id))
     admitted = registry.admit(principal, registration)
-    return WebAttempt(registry, principal, admitted, session.runtime.mcp_client.generation), before
+    return WebAttempt(registry, principal, admitted, session.runtime.mcp_client.generation,
+                      original_ops=originals), before
 
 
 async def run_turn(session: WebSession, message: str, web: WebAttempt | None = None,

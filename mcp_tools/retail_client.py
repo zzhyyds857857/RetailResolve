@@ -232,7 +232,7 @@ class RetailMCPClient:
         if name not in self._tools:
             raise RetailMCPProtocolError(f"工具不在 MCP 白名单: {name}")
 
-        from agents.retail_tools import plan_write_rejection
+        from agents.retail_tools import is_execution_attempt, plan_write_rejection
 
         rejection = plan_write_rejection(req, name, args, self.language)
         if rejection is not None:
@@ -253,7 +253,9 @@ class RetailMCPClient:
         if web is not None:
             if web.generation != self.generation:
                 raise RetailMCPProtocolError("The MCP generation differs from the admitted operation")
-            permit = web.issue(name, args)
+            op_id = next((item["op_id"] for item in web.original_ops
+                          if is_execution_attempt(name, args, [item])), None)
+            permit = web.issue(name, args, op_id=op_id)
             meta["web_dispatch"] = permit
         elif self._existing_database is not None:
             raise RetailMCPProtocolError("A recovered tool requires a Web dispatch permit")
@@ -314,6 +316,7 @@ class RetailMCPClient:
                 # A local timeout or failed receipt cannot establish that the
                 # original stdio handler has stopped touching the private volume.
                 web.mcp_uncertain = True
+                web.closed = True
             raise
 
     @staticmethod
