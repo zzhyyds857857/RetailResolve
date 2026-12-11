@@ -590,7 +590,11 @@ sqlite3.connect = connect
         result = {}
         for path in paths:
             with closing(old_connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-                result[path.name] = list(conn.iterdump())
+                result[path.name] = (
+                    tuple(conn.execute(pragma).fetchone()[0]
+                          for pragma in ("PRAGMA schema_version", "PRAGMA user_version")),
+                    list(conn.iterdump()),
+                )
         return result
 
     async def scenario():
@@ -607,6 +611,8 @@ sqlite3.connect = connect
             assert (await client.post(f"/api/web/sessions/{session_id}/release")).status_code == 204
             files = (bundle.store.path, bundle.ledger.path, bundle.checkpoint.path)
             before = snapshot(files)
+            sidecars = {main.name + suffix for main in files for suffix in ("-wal", "-shm", "-journal")}
+            before_names = {file.name for file in live.folder.iterdir()}
             file_ids = {file: (file.stat().st_dev, file.stat().st_ino) for file in files}
             cfg = web_console.web_runtime_config(live.folder, "single", "en", profile="lite", session_id=session_id)
             async def observed_child(**kwargs):
@@ -628,11 +634,43 @@ sqlite3.connect = connect
                 assert (await graph._graph.aget_state(config)).next == ()
                 assert await asyncio.to_thread(read_formal_history, manager.root, session_id, live.storage_id,
                                                live.client_id) == []
+                independently_read = await asyncio.to_thread(
+                    web_console._search_business, bundle.store.path, "sofia", "sofia_li_9219", bundle.store,
+                )
+                assert independently_read["counts"]["users"] == 1
             finally:
                 await runtime.close()
             assert len(processes) == 2 and all(p.returncode == 0 for p in processes)
             assert file_ids == {file: (file.stat().st_dev, file.stat().st_ino) for file in files}
             assert snapshot(files) == before
+            assert (before_names ^ {file.name for file in live.folder.iterdir()}) <= sidecars
+            # Repeat cold assembly using every missing main file and a malformed
+            # checkpoint. The renamed originals are restored only in this test copy.
+            for path in files:
+                held = path.with_suffix(".saved")
+                path.rename(held)
+                try:
+                    with pytest.raises((OSError, ValueError)):
+                        await start_product_runtime(replace(cfg, existing_web_bundle=bundle), manager.resources)
+                    assert not path.exists()
+                finally:
+                    held.rename(path)
+            checkpoint = bundle.checkpoint.path
+            held = checkpoint.with_suffix(".saved")
+            checkpoint.rename(held)
+            corrupt = b"not a SQLite database"
+            checkpoint.write_bytes(corrupt)
+            try:
+                with pytest.raises((OSError, ValueError, sqlite3.DatabaseError)):
+                    await start_product_runtime(replace(cfg, existing_web_bundle=bundle), manager.resources)
+                assert checkpoint.read_bytes() == corrupt
+            finally:
+                checkpoint.unlink()
+                held.rename(checkpoint)
+            assert snapshot(files) == before
+            assert file_ids == {file: (file.stat().st_dev, file.stat().st_ino) for file in files}
+            assert all(p.returncode is not None for p in processes)
+            closed_before_child_fault = len(processes)
             child_records = [json.loads(line) for line in child_log.read_text(encoding="utf-8").splitlines()]
             assert {kind for kind, _ in child_records} == {"attempt", "trace", "authorizer"}
             sql.extend(value for kind, value in child_records if kind in ("attempt", "trace"))
@@ -655,7 +693,8 @@ sqlite3.connect = connect
                 await child.start()
             await child.close()
             assert not missing.store.path.exists()
-            assert len(processes) == 3 and all(p.returncode is not None for p in processes)
+            assert len(processes) == closed_before_child_fault + 1
+            assert all(p.returncode is not None for p in processes)
 
             # The successful write check runs only on this test's isolated
             # database, away from the observed recovery assembly window.

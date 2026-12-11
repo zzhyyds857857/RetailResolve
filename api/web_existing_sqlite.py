@@ -93,6 +93,11 @@ class ExistingDatabase:
             raise ExistingDatabaseError("SQLite pathname does not match the verified file")
         return identity, _descriptors(identity)
 
+    def _verify_before_driver(self, fd: int, identity: tuple[int, int]) -> None:
+        if (_ident(_database_and_sidecars(fd, self.name)) != identity
+                or _ident(os.stat(self.path, follow_symlinks=False)) != identity):
+            raise ExistingDatabaseError("The original database changed before the driver opened it")
+
     def _verify_open(self, fd: int, identity: tuple[int, int], before: dict[int, int], *, writable: bool):
         after = _descriptors(identity)
         expected = os.O_RDWR if writable else os.O_RDONLY
@@ -110,6 +115,7 @@ class ExistingDatabase:
             with recording_directory(self.root, self.session_id, self.storage_id) as fd:
                 identity, before = self._start(fd, writable=writable)
                 mode = "rw" if writable else "ro"
+                self._verify_before_driver(fd, identity)
                 connection = sqlite3.connect(self.path.as_uri() + "?mode=" + mode, uri=True,
                                              timeout=timeout, isolation_level=None)
                 connection.row_factory = sqlite3.Row
@@ -137,6 +143,7 @@ class ExistingDatabase:
             with recording_directory(self.root, self.session_id, self.storage_id) as fd:
                 identity, before = self._start(fd, writable=writable)
                 mode = "rw" if writable else "ro"
+                self._verify_before_driver(fd, identity)
                 connection = await aiosqlite.connect(self.path.as_uri() + "?mode=" + mode, uri=True,
                                                      timeout=5, isolation_level=None)
                 self._verify_open(fd, identity, before, writable=writable)

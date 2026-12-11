@@ -282,3 +282,73 @@ def test_n04a_existing_open_rejects_untrusted_sidecars(tmp_path, sidecar):
         target.connect(writable=True, validate=lambda conn: None)
     assert target.path.read_bytes() == original
     assert decoy.read_bytes() == b"foreign"
+
+
+@pytest.mark.parametrize("fault", ["removed", "replacement", "outside_link", "driver_readonly"])
+def test_n04a_rechecks_original_file_at_driver_boundary(tmp_path, monkeypatch, fault):
+    import sqlite3
+    from api.web_existing_sqlite import ExistingDatabase, ExistingDatabaseError
+
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o700)
+    storage = str(uuid.uuid4())
+    folder = root / "v1" / storage
+    folder.mkdir(parents=True, mode=0o700)
+    target = ExistingDatabase(root, "session", storage, "retail.sqlite")
+    outside = tmp_path / "outside.sqlite"
+    for path in (target.path, outside):
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE test_marker(value TEXT)")
+    original = target.path.read_bytes()
+    outside_bytes = outside.read_bytes()
+    start, connect = target._start, sqlite3.connect
+    calls = []
+
+    def inject(self, fd, *, writable):
+        proof = start(fd, writable=writable)
+        if fault != "driver_readonly":
+            target.path.rename(folder / "original.sqlite")
+            if fault == "replacement":
+                target.path.write_bytes(original)
+            elif fault == "outside_link":
+                target.path.symlink_to(outside)
+        return proof
+
+    def observe(database, *args, **kwargs):
+        calls.append(database)
+        return connect(database.replace("mode=rw", "mode=ro"), *args, **kwargs)
+
+    monkeypatch.setattr(ExistingDatabase, "_start", inject)
+    monkeypatch.setattr(sqlite3, "connect", observe)
+    with pytest.raises(ExistingDatabaseError):
+        target.connect(writable=True, validate=lambda _: pytest.fail("read from an unverified connection"))
+    assert len(calls) == (1 if fault == "driver_readonly" else 0)
+    assert outside.read_bytes() == outside_bytes
+    if fault == "removed":
+        assert not target.path.exists()
+    if fault != "driver_readonly":
+        assert (folder / "original.sqlite").read_bytes() == original
+
+
+@pytest.mark.parametrize("fault", ["wrong_identity", "missing_table"])
+def test_n04a_independent_formal_history_rejects_invalid_bundle(tmp_path, fault):
+    import sqlite3
+    from api.web_existing_sqlite import ExistingDatabase, ExistingDatabaseError
+    from api.web_session_storage import read_formal_history
+    from mcp_tools.web_publication import initialize_publication
+
+    root = tmp_path / "sessions"
+    root.mkdir(mode=0o700)
+    storage = str(uuid.uuid4())
+    folder = root / "v1" / storage
+    folder.mkdir(parents=True, mode=0o700)
+    target = ExistingDatabase(root, "session", storage, "retail.sqlite")
+    with closing(sqlite3.connect(target.path)) as conn, conn:
+        conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT)")
+        initialize_publication(conn, storage if fault == "missing_table" else str(uuid.uuid4()))
+        if fault == "missing_table":
+            conn.execute("DROP TABLE web_published_turns")
+    before = target.path.read_bytes()
+    with pytest.raises((ExistingDatabaseError, sqlite3.OperationalError)):
+        read_formal_history(root, "session", storage, "actor")
+    assert target.path.read_bytes() == before
