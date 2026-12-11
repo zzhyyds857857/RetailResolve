@@ -97,6 +97,17 @@ def _env_text(name: str, default: str = "") -> str:
     return raw.strip() if raw.strip() else default
 
 
+def _redis_url() -> str:
+    configured = _env_text("REDIS_URL")
+    if configured:
+        return configured
+    from dotenv import dotenv_values
+
+    # Keep the original local demo default in its tracked configuration example.
+    example = dotenv_values(_PROJECT_ROOT / ".env.example", interpolate=False)
+    return example.get("REDIS_URL") or ""
+
+
 def _env_path(name: str, default: Path) -> Path:
     raw = os.getenv(name, "").strip()
     path = Path(raw).expanduser() if raw else default
@@ -430,6 +441,7 @@ class RetailRuntimeConfig:
     workflow_mode: str = "langgraph"
     checkpoint_path: Optional[Path] = None
     existing_web_bundle: Any = None
+    postgres: Any = field(default=None, repr=False)
     semantic_routing: bool = True
     semantic_model_path: Optional[Path] = None
     # 评测按供应商缓存分价结算；生产默认沿用统一单价上界。
@@ -552,9 +564,7 @@ class RetailRuntimeConfig:
             ),
             model=model,
             base_url=_env_text("ANTHROPIC_BASE_URL"),
-            redis_url=_env_text(
-                "REDIS_URL", "redis://:agentecommerce123@127.0.0.1:6380/0"
-            ),
+            redis_url=_redis_url(),
             chroma_host=_env_text("CHROMA_HOST", "127.0.0.1"),
             chroma_port=int(_env_text("CHROMA_PORT", "8002")),
             chroma_path=_env_path(
@@ -960,9 +970,16 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     material = _knowledge_material(config, use_v2) if public_knowledge is None else None
 
     bundle = config.existing_web_bundle
-    if bundle and config.workflow_mode != "langgraph":
-        raise RuntimeError("Web recovery requires the original LangGraph workflow")
-    ledger = RetailLedger(
+    postgres = config.postgres
+    if (bundle or postgres) and config.workflow_mode != "langgraph":
+        raise RuntimeError("Persisted Web sessions require the LangGraph workflow")
+    ledger_class, ledger_args = RetailLedger, {}
+    if postgres is not None:
+        from evaluation.postgres_ledger import PostgresLedger
+
+        ledger_class = PostgresLedger
+        ledger_args = {"pool": postgres.budget, "session_id": postgres.session_id}
+    ledger = ledger_class(
         path=config.ledger_path, existing_database=bundle.ledger if bundle else None,
         budget_cny=config.budget_cny,
         input_price_cny_per_mtok=config.input_price_cny_per_mtok,
@@ -970,6 +987,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         run_id=config.run_id,
         model=config.model,
         settlement_policy=config.ledger_settlement_policy,
+        **ledger_args,
     )
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if client_factory is None and not api_key:
@@ -994,10 +1012,15 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     if startup_cleanup is not None:
         startup_cleanup.push_async_callback(client.aclose)
 
-    store = RetailStore(
-        config.db_path, config.seed_path, language=config.language,
-        existing_database=bundle.store if bundle else None,
-    )
+    if postgres is not None:
+        from mcp_tools.postgres_retail_store import PostgresRetailStore
+
+        store = PostgresRetailStore(postgres.business, config.seed_path, language=config.language)
+    else:
+        store = RetailStore(
+            config.db_path, config.seed_path, language=config.language,
+            existing_database=bundle.store if bundle else None,
+        )
     language = store.language
     mcp_client = RetailMCPClient(
         db_path=config.db_path,
@@ -1012,6 +1035,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         call_timeout=config.mcp_timeout_seconds,
         stderr_log_path=config.mcp_stderr_log,
         existing_database=bundle.store if bundle else None,
+        postgres_dsn=postgres.dsn if postgres is not None else None,
     )
     memory = None
     if config.enable_memory:
@@ -1168,7 +1192,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         store=store,
         agent=agent,
         memory=memory,
-        event_log_path=str(config.event_log_path),
+        event_log_path=str(config.event_log_path) if postgres is None else None,
         case_id=config.case_id,
         run_id=ledger.run_id,
         ledger_summary=ledger.summary,
@@ -1184,7 +1208,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         workflow_mode=config.workflow_mode,
         checkpoint_path=config.checkpoint_path,
         existing_checkpoint=bundle.checkpoint if bundle else None,
-        existing_thread_id=bundle.thread_id if bundle else None,
+        existing_thread_id=postgres.thread_id if postgres is not None else bundle.thread_id if bundle else None,
+        checkpointer=postgres.saver if postgres is not None else None,
         confirmation_client=client.for_stage("confirm", count_turn=True),
         confirmation_model=config.model,
         context_engine=context_engine,

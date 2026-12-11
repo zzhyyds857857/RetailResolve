@@ -174,9 +174,9 @@ function stateSummary(table: string, row: any, t: Translate): { sub: string; pil
   }
 }
 
-export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTurn, sessionId, projected, flashSeq }: {
+export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTurn, sessionId, projected, postgres, flashSeq }: {
   snapshot: Snapshot | null; changes: Change[]; turns: number[]; viewTurn: number; onViewTurn: (n: number) => void;
-  liveTurn: number; sessionId?: string; projected?: boolean; flashSeq: number;
+  liveTurn: number; sessionId?: string; projected?: boolean; postgres?: boolean; flashSeq: number;
 }) {
   const t = useT();
   const [tab, setTab] = useState<"business" | "state">("business");
@@ -201,7 +201,7 @@ export function DbPanel({ snapshot, changes, turns, viewTurn, onViewTurn, liveTu
     <section className="col evidence-panel" id="business-evidence" aria-labelledby="business-title">
       <div className="col-h">
         <span className="panel-icon evidence-icon" aria-hidden="true">▤</span>
-        <div><h2 id="business-title">{t("database")}</h2><small>SQLite</small></div>
+        <div><h2 id="business-title">{t("database")}</h2><small>{postgres ? "PostgreSQL" : "SQLite"}</small></div>
         <div className="tabs">
           <button className={tab === "business" ? "on" : ""} aria-pressed={tab === "business"} onClick={() => setTab("business")}>{t("business")}</button>
           <button className={tab === "state" ? "on" : ""} aria-pressed={tab === "state"} onClick={() => setTab("state")}>

@@ -61,8 +61,10 @@ class RetailMCPClient:
         call_timeout: float = 30.0,
         stderr_log_path: Optional[str | Path] = None,
         existing_database=None,
+        postgres_dsn: str | None = None,
     ):
         self._existing_database = existing_database
+        self._postgres_dsn = postgres_dsn
         self.generation = str(uuid.uuid4())
         self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
@@ -104,6 +106,8 @@ class RetailMCPClient:
             env.update(RETAIL_EXISTING_WEB_ROOT=str(self._existing_database.root),
                        RETAIL_EXISTING_WEB_SESSION=self._existing_database.session_id,
                        RETAIL_EXISTING_WEB_STORAGE=self._existing_database.storage_id)
+        if self._postgres_dsn is not None:
+            env["RETAIL_POSTGRES_MCP_DSN"] = self._postgres_dsn
         return env
 
     async def start(self) -> None:
@@ -257,7 +261,7 @@ class RetailMCPClient:
                           if is_execution_attempt(name, args, [item])), None)
             permit = web.issue(name, args, op_id=op_id)
             meta["web_dispatch"] = permit
-        elif self._existing_database is not None:
+        elif self._existing_database is not None or self._postgres_dsn is not None:
             raise RetailMCPProtocolError("A recovered tool requires a Web dispatch permit")
         request = types.ClientRequest(
             types.CallToolRequest(

@@ -14,6 +14,15 @@ from agents.runtime_resources import PublicRetailResources
 from evaluation.harness import config as harness
 
 
+def test_redis_url_preserves_example_default_and_explicit_override(tmp_path, monkeypatch):
+    (tmp_path / ".env.example").write_text("REDIS_URL=redis://127.0.0.1:6380/9\n", encoding="utf-8")
+    monkeypatch.setattr(retail_runtime, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    assert retail_runtime._redis_url() == "redis://127.0.0.1:6380/9"
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6381/0")
+    assert retail_runtime._redis_url() == "redis://127.0.0.1:6381/0"
+
+
 def test_product_profiles_cover_fixed_capabilities_and_explicit_options(monkeypatch):
     lite = resolve_product_profile()
     assert (lite.name, lite.agent_mode, lite.language) == ("lite", "multi", "zh")

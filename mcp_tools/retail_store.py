@@ -1047,6 +1047,7 @@ class RetailStore:
         self,
         connection: sqlite3.Connection,
         seed_hash: str,
+        *, manage_transaction: bool = True,
     ) -> None:
         try:
             data = json.loads(self.seed_path.read_text(encoding="utf-8"))
@@ -1067,7 +1068,8 @@ class RetailStore:
         orders = data["orders"]
         products = data["products"]
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            if manage_transaction:
+                connection.execute("BEGIN IMMEDIATE")
             connection.executemany(
                 "INSERT INTO users(user_id, email_lower, first_lower, last_lower, zip, payload)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1120,12 +1122,15 @@ class RetailStore:
                 list(meta.items()),
             )
             self._verify_records(connection, users, orders, products)
-            connection.execute("COMMIT")
+            if manage_transaction:
+                connection.execute("COMMIT")
         except RetailStoreError:
-            connection.execute("ROLLBACK")
+            if manage_transaction:
+                connection.execute("ROLLBACK")
             raise
         except Exception as ex:
-            connection.execute("ROLLBACK")
+            if manage_transaction:
+                connection.execute("ROLLBACK")
             raise RetailStoreError(f"导入公开种子失败: {ex}") from ex
 
     @staticmethod
@@ -1196,9 +1201,9 @@ class RetailStore:
     ) -> sqlite3.Row:
         now = _now()
         connection.execute(
-            "INSERT OR IGNORE INTO sessions"
+            "INSERT INTO sessions"
             "(client_user_id, conv_id, retail_user_id, turn_count, created_at, updated_at)"
-            " VALUES (?, ?, NULL, 0, ?, ?)",
+            " VALUES (?, ?, NULL, 0, ?, ?) ON CONFLICT (client_user_id, conv_id) DO NOTHING",
             (client_user_id, conv_id, now, now),
         )
         row = connection.execute(
@@ -1368,10 +1373,12 @@ class RetailStore:
 
     def save_interrupted_turn(self, client_user_id, conv_id, turn, message, rows, stop):
         """Record the user and tool evidence once without publishing an assistant reply."""
+        from mcp_tools.retail_sql import event_json_text
+
         with self._tx() as connection:
             existing = connection.execute(
                 "SELECT 1 FROM retail_events WHERE client_user_id=? AND conv_id=? AND event_type='turn_interrupted'"
-                " AND json_extract(payload_json, '$.turn')=?",
+                f" AND CAST({event_json_text(connection, 'turn')} AS INTEGER)=?",
                 (client_user_id, conv_id, turn),
             ).fetchone()
             if existing:
@@ -2066,9 +2073,11 @@ class RetailStore:
         with self._tx() as connection:
             for decision in decisions:
                 connection.execute(
-                    "INSERT OR REPLACE INTO confirmation_decisions"
+                    "INSERT INTO confirmation_decisions"
                     "(client_user_id, conv_id, turn, op_id, approved, source, reason, created_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (client_user_id, conv_id, turn, op_id)"
+                    " DO UPDATE SET approved=excluded.approved, source=excluded.source,"
+                    " reason=excluded.reason, created_at=excluded.created_at",
                     (client_user_id, conv_id, int(turn), str(decision["op_id"]),
                      1 if decision.get("approved") else 0, source, str(decision.get("reason") or "")[:300], _now()))
 
@@ -2209,6 +2218,19 @@ class RetailStore:
                     "explicit confirmation in a later message, then call this tool again with identical "
                     "arguments to carry it out.")}
 
+    def _check_commit_confirmation(self, connection, actor, session_id, turn, op_id, decision):
+        # A durable decision, when present, must match the one evaluated for this turn.
+        current = connection.execute(
+            "SELECT * FROM confirmation_decisions WHERE client_user_id=? AND conv_id=? AND turn=? AND op_id=?",
+            (actor, session_id, turn, op_id),
+        ).fetchone()
+        if (dict(current) if current is not None else None) != decision:
+            raise RetailStoreError(self._t("确认记录已变化。", "The confirmation decision changed."))
+
+    def _check_preview_order_version(self, pending, order_row):
+        # SQLite's historical data stores the complete preview fingerprint.
+        pass
+
     def _execute_action(self, client_user_id: str, conv_id: str, kind: str, pending: Dict[str, Any],
                         user_message: str, turn: int) -> Dict[str, Any]:
         op_id = str(pending["op_id"])
@@ -2244,6 +2266,7 @@ class RetailStore:
                         or row["args_json"] != pending["args_json"]):
                     raise RetailStoreError(self._t("该确认已使用或待确认状态已变化",
                                                    "This confirmation was already used or its pending state changed"))
+                self._check_commit_confirmation(connection, client_user_id, conv_id, turn, op_id, decision)
                 if _LEGACY_PREVIEW_CURRENCY.search(row["display_text"] or ""):
                     raise RetailStoreError(self._t("旧预览金额单位有误，请重新展示详情并确认。",
                                                   "Review and confirm a fresh preview with the correct currency."))
@@ -2252,6 +2275,7 @@ class RetailStore:
                     raise RetailStoreError(self._t("会话绑定用户与待确认记录不一致",
                                                    "The session-bound user does not match the pending record"))
                 order_row, order, user = self._action_target(connection, kind, args, user_id)
+                self._check_preview_order_version(row, order_row)
                 self._require_pending_order_modification(kind, order)
                 self._require_distinct_exchange_items(kind, args)
                 if self._fingerprint(order, user) != row["base_fingerprint"]:
@@ -2266,9 +2290,9 @@ class RetailStore:
                     raise RetailStoreError("该确认已被使用，不能重复执行")
                 if new_order is not None:
                     written = connection.execute(
-                        "UPDATE orders SET status=?, version=version+1, payload=? WHERE order_id=? AND version=?",
+                        "UPDATE orders SET status=?, version=version+1, payload=? WHERE order_id=? AND user_id=? AND version=?",
                         (new_order["status"], json.dumps(new_order, ensure_ascii=False, sort_keys=True),
-                         new_order["order_id"], int(order_row["version"])))
+                         new_order["order_id"], user_id, int(order_row["version"])))
                     if written.rowcount != 1:
                         raise RetailStoreError(self._t("订单状态已变化，写入未生效",
                                                        "The order changed; the write did not take effect"))

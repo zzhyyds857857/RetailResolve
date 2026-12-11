@@ -54,13 +54,14 @@ def retail_thread_id(db_path: Path, actor: str, session_id: str) -> str:
 class RetailWorkflow:
     """只持久化有界状态；Request、模型上下文与工具结果留在当前调用。"""
 
-    def __init__(self, service, checkpoint_path=None, *, existing_database=None, existing_thread_id=None):
+    def __init__(self, service, checkpoint_path=None, *, existing_database=None, existing_thread_id=None, checkpointer=None):
         self.service = service
         self._existing_database = existing_database
         self._existing_thread_id = existing_thread_id
+        self._checkpointer = checkpointer
         self.path = (existing_database.path if existing_database else
                      Path(checkpoint_path or service.store.db_path.with_suffix(".checkpoints.sqlite")).resolve())
-        if self.path == service.store.db_path:
+        if checkpointer is None and self.path == service.store.db_path:
             raise ValueError("checkpoint 文件不能与业务数据库相同")
         self._call: ContextVar[dict] = ContextVar("retail_graph_call")
         self._connection = None
@@ -69,7 +70,9 @@ class RetailWorkflow:
 
     def config(self, client_user_id, conv_id):
         # 包含业务库边界，不能由外部传入任意 checkpoint id。
-        return {"configurable": {"thread_id": retail_thread_id(self.service.store.db_path, client_user_id, conv_id)}}
+        thread_id = (self._existing_thread_id if self._checkpointer is not None else
+                     retail_thread_id(self.service.store.db_path, client_user_id, conv_id))
+        return {"configurable": {"thread_id": thread_id}}
 
     async def start(self):
         async with self._start_lock:
@@ -78,7 +81,9 @@ class RetailWorkflow:
     async def _start(self):
         if self._graph is not None:
             return
-        if self._existing_database:
+        if self._checkpointer is not None:
+            saver = self._checkpointer
+        elif self._existing_database:
             from api.web_session_storage import ExistingSessionSaver
 
             async def validate(conn):
@@ -458,4 +463,4 @@ class RetailWorkflow:
         if self._connection is not None:
             await self._connection.close()
             self._connection = None
-            self._graph = None
+        self._graph = None

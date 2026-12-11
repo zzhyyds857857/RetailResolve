@@ -382,6 +382,6 @@ class WebSessionRegistry:
                              ((account_id, g) for g in grants - current))
             conn.execute(
                 """INSERT INTO web_grant_epochs (account_id,epoch) VALUES (?,1)
-                   ON CONFLICT(account_id) DO UPDATE SET epoch=epoch+1""",
+                   ON CONFLICT(account_id) DO UPDATE SET epoch=web_grant_epochs.epoch+1""",
                 (account_id,),
             )

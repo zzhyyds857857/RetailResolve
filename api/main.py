@@ -49,6 +49,8 @@ async def lifespan(_app: FastAPI):
     from agents.runtime_resources import PublicRetailResources
 
     global _retail_runtime
+    if os.getenv("RETAIL_POSTGRES_DSN"):
+        raise RuntimeError("PostgreSQL product mode is served only by api.postgres_web:app")
     print(BANNER, flush=True)
     resources = PublicRetailResources()
     runtime = None
