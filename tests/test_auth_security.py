@@ -42,6 +42,9 @@ def small_store(tmp_path, monkeypatch):
         }
     seed = tmp_path / "fixture.json"
     seed.write_text(json.dumps({"users": users, "orders": orders, "products": {}}))
+    policy = tmp_path / "policy.md"
+    policy.write_text("Offline authorization fixture.", encoding="utf-8")
+    monkeypatch.setattr(web_console, "asset_paths", lambda: (seed, policy))
     monkeypatch.setattr(retail_store, "EXPECTED_SEED_COUNTS", {"users": 2, "orders": 2, "products": 0})
 
     class FixtureStore(retail_store.RetailStore):
