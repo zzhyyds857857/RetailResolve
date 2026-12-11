@@ -174,3 +174,54 @@ def test_postgres_write_rollback_unknown_and_stale_preview(tmp_path, postgres):
     loser = stale_op if winner == valid_op else valid_op
     assert connection.execute("SELECT status FROM pending_actions WHERE op_id=%s", (loser,)).fetchone() != ("consumed",)
     assert connection.execute("SELECT version,status FROM orders WHERE order_id=%s", (ORDER,)).fetchone() == (before[0] + 1, "cancelled")
+
+
+def test_postgres_recovery_rejects_mismatched_durable_evidence(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, connection = postgres
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "hot-switch", postgres_dsn=dsn) as (base, _), closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        session_id = url.rsplit("/", 1)[1]
+        publication = turn(client, url, request)
+        [preview] = publication["previews"]
+        op_id = preview["op_id"]
+        assert client.post(url + "/open").status_code == 200
+
+        def reject_while_changed(table, column, value, session_column="session_id", key=session_id):
+            # Table and column names below are fixed test cases. Change one durable
+            # field at a time and leave the session eligible for the next check.
+            from psycopg import sql
+
+            predicate = sql.SQL(" WHERE {}=%s").format(sql.Identifier(session_column))
+            select = sql.SQL("SELECT {} FROM {}").format(sql.Identifier(column), sql.Identifier(table))
+            update = sql.SQL("UPDATE {} SET {}=%s").format(sql.Identifier(table), sql.Identifier(column))
+            previous = connection.execute(select + predicate, (key,)).fetchone()[0]
+            try:
+                assert connection.execute(update + predicate, (value, key)).rowcount == 1
+                for path, body in (("/open", None), ("/turns", {"message": confirm})):
+                    response = client.post(url + path, json=body)
+                    assert (response.status_code, response.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
+            finally:
+                connection.execute(update + predicate, (previous, key))
+            assert connection.execute("SELECT count(*) FROM action_operations").fetchone() == (0,)
+            assert connection.execute("SELECT attempt_seq FROM web_session_recovery WHERE session_id=%s",
+                                      (session_id,)).fetchone() == (1,)
+
+        changed_reply = dict(publication, reply=publication["reply"] + " [mismatched]")
+        reject_while_changed("web_published_turns", "payload", json.dumps(changed_reply))
+        reject_while_changed("web_published_turns", "manifest", "{}")
+        reject_while_changed("web_published_turns", "payload",
+                             json.dumps(dict(publication, operation_states=["unknown"])))
+        reject_while_changed("web_business_turns", "request_id", "another-request")
+        reject_while_changed("pending_actions", "args_json", "{}", "op_id", op_id)
+        reject_while_changed("web_session_recovery", "safe_evidence_digest", "0" * 64)
+        [dispatch] = connection.execute(
+            "SELECT dispatch_id FROM web_dispatches WHERE session_id=%s ORDER BY dispatch_seq LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        reject_while_changed("web_dispatches", "status", "unknown", "dispatch_id", dispatch)
+        assert client.post(url + "/open").status_code == 200
+        turn(client, url, confirm)
+        assert connection.execute("SELECT op_id FROM action_operations").fetchall() == [(op_id,)]

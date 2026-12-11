@@ -17,15 +17,17 @@ from starlette.staticfiles import StaticFiles
 
 from agents.retail_runtime import start_product_runtime
 from api.auth import build_auth_router
+from api.postgres_recovery import terminal_digest, verify_checkpoint
 from api.postgres_storage import PostgresAuth, PostgresSessions
 from api.web_console import (
     SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
 )
 from api.web_security import project_business
 from api.web_turn_evidence import EvidenceError
-from core.retail_web_attempt import WebAttempt, fingerprint
+from core.retail_web_attempt import WebAttempt
 from mcp_tools.postgres_connection import RetailPostgresConnection, pool_for
 from mcp_tools.postgres_retail_store import PostgresRetailStore
+from mcp_tools.retail_domain import DomainError
 from mcp_tools.web_publication import read_publications
 
 
@@ -108,18 +110,15 @@ class PostgresSessionManager(SessionManager):
         return await super().open(principal, session_id, registry)
 
     async def _verify_anchor(self, runtime, registration, actor, registry):
-        if registration.access.recovery_state != "clean":
+        if registration.access.recovery_state != "clean" or registration.recipe_version != 1:
             raise EvidenceError("The previous attempt requires review")
         session_id = registration.access.session_id
         workflow = runtime.service.workflow
         snapshot = await workflow._graph.aget_state(workflow.config(actor, session_id))
-        checkpoint = (snapshot.config or {}).get("configurable", {}).get("checkpoint_id")
-        anchor = registration.anchor
-        if (checkpoint != anchor.checkpoint_id
-                or runtime.store.current_turn(actor, session_id) != (anchor.business_turn or 0)
-                or runtime.ledger.summary()["unfinished_reservations"]
-                or (checkpoint is not None and runtime.store.web_publication(actor, session_id, anchor.business_turn) is None)):
-            raise EvidenceError("The persisted session does not match its last completed attempt")
+        try:
+            verify_checkpoint(runtime, snapshot, registration, actor)
+        except (DomainError, Error, TypeError, ValueError) as exc:
+            raise EvidenceError("Unable to verify the persisted PostgreSQL session") from exc
         return snapshot
 
     async def _own_recovery(self, registry, opening, principal):
@@ -202,13 +201,9 @@ class PostgresSessionManager(SessionManager):
         snapshot = await workflow._graph.aget_state(config)
         checkpoint = (snapshot.config or {}).get("configurable", {}).get("checkpoint_id")
         previous = (before.config or {}).get("configurable", {}).get("checkpoint_id")
-        publication = session.runtime.store.web_publication(binding.actor, binding.session_id, binding.business_turn)
-        if (web.graph_fail or web.mcp_uncertain or not checkpoint or checkpoint == previous or publication is None
-                or snapshot.values.get("web_attempt") != binding.graph()
-                or snapshot.next not in ((), ("wait_user",))
-                or session.runtime.ledger.summary()["unfinished_reservations"]):
+        if web.graph_fail or web.mcp_uncertain or not checkpoint or checkpoint == previous:
             raise EvidenceError("The PostgreSQL turn is incomplete and requires review")
-        digest = fingerprint([binding.graph(), checkpoint, publication])
+        digest = terminal_digest(session.runtime, snapshot, binding, checkpoint)
         if not web.registry.anchor(web.attempt, checkpoint_id=checkpoint, business_turn=binding.business_turn,
                                    digest=digest):
             raise EvidenceError("The admitted PostgreSQL attempt could not commit its terminal state")
