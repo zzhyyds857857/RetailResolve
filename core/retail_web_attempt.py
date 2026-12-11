@@ -46,8 +46,11 @@ class WebAttempt:
     checkpointer_ids: list = field(default_factory=list)
 
     def issue(self, action: str, payload, *, op_id: str | None = None):
-        if self.closed or self.binding is None:
+        if self.closed:
+            self.registry.require(self.principal, self.attempt.session_id)
             raise RuntimeError("The current Web attempt cannot dispatch")
+        if self.binding is None:
+            raise RuntimeError("Web dispatch requires a bound business turn")
         self.dispatch_seq += 1
         seq = self.dispatch_seq
         signature = fingerprint(payload)

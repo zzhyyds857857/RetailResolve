@@ -705,3 +705,78 @@ sqlite3.connect = connect
             assert runtime.store.current_turn(live.client_id, session_id) == 1
 
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["cancel-waiter", "failed-start"])
+def test_n04b_cold_open_waiters_and_cleanup(web_mcp_runtime, authorize_http, monkeypatch, fail):
+    from agents import retail_runtime
+    from mcp_tools.retail_client import RetailMCPClient
+
+    manager, _, processes = web_mcp_runtime
+    manager.recovery_enabled = True
+    app = web_console.create_app(manager)
+    original_start = retail_runtime.start_product_runtime
+    original_mcp_start = RetailMCPClient.start
+
+    async def scenario():
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            authorize_http(client, app, "sofia_li_9219")
+            created = await client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
+            assert created.status_code == 200, created.text
+            session_id = created.json()["id"]
+            url = f"/api/web/sessions/{session_id}"
+            assert (await client.post(url + "/release")).status_code == 204
+            assert len(processes) == 1 and processes[0].returncode == 0
+            began, proceed = asyncio.Event(), asyncio.Event()
+
+            async def pause_start(config, resources):
+                assert config.existing_web_bundle is not None
+                began.set()
+                await proceed.wait()
+                return await original_start(config, resources)
+
+            async def fail_spawned_mcp(mcp):
+                await original_mcp_start(mcp)
+                if mcp._existing_database is not None:
+                    raise RuntimeError("scripted startup failure after the original MCP process started")
+
+            monkeypatch.setattr(retail_runtime, "start_product_runtime", pause_start)
+            if fail:
+                monkeypatch.setattr(RetailMCPClient, "start", fail_spawned_mcp)
+            first = asyncio.create_task(client.post(url + "/open"))
+            await asyncio.wait_for(began.wait(), 5)
+            second = asyncio.create_task(client.post(url + "/open"))
+            try:
+                async with asyncio.timeout(5):
+                    while len(manager._opening[session_id].waiters) != 2:
+                        await asyncio.sleep(0)
+                owner = manager._opening[session_id].owner
+                if not fail:
+                    first.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await first
+                    assert not owner.done()
+                proceed.set()
+                later = await asyncio.wait_for(second, 45)
+                if fail:
+                    earlier = await asyncio.wait_for(first, 45)
+                    assert earlier.status_code == later.status_code == 409
+                    await asyncio.wait_for(asyncio.shield(owner), 20)
+                    assert not manager.sessions and not manager._opening and not manager._closing
+                    assert len(processes) == 2 and processes[-1].returncode is not None
+                    monkeypatch.setattr(RetailMCPClient, "start", original_mcp_start)
+                    retried = await client.post(url + "/open")
+                    assert retried.status_code == 200, retried.text
+                else:
+                    assert later.status_code == 200, later.text
+                    assert manager.get(session_id).owner is owner
+                assert len(processes) == (3 if fail else 2)
+            finally:
+                proceed.set()
+                await asyncio.gather(first, second, return_exceptions=True)
+        assert all(process.returncode is not None for process in processes)
+
+    asyncio.run(scenario())
