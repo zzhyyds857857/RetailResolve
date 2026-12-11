@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { api, type ReplayItem, type Scenario, type StoredSession } from "./api";
+import { ApiError, api, type ReplayItem, type Scenario, type StoredSession } from "./api";
 import { LangContext, type Lang, turnLabel, useT } from "./i18n";
 import { countKinds, emptyState, pendingActions, reducer, type GraphSpec, type LiveEvent, type PendingAction } from "./model";
 import { ChatPanel } from "./components/ChatPanel";
@@ -243,14 +243,12 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function signOut() {
-    if (inFlight.current) return;
+    if (inFlight.current || authPending) return;
+    inFlight.current = true;
     setAuthPending(true);
     try {
-      if (sessionRef.current) await api.releaseSession(sessionRef.current).catch(() => undefined);
       await api.logout();
-    } catch (error) {
-      setToast(String(error));
-    } finally {
+      setToast("");
       setAccount(null);
       sessionRef.current = null;
       setStoredSessions([]);
@@ -259,16 +257,18 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       setReplayKey("");
       clearReplay();
       reset();
+    } catch {
+      setToast(lang === "zh" ? "\u672a\u786e\u8ba4\u9000\u51fa\uff0c\u8bf7\u91cd\u8bd5\u3002" : "Sign-out could not be confirmed. Try again.");
+    } finally {
+      inFlight.current = false;
       setAuthPending(false);
     }
   }
 
-  function closeLive() {
-    const id = sessionRef.current;
+  function clearLiveSelection() {
     sessionRef.current = null;
     setViewStatus("ready");
     setPublishedPreviews({});
-    if (id) void api.releaseSession(id).catch(() => undefined);
   }
 
   async function openStored(row: StoredSession) {
@@ -276,26 +276,20 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     inFlight.current = true;
     setStarting(true);
     setToast("");
-    let opened: Awaited<ReturnType<typeof api.openSession>> | null = null;
     try {
-      const previous = sessionRef.current;
-      if (previous && previous !== row.id) {
-        await api.releaseSession(previous);
-        sessionRef.current = null;
-        setViewStatus("readonly");
-        reset();
-      }
+      let opened: Awaited<ReturnType<typeof api.openSession>> | null = null;
       let status: "ready" | "readonly" | "review_required" = "readonly";
-      if (!row.archived && row.state === "ready") {
+      if (!row.archived && row.state !== "legacy_readonly") {
         try {
           opened = await api.openSession(row.id);
           status = "ready";
         } catch (error) {
-          if (!String(error).includes("409 ")) throw error;
-          status = String(error).includes("REVIEW_REQUIRED") ? "review_required" : "readonly";
+          if (!(error instanceof ApiError) || error.status !== 409) throw error;
+          if (error.detail === "SESSION_REVIEW_REQUIRED") status = "review_required";
+          else if (error.detail !== "SESSION_RECOVERY_DISABLED" && error.detail !== "SESSION_RECOVERY_UNAVAILABLE") {
+            throw error;
+          }
         }
-      } else if (row.state === "review_required") {
-        status = "review_required";
       }
       const history = await api.history(row.id);
       const session = opened ?? { ...row, graph: await api.graph(row.mode) };
@@ -308,7 +302,6 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       setPinnedSnap(null);
       rawDispatch({ type: "session", session, snapshot, history });
     } catch (error) {
-      if (opened && sessionRef.current !== opened.id) await api.releaseSession(opened.id).catch(() => undefined);
       setToast(String(error));
     } finally {
       setStarting(false);
@@ -389,7 +382,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     clearReplay();
     setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
     if (next === "replay") {
-      closeLive();
+      clearLiveSelection();
       setReplayKey("");
       setShowReplayFallback(false);
       setReplays([]);
@@ -401,7 +394,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
 
   function newSession(mode: string = agentMode) {
     if (inFlight.current) return;
-    closeLive(); reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
+    clearLiveSelection(); reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
     setAgentMode(mode); writePref("ow.mode", mode);
   }
 

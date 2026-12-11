@@ -44,6 +44,17 @@ export interface ReplayItem {
   metadata?: ReplayMetadata;
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+
+  constructor(status: number, detail: string) {
+    super(status + " " + detail);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let detail = res.statusText;
@@ -52,7 +63,7 @@ async function json<T>(res: Response): Promise<T> {
     } catch {
       /* 保留状态文本 */
     }
-    throw new Error(`${res.status} ${detail}`);
+    throw new ApiError(res.status, detail);
   }
   return res.json() as Promise<T>;
 }
@@ -82,8 +93,16 @@ export const api = {
     return currentAccount();
   },
   async logout(): Promise<void> {
-    const response = await fetch("/api/web/auth/logout", { method: "POST", headers: writeHeaders() });
-    if (!response.ok) await json(response);
+    try {
+      const response = await fetch("/api/web/auth/logout", {
+        method: "POST", headers: writeHeaders(), redirect: "error",
+      });
+      if (!response.ok) await json(response);
+      if (response.status !== 204) throw new Error("Logout was not confirmed");
+    } catch (error) {
+      const current = await fetch("/api/web/auth/me", { cache: "no-store", redirect: "error" });
+      if (current.status !== 401) throw error;
+    }
     csrf = "";
   },
   scenarios: (language: Lang) => fetch("/api/web/scenarios?language=" + language)
@@ -179,12 +198,6 @@ export const api = {
   openSession: (id: string) => fetch("/api/web/sessions/" + encodeURIComponent(id) + "/open", {
     method: "POST", headers: writeHeaders(),
   }).then(json<SessionInfo & { snapshot: Snapshot; waiting_confirmation: boolean }>),
-  async releaseSession(id: string) {
-    const response = await fetch("/api/web/sessions/" + encodeURIComponent(id) + "/release", {
-      method: "POST", headers: writeHeaders(),
-    });
-    if (!response.ok) await json(response);
-  },
   archiveSession: (id: string) => fetch("/api/web/sessions/" + encodeURIComponent(id) + "/archive", {
     method: "POST", headers: writeHeaders(),
   }).then(json<{ closed: string }>),

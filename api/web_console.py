@@ -587,31 +587,46 @@ class SessionManager:
                     logger.exception("关闭会话 %s 运行时失败", session_id)
 
     async def open(self, principal: AuthPrincipal, session_id: str, registry: WebSessionRegistry) -> WebSession:
-        if not self.recovery_enabled:
-            raise HTTPException(409, "SESSION_RECOVERY_DISABLED")
         waiter = object()
         async with self._create_lock:
             registration = registry.recovery_registration(principal, session_id)
+            session = self.sessions.get(session_id)
+            if session_id in self._closing or (session is not None and session.lock.locked()):
+                raise HTTPException(409, "SESSION_BUSY")
             if registration.access.recovery_state != "clean":
                 raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
-            if session_id in self._closing:
-                raise HTTPException(409, "SESSION_BUSY")
-            session = self.sessions.get(session_id)
             if session is not None:
-                if session.lock.locked():
+                if session.close_requested.is_set() or session.owner.done() or session.owner.cancelling():
+                    raise HTTPException(409, "SESSION_BUSY")
+                if session.storage_id != registration.access.storage_id or session.client_id != principal.business_actor:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                await session.lock.acquire()
+            else:
+                if not self.recovery_enabled:
+                    raise HTTPException(409, "SESSION_RECOVERY_DISABLED")
+                opening = self._opening.get(session_id)
+                if opening is None:
+                    if len(self.sessions) + len(self._opening) + len(self._creating) + len(self._closing) >= MAX_SESSIONS:
+                        raise HTTPException(429, "Web session capacity reached")
+                    opening = OpeningSession(registration, asyncio.get_running_loop().create_future())
+                    self._opening[session_id] = opening
+                    opening.owner = asyncio.create_task(self._own_recovery(registry, opening, principal),
+                                                        name=f"web-recovery:{session_id}")
+                if opening.registration != registration:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                opening.waiters[waiter] = principal
+        if session is not None:
+            try:
+                await safe_anchor(session.runtime, registration, session.client_id, registry)
+                if registry.recovery_registration(principal, session_id) != registration:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                if self.sessions.get(session_id) is not session or session.close_requested.is_set():
                     raise HTTPException(409, "SESSION_BUSY")
                 return session
-            opening = self._opening.get(session_id)
-            if opening is None:
-                if len(self.sessions) + len(self._opening) + len(self._creating) + len(self._closing) >= MAX_SESSIONS:
-                    raise HTTPException(429, "Web session capacity reached")
-                opening = OpeningSession(registration, asyncio.get_running_loop().create_future())
-                self._opening[session_id] = opening
-                opening.owner = asyncio.create_task(self._own_recovery(registry, opening, principal),
-                                                    name=f"web-recovery:{session_id}")
-            if opening.registration != registration:
-                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
-            opening.waiters[waiter] = principal
+            except (EvidenceError, OSError, sqlite3.Error) as exc:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
+            finally:
+                session.lock.release()
         try:
             session = await asyncio.shield(opening.ready)
             if registry.recovery_registration(principal, session_id) != registration:

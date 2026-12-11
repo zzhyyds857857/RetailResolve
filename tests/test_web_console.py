@@ -708,6 +708,39 @@ sqlite3.connect = connect
 
 
 
+def test_hot_open_rejects_busy_and_dirty_sessions(web_mcp_runtime, authorize_http, monkeypatch):
+    monkeypatch.delenv("ORDERWEAVE_WEB_RECOVERY", raising=False)
+    manager, _, processes = web_mcp_runtime
+    app = web_console.create_app(manager)
+
+    async def scenario():
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            authorize_http(client, app, "sofia_li_9219")
+            created = await client.post("/api/web/sessions", json={"mode": "single", "language": "en"})
+            assert created.status_code == 200, created.text
+            session_id = created.json()["id"]
+            url = f"/api/web/sessions/{session_id}/open"
+            opened = await client.post(url)
+            assert opened.status_code == 200, opened.text
+            assert not manager.recovery_enabled
+
+            auth = app.state.auth
+            token = client.headers["Authorization"].removeprefix("Bearer ")
+            principal = auth.authenticate(token, "bearer")
+            registry = web_console.WebSessionRegistry(auth)
+            async with manager.get(session_id).lock:
+                registry.admit(principal, registry.recovery_registration(principal, session_id))
+                busy = await client.post(url)
+                assert (busy.status_code, busy.json()["detail"]) == (409, "SESSION_BUSY")
+            dirty = await client.post(url)
+            assert (dirty.status_code, dirty.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
+            assert len(processes) == 1
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("fail", [False, True], ids=["cancel-waiter", "failed-start"])
 def test_n04b_cold_open_waiters_and_cleanup(web_mcp_runtime, authorize_http, monkeypatch, fail):
     from agents import retail_runtime

@@ -37,10 +37,17 @@ def serve(fd, root, phase):
 
     request, _, _ = web_console.SCENARIO_MESSAGES_ZH["cancel"]
     cancel = ("cancel_pending_order", {"order_id": ORDER, "reason": "ordered by mistake"})
-    plan_tools = deque([
+    preview_tools = [
         ("find_user_id_by_name_zip", {"first_name": "Ivan", "last_name": "Santos", "zip_code": "75277"}),
         ("get_order_details", {"order_id": ORDER}), ("load_skill", {"name": cancel[0]}), cancel,
-    ] if phase == "preview" else [cancel, None, cancel] if phase == "confirm" or phase in FAULTS else [])
+    ]
+    confirm_tools = [cancel, None, cancel]
+    if phase == "hot-switch":
+        plan_tools = deque(preview_tools + [None] + confirm_tools)
+    elif phase == "preview":
+        plan_tools = deque(preview_tools)
+    else:
+        plan_tools = deque(confirm_tools if phase == "confirm" or phase in FAULTS else [])
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -61,7 +68,8 @@ def serve(fd, root, phase):
             block = None
             if stage == "plan":
                 ops = {"add": [], "drop": [], "link": []}
-                if phase == "preview":
+                latest = json.loads(kwargs["messages"][-1]["content"])["latest_customer_message"]
+                if phase == "preview" or (phase == "hot-switch" and latest == request):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
@@ -186,7 +194,7 @@ def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="m
         LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false", ORDERWEAVE_WEB_RECOVERY="1",
         RETAIL_SEMANTIC_ROUTING="false",
     )
-    if phase == "config-rollback":
+    if phase in {"config-rollback", "hot-switch"}:
         env["ORDERWEAVE_WEB_RECOVERY"] = "0"
     env["RETAIL_RUNTIME_PROFILE"] = profile
     env["RETAIL_AGENT_MODE"] = mode
@@ -252,6 +260,60 @@ def turn(client, url, message, *, review=False):
         return None
     assert end["type"] == "turn_end" and not end.get("review_required"), end
     return end["published_turn"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and a real Web process")
+def test_hot_session_switch_preserves_preview_with_cold_recovery_disabled(tmp_path):
+    from api.auth import AuthService
+    from api.web_console import SCENARIO_MESSAGES_ZH
+    from evaluation.harness import config
+
+    if not config.SEED_PATH.is_file() or not config.POLICY_PATH.is_file():
+        pytest.skip("requires the locked local retail seed and policy")
+    owner = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))["orders"][ORDER]["user_id"]
+    auth = AuthService(tmp_path / "auth.sqlite")
+    auth.initialize()
+    auth.create_account("hot-owner", PASSWORD, "customer", [owner])
+    auth.create_account("other-owner", PASSWORD, "customer", ["sofia_li_9219"])
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "hot-switch", expected_children=2) as (base, _), closing(
+        login(base, "hot-owner")
+    ) as client, closing(login(base, "other-owner")) as other:
+        def create_session():
+            response = client.post("/sessions", json={"mode": "multi", "language": "zh"})
+            assert response.status_code == 200, response.text
+            return response.json()["id"]
+
+        session_id = create_session()
+        url = f"/sessions/{session_id}"
+        original = turn(client, url, request)
+        preview, = original["previews"]
+        op_id = preview["op_id"]
+        storage, thread, checkpoint = query(
+            tmp_path / "auth.sqlite",
+            "SELECT storage_id,thread_id,safe_checkpoint_id FROM web_session_recovery WHERE session_id=?",
+            (session_id,),
+        )[0]
+        folder = tmp_path / "sessions" / "v1" / storage
+        second = f"/sessions/{create_session()}"
+        assert client.post(second + "/open").status_code == 200
+        assert client.get(second + "/history").json()["items"] == []
+        assert other.post(url + "/open").status_code == 404
+        opened = client.post(url + "/open")
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["snapshot"]["state"]["pending_actions"][op_id]["status"] == "displayed"
+        assert opened.json()["waiting_confirmation"]
+        assert client.get(url + "/history").json()["items"] == [original]
+        graph = folder / "checkpoints.sqlite"
+        assert query(graph, "SELECT DISTINCT thread_id FROM checkpoints") == [(thread,)]
+        assert query(graph, "SELECT max(checkpoint_id) FROM checkpoints") == [(checkpoint,)]
+        turn(client, url, confirm)
+        store = folder / "retail.sqlite"
+        assert query(store, "SELECT op_id FROM action_operations") == [(op_id,)]
+        assert client.post(url + "/release").status_code == 204
+        assert client.post(url + "/open").json()["detail"] == "SESSION_RECOVERY_DISABLED"
+        assert client.post(second + "/archive").status_code == 200
+        assert client.post(second + "/open").status_code == 404
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and real process exit evidence")
