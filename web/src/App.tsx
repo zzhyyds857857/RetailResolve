@@ -243,6 +243,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function signOut() {
+    if (inFlight.current) return;
     setAuthPending(true);
     try {
       if (sessionRef.current) await api.releaseSession(sessionRef.current).catch(() => undefined);
@@ -275,19 +276,20 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
     inFlight.current = true;
     setStarting(true);
     setToast("");
+    let opened: Awaited<ReturnType<typeof api.openSession>> | null = null;
     try {
       const previous = sessionRef.current;
       if (previous && previous !== row.id) {
         await api.releaseSession(previous);
         sessionRef.current = null;
+        setViewStatus("readonly");
+        reset();
       }
-      let opened: Awaited<ReturnType<typeof api.openSession>> | null = null;
       let status: "ready" | "readonly" | "review_required" = "readonly";
       if (!row.archived && row.state === "ready") {
         try {
           opened = await api.openSession(row.id);
           status = "ready";
-          sessionRef.current = row.id;
         } catch (error) {
           if (!String(error).includes("409 ")) throw error;
           status = String(error).includes("REVIEW_REQUIRED") ? "review_required" : "readonly";
@@ -299,12 +301,14 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       const session = opened ?? { ...row, graph: await api.graph(row.mode) };
       const snapshot = opened?.snapshot ?? { bound_user: null, business: {}, state: {} };
       setPublishedPreviews(Object.fromEntries(history.flatMap((item) => item.previews).map((item) => [item.op_id, item])));
+      sessionRef.current = opened?.id ?? null;
       setViewStatus(status);
       setScenario(null);
       setPinnedTurn(null);
       setPinnedSnap(null);
       rawDispatch({ type: "session", session, snapshot, history });
     } catch (error) {
+      if (opened && sessionRef.current !== opened.id) await api.releaseSession(opened.id).catch(() => undefined);
       setToast(String(error));
     } finally {
       setStarting(false);
@@ -370,6 +374,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       });
     } catch (e) {
       const error = String(e);
+      if (error.includes("SESSION_REVIEW_REQUIRED")) setViewStatus("review_required");
       rawDispatch({ type: "interrupted", error });
       setToast(error);
     } finally {
@@ -603,7 +608,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           </span>}
         </div>
       )}
-      {account && <button className="btn" type="button" disabled={busy || authPending}
+      {account && <button className="btn" type="button" disabled={busy || starting || authPending}
         onClick={() => void signOut()}>{lang === "zh" ? "退出登录" : "Sign out"}</button>}
       {source === "live" && !account && (
         <form className="composer" onSubmit={(event) => { event.preventDefault(); void signIn(); }}>
