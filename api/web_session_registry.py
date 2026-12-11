@@ -82,6 +82,47 @@ class SessionAccess:
     updated_at: int | None
 
 
+@dataclass(frozen=True)
+class SafeAnchor:
+    attempt_id: str | None
+    attempt_seq: int | None
+    checkpoint_id: str | None
+    previous_checkpoint_id: str | None
+    business_turn: int | None
+    evidence_version: int | None
+    evidence_digest: str | None
+
+
+@dataclass(frozen=True)
+class RecoveryRegistration:
+    access: SessionAccess
+    attempt_seq: int
+    thread_id: str
+    recipe_version: int
+    recipe_fingerprint: str
+    anchor: SafeAnchor
+
+
+@dataclass(frozen=True)
+class Attempt:
+    session_id: str
+    attempt_id: str
+    attempt_seq: int
+    thread_id: str
+    anchor: SafeAnchor
+
+
+def _anchor(row: sqlite3.Row) -> SafeAnchor:
+    return SafeAnchor(row["safe_attempt_id"], row["safe_attempt_seq"], row["safe_checkpoint_id"],
+                      row["safe_previous_checkpoint_id"], row["safe_business_turn"],
+                      row["safe_evidence_version"], row["safe_evidence_digest"])
+
+
+def _registration(row: sqlite3.Row) -> RecoveryRegistration:
+    return RecoveryRegistration(_access(row), row["attempt_seq"], row["thread_id"], row["recipe_version"],
+                                row["recipe_fingerprint"], _anchor(row))
+
+
 def _access(row: sqlite3.Row) -> SessionAccess:
     return SessionAccess(
         row["session_id"], row["storage_id"], bool(row["closed"]),
@@ -219,6 +260,96 @@ class WebSessionRegistry:
             )
             if changed.rowcount != 1:
                 raise RuntimeError("Unexpected Web session initialization state")
+
+    def recovery_registration(self, principal: AuthPrincipal, session_id: str) -> RecoveryRegistration:
+        with self._transaction() as conn:
+            row = self._owned(conn, principal, session_id)
+            if row["storage_id"] is None or row["init_state"] != "ready":
+                raise HTTPException(409, "SESSION_RECOVERY_UNAVAILABLE")
+            return _registration(row)
+
+    def admit(self, principal: AuthPrincipal, verified: RecoveryRegistration) -> Attempt:
+        session_id = verified.access.session_id
+        with self._transaction(write=True) as conn:
+            row = self._owned(conn, principal, session_id)
+            if row["recovery_state"] != "clean" or _registration(row) != verified:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            attempt_id = str(uuid.uuid4())
+            seq = row["attempt_seq"] + 1
+            result = conn.execute(
+                """UPDATE web_session_recovery SET recovery_state='dirty', attempt_id=?, attempt_seq=?, updated_at=?
+                   WHERE session_id=? AND recovery_state='clean' AND attempt_seq=?""",
+                (attempt_id, seq, time.time_ns() // 1_000_000, session_id, row["attempt_seq"]),
+            )
+            if result.rowcount != 1:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            return Attempt(session_id, attempt_id, seq, row["thread_id"], verified.anchor)
+
+    def issue_dispatch(self, principal: AuthPrincipal, attempt: Attempt, generation: str, seq: int,
+                       action: str, fingerprint: str, op_id: str | None = None) -> str:
+        dispatch_id = str(uuid.uuid4())
+        with self._transaction(write=True) as conn:
+            row = self._owned(conn, principal, attempt.session_id)
+            if (row["recovery_state"], row["attempt_id"], row["attempt_seq"]) != (
+                "dirty", attempt.attempt_id, attempt.attempt_seq,
+            ):
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            conn.execute(
+                """INSERT INTO web_dispatches VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
+                (dispatch_id, attempt.session_id, attempt.attempt_id, seq, principal.account_id,
+                 principal.auth_session_id, self.auth._grant_hash(principal), row["registered_grant_epoch"],
+                 generation, action, fingerprint, op_id, time.time_ns() // 1_000_000),
+            )
+        return dispatch_id
+
+    def complete_dispatch(self, attempt: Attempt, dispatch_id: str, status: str) -> None:
+        if status not in {"executed", "not_executed", "unknown"}:
+            raise ValueError("Invalid dispatch outcome")
+        with self._transaction(write=True) as conn:
+            current = conn.execute(
+                "SELECT attempt_id,attempt_seq,recovery_state FROM web_session_recovery WHERE session_id=?",
+                (attempt.session_id,),
+            ).fetchone()
+            if current is None or tuple(current) != (attempt.attempt_id, attempt.attempt_seq, "dirty"):
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            changed = conn.execute(
+                """UPDATE web_dispatches SET status=? WHERE dispatch_id=? AND session_id=?
+                   AND attempt_id=? AND status='pending'""",
+                (status, dispatch_id, attempt.session_id, attempt.attempt_id),
+            )
+            if changed.rowcount != 1:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+
+    def dispatch_evidence(self, session_id: str, attempt_id: str) -> list[tuple]:
+        with self._transaction() as conn:
+            return [tuple(row) for row in conn.execute(
+                """SELECT dispatch_id,dispatch_seq,generation,action,fingerprint,op_id,status
+                   FROM web_dispatches WHERE session_id=? AND attempt_id=? ORDER BY dispatch_seq""",
+                (session_id, attempt_id),
+            )]
+
+    def anchor(self, attempt: Attempt, *, checkpoint_id: str, business_turn: int, digest: str) -> bool:
+        with self._transaction(write=True) as conn:
+            row = conn.execute("SELECT * FROM web_session_recovery WHERE session_id=?", (attempt.session_id,)).fetchone()
+            if (row is None or row["recovery_state"] != "dirty" or row["attempt_id"] != attempt.attempt_id
+                    or row["attempt_seq"] != attempt.attempt_seq or _anchor(row) != attempt.anchor):
+                return False
+            unresolved = conn.execute(
+                """SELECT 1 FROM web_dispatches WHERE session_id=? AND attempt_id=?
+                   AND status IN ('pending','unknown') LIMIT 1""", (attempt.session_id, attempt.attempt_id),
+            ).fetchone()
+            if unresolved:
+                return False
+            changed = conn.execute(
+                """UPDATE web_session_recovery SET recovery_state='clean',safe_attempt_id=?,safe_attempt_seq=?,
+                   safe_checkpoint_id=?,safe_previous_checkpoint_id=?, safe_business_turn=?,
+                   safe_evidence_version=1,safe_evidence_digest=?,updated_at=?
+                   WHERE session_id=? AND recovery_state='dirty' AND attempt_id=? AND attempt_seq=?""",
+                (attempt.attempt_id, attempt.attempt_seq, checkpoint_id, attempt.anchor.checkpoint_id,
+                 business_turn, digest, time.time_ns() // 1_000_000,
+                 attempt.session_id, attempt.attempt_id, attempt.attempt_seq),
+            )
+            return changed.rowcount == 1
 
     def archive(self, principal: AuthPrincipal, session_id: str, *, busy: bool) -> None:
         with self._transaction(write=True) as conn:

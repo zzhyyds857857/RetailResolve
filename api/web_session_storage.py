@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import aiosqlite
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
+from agents.web_checkpoint_evidence import AttemptTrackingSaver
 from api.web_existing_sqlite import ExistingDatabase
 from api.web_recordings import RecordingUnavailable
 from mcp_tools.web_publication import read_publications
@@ -60,7 +61,7 @@ async def initialize_checkpoint(path: Path, storage_id: str, thread_id: str) -> 
         await conn.commit()
 
 
-class ExistingSessionSaver(AsyncSqliteSaver):
+class ExistingSessionSaver(AttemptTrackingSaver):
     """Use the original Saver writes with read-only setup validation."""
 
     def __init__(self, conn, storage_id: str, thread_id: str):

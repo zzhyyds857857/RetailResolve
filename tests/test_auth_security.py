@@ -147,6 +147,12 @@ def web_app(tmp_path, small_store, monkeypatch):
 
     manager = web_console.SessionManager(tmp_path / "recordings", runtime_factory=factory)
     monkeypatch.setattr(manager, "template_for", template)
+
+    async def admit_offline_turn(session, principal, registry):
+        registry.require(principal, session.id)
+        return None, None
+
+    monkeypatch.setattr(web_console, "admit_turn", admit_offline_turn)
     return web_console.create_app(manager), manager
 
 

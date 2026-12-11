@@ -284,6 +284,99 @@ def test_n04a_existing_open_rejects_untrusted_sidecars(tmp_path, sidecar):
     assert decoy.read_bytes() == b"foreign"
 
 
+
+def test_web_attempt_dispatch_and_final_cas_remain_separate_from_credentials(tmp_path):
+    auth, _, principal = _identity(tmp_path)
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    _register(registry, principal)
+    registry.mark_ready(principal, "session")
+    clean = registry.recovery_registration(principal, "session")
+    attempt = registry.admit(principal, clean)
+    assert registry.recovery_registration(principal, "session").access.recovery_state == "dirty"
+    ticket = registry.issue_dispatch(principal, attempt, "gen", 1, "read", "call")
+    auth.revoke(principal.auth_session_id)
+    with pytest.raises(HTTPException) as denied:
+        registry.issue_dispatch(principal, attempt, "gen", 2, "write", "next")
+    assert denied.value.status_code == 401
+    assert not registry.anchor(attempt, checkpoint_id="root", business_turn=1, digest="evidence")
+    registry.complete_dispatch(attempt, ticket, "executed")
+    assert registry.anchor(attempt, checkpoint_id="root", business_turn=1, digest="evidence")
+    assert not registry.anchor(attempt, checkpoint_id="new", business_turn=1, digest="other")
+    with closing(auth._connect()) as conn:
+        assert tuple(conn.execute(
+            "SELECT recovery_state,safe_attempt_id,safe_checkpoint_id FROM web_session_recovery",
+        ).fetchone()) == ("clean", attempt.attempt_id, "root")
+
+
+def test_web_unknown_dispatch_and_wrong_prior_anchor_cannot_clean_attempt(tmp_path):
+    from dataclasses import replace
+
+    auth, _, principal = _identity(tmp_path)
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    _register(registry, principal)
+    registry.mark_ready(principal, "session")
+    registration = registry.recovery_registration(principal, "session")
+    attempt = registry.admit(principal, registration)
+    bad = replace(attempt, anchor=replace(attempt.anchor, checkpoint_id="foreign"))
+    assert not registry.anchor(bad, checkpoint_id="root", business_turn=1, digest="evidence")
+    ticket = registry.issue_dispatch(principal, attempt, "gen", 1, "write", "call", "original-op")
+    registry.complete_dispatch(attempt, ticket, "unknown")
+    assert not registry.anchor(attempt, checkpoint_id="root", business_turn=1, digest="evidence")
+    assert registry.recovery_registration(principal, "session").access.recovery_state == "dirty"
+
+
+
+def test_web_scripted_model_timeout_leaves_original_reservation_lookup(tmp_path):
+    from types import SimpleNamespace
+    from api.web_session_storage import initialize_ledger
+    from core.retail_web_attempt import Binding, WebAttempt, current_attempt
+    from evaluation.retail_ledger import BudgetedClient, RetailLedger
+
+    auth, _, principal = _identity(tmp_path)
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    _register(registry, principal)
+    registry.mark_ready(principal, "session")
+    attempt = registry.admit(principal, registry.recovery_registration(principal, "session"))
+    holder = WebAttempt(registry, principal, attempt, "gen")
+    holder.binding = Binding(attempt.attempt_id, attempt.attempt_seq, principal.business_actor,
+                             attempt.session_id, attempt.thread_id, holder.request_id, 1)
+    path = tmp_path / "ledger.sqlite"
+    ledger = RetailLedger(path=path, budget_cny=1, input_price_cny_per_mtok=2,
+                          output_price_cny_per_mtok=8, model="scripted", run_id="web-session")
+    initialize_ledger(path, "web-session")
+    calls = []
+
+    async def timeout(**request):
+        calls.append(request)
+        raise TimeoutError("test-only transport")
+
+    client = BudgetedClient(SimpleNamespace(messages=SimpleNamespace(create=timeout)), ledger, "script")
+    body = {"model": "scripted", "max_tokens": 32, "messages": [{"role": "user", "content": "hello"}]}
+
+    async def run():
+        token = current_attempt.set(holder)
+        try:
+            with pytest.raises(TimeoutError, match="test-only"):
+                await client.messages.create(**body)
+            auth.revoke(principal.auth_session_id)
+            with pytest.raises(HTTPException) as denied:
+                await client.messages.create(**body)
+            assert denied.value.status_code == 401
+        finally:
+            current_attempt.reset(token)
+
+    asyncio.run(run())
+    assert len(calls) == 1
+    with closing(ledger._connect()) as conn:
+        assert [tuple(row) for row in conn.execute(
+            """SELECT r.attempt_id,r.dispatch_seq,e.status,e.actual_cny FROM web_model_reservations r
+               JOIN entries e ON e.request_id=r.request_id""",
+        )] == [(attempt.attempt_id, 1, "reserved", None)]
+    assert not registry.anchor(attempt, checkpoint_id="root", business_turn=1, digest="evidence")
+
 @pytest.mark.parametrize("fault", ["removed", "replacement", "outside_link", "driver_readonly"])
 def test_n04a_rechecks_original_file_at_driver_boundary(tmp_path, monkeypatch, fault):
     import sqlite3

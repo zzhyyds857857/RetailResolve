@@ -151,7 +151,9 @@ def test_turn_streams_nodes_model_tool_and_db_change(tmp_path, authorize_http, m
         async def close():
             await service.workflow.close()
 
-        return SimpleNamespace(store=store, service=service, ledger=ledger, close=close)
+        await service.workflow.start()
+        return SimpleNamespace(store=store, service=service, ledger=ledger, close=close,
+                               mcp_client=SimpleNamespace(generation="offline-local-test"))
 
     manager = web_console.SessionManager(tmp_path / "sessions", runtime_factory=factory)
     app = web_console.create_app(manager)

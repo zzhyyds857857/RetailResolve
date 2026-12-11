@@ -304,6 +304,8 @@ class RetailLedger:
         self,
         stage: str,
         request_kwargs: Dict[str, Any],
+        *,
+        web_dispatch: dict | None = None,
     ) -> RetailReservation:
         input_upper = request_input_upper_tokens(request_kwargs)
         max_tokens = int(request_kwargs.get("max_tokens") or 0)
@@ -372,6 +374,9 @@ class RetailLedger:
                     created_at,
                 ),
             )
+            if web_dispatch is not None:
+                connection.execute("INSERT INTO web_model_reservations VALUES (?,?,?)",
+                                   (request_id, web_dispatch["attempt_id"], web_dispatch["dispatch_seq"]))
         return RetailReservation(
             request_id=request_id,
             stage=str(stage),
@@ -667,7 +672,19 @@ class _BudgetedMessages:
         # 先检查单轮请求上限，再预留费用；被拒绝时不发出请求。
         if self._count_turn:
             self._ledger.consume_turn_request(self._stage)
-        reservation = self._ledger.reserve(self._stage, kwargs)
+        from core.retail_web_attempt import current_attempt
+
+        web = current_attempt.get()
+        dispatch = None
+        if web is not None:
+            dispatch = web.issue("model:" + self._stage, kwargs)
+        try:
+            reservation = (self._ledger.reserve(self._stage, kwargs, web_dispatch=dispatch)
+                           if dispatch else self._ledger.reserve(self._stage, kwargs))
+        except BudgetStopExceeded:
+            if dispatch:
+                web.complete(dispatch, "not_executed")
+            raise
         started = time.monotonic()
         with live_events.span("model", self._stage, **_live_request(kwargs)) as live:
             scope = self._wire_observer.sample() if self._wire_observer else nullcontext(None)
@@ -675,6 +692,10 @@ class _BudgetedMessages:
                 with scope as token_sample:
                     response = await self._inner.create(**kwargs)
             except Exception as ex:
+                if dispatch:
+                    web.complete(dispatch, "unknown")
+                    live.set(ledger_request_id=reservation.request_id)
+                    raise
                 charged = self._ledger.settle_failure(
                     reservation,
                     type(ex).__name__ if self._error_types_only else str(ex),
@@ -687,6 +708,8 @@ class _BudgetedMessages:
                 getattr(response, "usage", None),
                 (time.monotonic() - started) * 1000,
             )
+            if dispatch:
+                web.complete(dispatch, "executed")
             if self._wire_observer is not None:
                 live.set(token_estimate=self._wire_observer.publish(
                     token_sample, self._stage, reservation, getattr(response, "usage", None)

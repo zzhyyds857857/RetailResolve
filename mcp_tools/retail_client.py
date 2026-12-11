@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 from datetime import timedelta
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, TextIO
 
@@ -62,6 +63,7 @@ class RetailMCPClient:
         existing_database=None,
     ):
         self._existing_database = existing_database
+        self.generation = str(uuid.uuid4())
         self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
         self.language = str(language or "zh").lower()
@@ -94,6 +96,7 @@ class RetailMCPClient:
             "RETAIL_DB_PATH": str(self.db_path),
             "RETAIL_SEED_PATH": str(self.seed_path),
             "RETAIL_LANGUAGE": self.language,
+            "RETAIL_WEB_GENERATION": self.generation,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
@@ -243,6 +246,17 @@ class RetailMCPClient:
             message=req.message,
             language=self.language,
         )
+        from core.retail_web_attempt import current_attempt
+
+        web = current_attempt.get()
+        permit = None
+        if web is not None:
+            if web.generation != self.generation:
+                raise RetailMCPProtocolError("The MCP generation differs from the admitted operation")
+            permit = web.issue(name, args)
+            meta["web_dispatch"] = permit
+        elif self._existing_database is not None:
+            raise RetailMCPProtocolError("A recovered tool requires a Web dispatch permit")
         request = types.ClientRequest(
             types.CallToolRequest(
                 method="tools/call",
@@ -253,40 +267,54 @@ class RetailMCPClient:
                 ),
             )
         )
-        self.call_count += 1
         try:
-            result = await self._session.send_request(
-                request,
-                types.CallToolResult,
-                request_read_timeout_seconds=timedelta(
-                    seconds=self.call_timeout
-                ),
-            )
-        except McpError as ex:
-            code = getattr(ex.error, "code", None)
-            if code == PROTOCOL_ERROR_TIMEOUT:
-                raise RetailMCPTransportError(
-                    f"工具调用超时: {name}"
+            self.call_count += 1
+            try:
+                result = await self._session.send_request(
+                    request,
+                    types.CallToolResult,
+                    request_read_timeout_seconds=timedelta(
+                        seconds=self.call_timeout
+                    ),
+                )
+            except McpError as ex:
+                code = getattr(ex.error, "code", None)
+                if code == PROTOCOL_ERROR_TIMEOUT:
+                    raise RetailMCPTransportError(
+                        f"工具调用超时: {name}"
+                    ) from ex
+                raise RetailMCPProtocolError(
+                    f"工具协议错误: {ex}", code=code
                 ) from ex
-            raise RetailMCPProtocolError(
-                f"工具协议错误: {ex}", code=code
-            ) from ex
-        except (
-            anyio.ClosedResourceError,
-            anyio.BrokenResourceError,
-            anyio.EndOfStream,
-        ) as ex:
-            raise RetailMCPTransportError(
-                f"工具连接已失效: {type(ex).__name__}"
-            ) from ex
-        except RetailMCPError:
-            raise
-        except Exception as ex:
-            raise RetailMCPTransportError(
-                f"工具调用失败: {type(ex).__name__}: {ex}"
-            ) from ex
+            except (
+                anyio.ClosedResourceError,
+                anyio.BrokenResourceError,
+                anyio.EndOfStream,
+            ) as ex:
+                raise RetailMCPTransportError(
+                    f"工具连接已失效: {type(ex).__name__}"
+                ) from ex
+            except RetailMCPError:
+                raise
+            except Exception as ex:
+                raise RetailMCPTransportError(
+                    f"工具调用失败: {type(ex).__name__}: {ex}"
+                ) from ex
 
-        return self._validate_result(name, result)
+            payload = self._validate_result(name, result)
+            if permit:
+                receipt = payload.pop("_web_dispatch_receipt", None)
+                if receipt != permit["dispatch_id"]:
+                    web.complete(permit, "unknown")
+                    raise RetailMCPProtocolError("Missing original Web dispatch receipt")
+                web.complete(permit, "not_executed" if payload.get("success") is False else "executed")
+            return payload
+        except BaseException:
+            if permit is not None:
+                # A local timeout or failed receipt cannot establish that the
+                # original stdio handler has stopped touching the private volume.
+                web.mcp_uncertain = True
+            raise
 
     @staticmethod
     def _validate_result(

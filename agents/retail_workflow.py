@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 import aiosqlite
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from agents.web_checkpoint_evidence import AttemptTrackingSaver
+from core.retail_web_attempt import current_attempt
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -28,6 +29,7 @@ from monitor import live_events
 
 # 字典的字段结构 这些字段不要求在每个字典中全部出现
 class RetailGraphState(TypedDict, total=False):
+    web_attempt: dict[str, Any]
     current_task: str
     phase: str
     waiting_reason: str
@@ -87,7 +89,7 @@ class RetailWorkflow:
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._connection = await aiosqlite.connect(str(self.path))
-            saver = AsyncSqliteSaver(self._connection)
+            saver = AttemptTrackingSaver(self._connection)
         builder = StateGraph(RetailGraphState)
         for name in ("prepare_state", "route_agent", "run_agent", "leave_return", "cancel_return", "update_result", "wait_user", "resume_input", "recover_result"):
             builder.add_node(name, self._live_node(name, getattr(self, "_" + name)))
@@ -352,7 +354,11 @@ class RetailWorkflow:
         call = self._call.get()
         if not isinstance(message, str) or message != call["message"]:
             raise ValueError("恢复值必须来自本轮真实用户文本")
-        return {"current_input": message, "node_path": ["wait_user"]}
+        web = current_attempt.get()
+        result = {"current_input": message, "node_path": ["wait_user"]}
+        if web:
+            result["web_attempt"] = web.binding.graph()
+        return result
 
     async def _resume_input(self, state):
         roles = self._reset_roles(self._call.get()) if self._uses_roles() else {}
@@ -408,6 +414,9 @@ class RetailWorkflow:
                 resumed = snapshot.next == ("wait_user",) and has_interrupt and not unknown
                 # 判断当前是否是正常等待点否则进入恢复路径
                 recovering = (bool(snapshot.next) and not resumed) or unknown
+                web = current_attempt.get()
+                if recovering and web is not None:
+                    raise ValueError("The original Web graph requires review")
                 if recovering:
                     # 结束未完成的调度位置，转只读核实；不执行其悬挂节点。
                     await self._graph.aupdate_state(config, {}, as_node="recover_result")
@@ -417,6 +426,8 @@ class RetailWorkflow:
                     "node_path": [], "waiting_reason": "", "result": {}, "pending_refs": [],
                     **(self._reset_roles(call) if self._uses_roles() else {}),
                 }
+                if web is not None and not resumed:
+                    value["web_attempt"] = web.binding.graph()
                 output = await self._graph.ainvoke(value, config)
                 snapshot = await self._graph.aget_state(config)
             result = call["result"]

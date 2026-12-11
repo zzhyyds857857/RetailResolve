@@ -32,7 +32,7 @@ def project_event(event: dict[str, Any]) -> dict[str, Any] | None:
     if event_type == "turn_start":
         return base
     if event_type == "turn_error":
-        return {**base, "error": "turn_failed"}
+        return {**base, "error": "review_required" if event.get("review_required") else "turn_failed"}
     if event_type == "turn_end":
         safe = {
             **base, "response": event["response"], "success": bool(event["success"]),
@@ -41,6 +41,8 @@ def project_event(event: dict[str, Any]) -> dict[str, Any] | None:
         }
         if event.get("published_turn") is not None:
             safe["published_turn"] = event["published_turn"]
+        if event.get("review_required"):
+            safe["review_required"] = True
         role = event.get("primary_agent")
         if role in LIVE_ROLES:
             safe["primary_agent"] = role

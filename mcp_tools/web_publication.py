@@ -35,7 +35,15 @@ class Publication:
 def initialize_publication(conn: sqlite3.Connection, storage_id: str) -> None:
     conn.execute("""CREATE TABLE web_published_turns (
         actor TEXT NOT NULL, session_id TEXT NOT NULL, business_turn INTEGER NOT NULL,
-        payload TEXT NOT NULL, PRIMARY KEY(actor, session_id, business_turn)
+        payload TEXT NOT NULL, manifest TEXT NOT NULL,
+        PRIMARY KEY(actor, session_id, business_turn)
+    )""")
+    conn.execute("""CREATE TABLE web_business_turns (
+        actor TEXT NOT NULL, session_id TEXT NOT NULL, business_turn INTEGER NOT NULL,
+        attempt_id TEXT NOT NULL UNIQUE, attempt_seq INTEGER NOT NULL,
+        thread_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        prior_event_id INTEGER NOT NULL,
+        PRIMARY KEY(actor,session_id,business_turn)
     )""")
     conn.executemany("INSERT INTO meta(key,value) VALUES (?,?)", (
         ("web_recovery_version", "1"), ("web_storage_id", storage_id),
@@ -110,16 +118,40 @@ def record_publication(conn: sqlite3.Connection, actor: str, session_id: str, tu
             raise DomainError("Cannot publish a confirmation preview alongside an unknown outcome")
         safe_reply = UNKNOWN_REPLY[language]
         states.append("unknown")
+    binding = conn.execute(
+        "SELECT attempt_id FROM web_business_turns WHERE actor=? AND session_id=? AND business_turn=?",
+        (actor, session_id, turn),
+    ).fetchone()
+    manifest = None
+    if binding is not None:
+        events = conn.execute(
+            """SELECT event_id,event_type,op_id FROM retail_events WHERE client_user_id=? AND conv_id=?
+               AND json_extract(payload_json, '$.web_attempt_id')=? ORDER BY event_id""",
+            (actor, session_id, binding[0]),
+        ).fetchall()
+        result_states = set()
+        for _, kind, op in events:
+            if op is None:
+                continue
+            if kind == "return_requested" or kind.endswith("_executed"):
+                result_states.add("executed")
+            elif kind.endswith("_cancelled"):
+                result_states.add("withdrawn")
+            elif kind.endswith("_rejected"):
+                result_states.add("not_executed")
+        states.extend(sorted(result_states))
+        manifest = {"attempt_id": binding[0], "events": [list(event) for event in events]}
+    encoded_manifest = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
     item = Publication(turn, time.time_ns() // 1_000_000, safe_message, safe_reply, states, selected).customer()
     found = conn.execute(
-        "SELECT business_turn,payload FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
+        "SELECT business_turn,payload,manifest FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
         (actor, session_id, turn),
     ).fetchone()
     if found:
         existing = _publication_payload(found)
         item["committed_at"] = existing["committed_at"]
-        if item != existing:
+        if item != existing or found["manifest"] != encoded_manifest:
             raise DomainError("Conflicting formal publication for the original business turn")
         return
-    conn.execute("INSERT INTO web_published_turns VALUES (?,?,?,?)",
-                 (actor, session_id, turn, json.dumps(item, ensure_ascii=False, sort_keys=True)))
+    conn.execute("INSERT INTO web_published_turns VALUES (?,?,?,?,?)",
+                 (actor, session_id, turn, json.dumps(item, ensure_ascii=False, sort_keys=True), encoded_manifest))
