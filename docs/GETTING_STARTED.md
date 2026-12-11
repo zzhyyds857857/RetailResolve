@@ -35,6 +35,30 @@ test -f .env || cp .env.example .env
 
 Web 的每会话本地预算默认 0.5 元。需要调整时，在启动前设置进程环境变量 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`。Web 用 harness 的固定历史费率估算费用，调整普通 API／CLI 的费率变量只会更新普通入口的估算。实际费用请查供应商账单。 [费用估算与结算策略](#费用估算与结算策略)
 
+
+## Web 会话恢复与安全回退
+
+PR #2A 保留单实例、单 worker 和每个 Web 会话自己的沙箱 SQLite。建议在经 N04-A 和 N11 验证的 Linux 私有卷上运行，并让受控服务账号拥有持久根及会话目录。通过 `ORDERWEAVE_WEB_SESSIONS` 指定固定的绝对持久根，通过 `RETAIL_AUTH_DB` 指定同代 Auth 数据库。原会话的路径参与 Thread ID 计算，重启或恢复备份时使用相同的路径。WSL 的 Windows 盘挂载未取得可执行恢复或客户录制读取的验证。
+
+```bash
+umask 077
+export ORDERWEAVE_WEB_SESSIONS=/srv/retailresolve/sessions
+export RETAIL_AUTH_DB=/srv/retailresolve/auth.sqlite
+export ORDERWEAVE_WEB_RECOVERY=0
+uv run --locked uvicorn api.web_console:app --host 127.0.0.1 --port 8010 --workers 1
+```
+
+`ORDERWEAVE_WEB_RECOVERY` 默认关闭。完成冻结 PRD 要求的实际验收并获发布批准后，才在经验证的配置上设为 `1`。新建会话的回合安全门禁始终生效。打开历史、切换会话和注销都不会归档，归档需要在工作台显式发起。待核对会话仍可查看经验证的历史。未知结果不自动重放。模型处在费用状态未知时，应保留原预留和尝试证据。
+
+### 配置回退、应用回退与备份
+
+1. 停止流量并关闭回合、新会话、归档和恢复入口。等待活跃 Runtime、SQLite 及 MCP 子进程退出。无法确认完成的尝试按原 `dirty` 状态保留。
+2. 配置回退时还原已验收配置并关闭恢复开关。保持原持久根，验证资源配方和授权。配方错配的会话仅开放安全历史。
+3. 应用回退前启用默认拒绝的部署网关。旧进程只绑定内部接口，网关仅公开经核验的健康检查及 Auth 登录、Token、身份查询和注销。关闭旧 DELETE、归档、恢复、新建、释放、回合、业务直读、快照、诊断和旧录制。要保留客户历史，使用经验证的新版本只读服务；旧应用不写 #2A 会话。
+4. 同一维护窗口备份 Auth 数据库及整个会话卷。使用已关闭服务的完整卷或经验证的 SQLite backup，避免单独复制仍在使用的 WAL 主文件。先在隔离副本按相同路径恢复，核验权限、原会话、原线程、账本和安全锚点。应用或配置回退不自动覆盖持久数据。
+
+[冻结 PRD](PR2A_SESSION_RECOVERY_PRD.md) · [分阶段验证记录](PR2A_IMPLEMENTATION_EVIDENCE.md)
+
 ## 普通 API 与 CLI
 
 普通 API 和 CLI 默认进入零售流程。旧配置若显式设置了 `RETAIL_MODE=false`，请删除该配置或设为 true。若原本需要轻量路径，使用 `RETAIL_AGENT_MODE=single`。Web 实时会话也会提示迁移，历史回放仍可直接播放。使用示例中的显式数据路径，填写正值 `RETAIL_INPUT_CNY_PER_MTOK`、`RETAIL_OUTPUT_CNY_PER_MTOK` 和适用的 `RETAIL_BUDGET_CNY`。本地账本在发送前预留，供应商实际计费独立核对。

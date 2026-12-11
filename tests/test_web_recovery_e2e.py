@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import sqlite3
@@ -27,6 +28,8 @@ def serve(fd, root, phase):
     from mcp.client import stdio
 
     dotenv.load_dotenv = lambda *args, **kwargs: False
+    if phase == "legacy":
+        return serve_legacy(fd, root)
     from agents import retail_runtime
     from api import web_console
     from evaluation.harness import config
@@ -70,12 +73,12 @@ def serve(fd, root, phase):
                 block = SimpleNamespace(type="text", text=json.dumps({"decisions": [
                     {"op_id": item["op_id"], "approved": True, "reason": "Explicit confirmation"},
                 ]}))
-            elif stage == "roles" and plan_tools:
+            elif stage in {"roles", "agent"} and plan_tools:
                 if tool := plan_tools.popleft():
                     name, inputs = tool
                     assert name in {t["name"] for t in kwargs["tools"]}
                     block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"n04b-{len(plan_tools)}")
-            elif stage not in {"roles", "composer"}:
+            elif stage not in {"roles", "agent", "composer", "memory"}:
                 raise AssertionError(f"Unexpected model stage: {stage}")
             if block is None:
                 block = SimpleNamespace(type="text", text=f"\u8bf7\u67e5\u770b\u8ba2\u5355 {ORDER} \u7684\u5904\u7406\u7ed3\u679c\u3002")
@@ -125,11 +128,56 @@ def serve(fd, root, phase):
     uvicorn.run(web_console.create_app(manager), fd=fd, log_level="info")
 
 
+def serve_legacy(fd, root):
+    import uvicorn
+    from starlette.responses import JSONResponse
+    from api import web_console
+    from api.auth import AuthService
+
+    assert Path(web_console.__file__).is_relative_to(Path(os.environ["PYTHONPATH"]))
+    initialize = AuthService.initialize
+    connect = AuthService._connect
+
+    class Observed(sqlite3.Connection):
+        def executescript(self, sql, /):
+            (root / "legacy-auth-startup.sql").write_text(sql, encoding="utf-8")
+            return super().executescript(sql)
+
+    def observed_initialize(auth):
+        def traced():
+            connection = sqlite3.connect(auth.path, timeout=5, factory=Observed)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys=ON")
+            return connection
+
+        auth._connect = traced
+        try:
+            return initialize(auth)
+        finally:
+            del auth._connect
+            assert AuthService._connect is connect
+
+    AuthService.initialize = observed_initialize
+    app = web_console.create_app(web_console.SessionManager(root / "sessions"))
+    allowed = {
+        ("GET", "/api/web/health"), ("GET", "/api/web/auth/me"),
+        ("POST", "/api/web/auth/login"), ("POST", "/api/web/auth/token"), ("POST", "/api/web/auth/logout"),
+    }
+
+    async def gateway(scope, receive, send):
+        if scope["type"] == "http" and (scope["method"], scope["path"]) not in allowed:
+            await JSONResponse({"detail": "ROLLBACK_ROUTE_CLOSED"}, status_code=404)(scope, receive, send)
+            return
+        await app(scope, receive, send)
+
+    uvicorn.run(gateway, fd=fd, log_level="info")
+
+
 @contextmanager
-def web_process(tmp_path, phase, *, expected_children=1):
+def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="multi", previous=None):
     from evaluation.harness import config
 
-    repo = Path(__file__).resolve().parents[1]
+    repo = previous or Path(__file__).resolve().parents[1]
     env = {key: os.environ[key] for key in ("PATH", "LANG") if key in os.environ}
     env.update(
         PYTHONPATH=str(repo), PYTHONDONTWRITEBYTECODE="1", RETAIL_AUTH_DB=str(tmp_path / "auth.sqlite"),
@@ -138,6 +186,14 @@ def web_process(tmp_path, phase, *, expected_children=1):
         LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false", ORDERWEAVE_WEB_RECOVERY="1",
         RETAIL_SEMANTIC_ROUTING="false",
     )
+    if phase == "config-rollback":
+        env["ORDERWEAVE_WEB_RECOVERY"] = "0"
+    env["RETAIL_RUNTIME_PROFILE"] = profile
+    env["RETAIL_AGENT_MODE"] = mode
+    if profile == "full":
+        for key in ("REDIS_URL", "CHROMA_HOST", "CHROMA_PORT", "RETAIL_QWEN_PYTHON", "RETAIL_QWEN_MODEL_DIR",
+                    "CHROMA_EMBEDDING_CACHE"):
+            env[key] = os.environ[key]
     with closing(socket.socket()) as port, (tmp_path / f"{phase}.log").open("wb") as log:
         port.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port.bind(("127.0.0.1", 0))
@@ -148,7 +204,7 @@ def web_process(tmp_path, phase, *, expected_children=1):
         )
         try:
             base = f"http://127.0.0.1:{port.getsockname()[1]}/api/web"
-            deadline = time.monotonic() + 120
+            deadline = time.monotonic() + (240 if profile == "full" else 120)
             while time.monotonic() < deadline and proc.poll() is None:
                 try:
                     if httpx.get(base + "/health", timeout=1, trust_env=False).status_code == 200:
@@ -175,7 +231,7 @@ def web_process(tmp_path, phase, *, expected_children=1):
 
 
 def login(base, user):
-    client = httpx.Client(base_url=base, timeout=90, trust_env=False)
+    client = httpx.Client(base_url=base, timeout=180, trust_env=False)
     response = client.post("/auth/token", json={"username": user, "password": PASSWORD})
     assert response.status_code == 200, response.text
     client.headers["Authorization"] = "Bearer " + response.json()["access_token"]
@@ -201,6 +257,19 @@ def turn(client, url, message, *, review=False):
 @pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and real process exit evidence")
 @pytest.mark.parametrize("action", ("confirm", "withdraw", *FAULTS))
 def test_n04b_web_restarts_original_session(tmp_path, action):
+    verify_restart(tmp_path, action, profile="lite", mode="multi", verify_fault_windows=True)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and real process exit evidence")
+@pytest.mark.parametrize("profile,mode", [("lite", "single"), ("full", "multi"), ("full", "single")])
+@pytest.mark.parametrize("action", ["confirm", "withdraw"])
+def test_n12_web_restarts_original_session(tmp_path, profile, mode, action):
+    if profile == "full" and os.getenv("RR_N12_FULL") != "1":
+        pytest.skip("requires explicitly prepared isolated Redis, HTTP Chroma and locked local Qwen")
+    verify_restart(tmp_path, action, profile=profile, mode=mode, verify_fault_windows=False)
+
+
+def verify_restart(tmp_path, action, *, profile, mode, verify_fault_windows):
     from api.auth import AuthService
     from api.web_console import SCENARIO_MESSAGES_ZH
     from evaluation.harness import config
@@ -215,8 +284,8 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
     auth.create_account("n04b-a", PASSWORD, "customer", [owner])
     auth.create_account("n04b-b", PASSWORD, "customer", ["sofia_li_9219"])
 
-    with web_process(tmp_path, "preview") as (base, old_pid), closing(login(base, "n04b-a")) as client:
-        created = client.post("/sessions", json={"mode": "multi", "language": "zh", "profile": "lite"})
+    with web_process(tmp_path, "preview", profile=profile, mode=mode) as (base, old_pid), closing(login(base, "n04b-a")) as client:
+        created = client.post("/sessions", json={"mode": mode, "language": "zh", "profile": profile})
         assert created.status_code == 200, created.text
         session_id = created.json()["id"]
         url = f"/sessions/{session_id}"
@@ -236,7 +305,7 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
             (op_id, original["business_turn"], "displayed"),
         ]
 
-    with web_process(tmp_path, action) as (base, new_pid), closing(login(base, "n04b-a")) as client, \
+    with web_process(tmp_path, action, profile=profile, mode=mode) as (base, new_pid), closing(login(base, "n04b-a")) as client, \
             closing(login(base, "n04b-b")) as other:
         assert new_pid != old_pid and not Path("/proc", str(old_pid)).exists()
         assert other.get(url + "/history").status_code == 404
@@ -249,6 +318,7 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
         assert opened.status_code == second.status_code == 200, (opened.text, second.text)
         assert opened.json() == second.json()
         assert opened.json()["waiting_confirmation"]
+        assert opened.json()["mode"] == mode
         assert query(ledger, "SELECT count(*) FROM entries") == ledger_count
         assert opened.json()["snapshot"]["state"]["pending_actions"][op_id]["status"] == "displayed"
         assert client.get(url + "/history").json()["items"] == [original]
@@ -297,7 +367,7 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
     assert query(ledger, "SELECT count(*) FROM entries WHERE status='reserved'") == [(0,)]
     assert query(tmp_path / "auth.sqlite", "SELECT recovery_state FROM web_session_recovery") == [("clean",)]
 
-    if committed:
+    if committed and verify_fault_windows:
         from api.web_session_registry import WebSessionRegistry
 
         auth_path = tmp_path / "auth.sqlite"
@@ -333,6 +403,142 @@ def test_n04b_web_restarts_original_session(tmp_path, action):
         assert query(tmp_path / "auth.sqlite", "SELECT recovery_state FROM web_session_recovery") == [("dirty",)]
 
 
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux private volume and real process exit evidence")
+def test_n13_web_rollback_and_backup(tmp_path):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+    from evaluation.harness import config
+
+    previous = os.getenv("RR_N13_PREVIOUS_ROOT")
+    if not previous or not config.SEED_PATH.is_file() or not config.POLICY_PATH.is_file():
+        pytest.skip("requires the exact previous release checkout and locked local fixtures")
+    previous = Path(previous)
+    assert subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"], cwd=previous).decode().splitlines() == [
+        "2f1e60abba01468edf76a3ce11868d80bd8892a6", "a09ccbdcbebd1e2a0d015f9d728f7980648573f2",
+    ]
+    owner = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))["orders"][ORDER]["user_id"]
+    auth_path = tmp_path / "auth.sqlite"
+    old_env = dict(os.environ, PYTHONPATH=str(previous))
+    template = """from pathlib import Path
+from api.auth import AuthService
+import sys
+auth = AuthService(Path(sys.argv[1]))
+a = "n13-a"
+b = "n13-b"
+secret = sys.argv[2]
+def login(name):
+    return auth.authenticate(auth.login(name, secret, "n13-fixture", "bearer"), "bearer")
+"""
+    seed_old = template + """
+auth.initialize()
+auth.create_account(a, secret, "customer", [sys.argv[3]])
+auth.create_account(b, secret, "customer", ["sofia_li_9219"])
+principal = login(a)
+auth.register_session(principal, "old-active", "web")
+auth.register_session(principal, "old-archived", "web")
+auth.close_session(principal, "old-archived", "web")
+"""
+    subprocess.run([sys.executable, "-c", seed_old, str(auth_path), PASSWORD, owner],
+                   cwd=previous, env=old_env, check=True)
+    assert query(auth_path, "PRAGMA user_version") == [(0,)]
+    with web_process(tmp_path, "preview") as (base, _), closing(login(base, "n13-a")) as client:
+        created = client.post("/sessions", json={"mode": "multi", "language": "zh", "profile": "lite"})
+        assert created.status_code == 200, created.text
+        session_id = created.json()["id"]
+        url = f"/sessions/{session_id}"
+        saved = turn(client, url, SCENARIO_MESSAGES_ZH["cancel"][0])
+        op_id = saved["previews"][0]["op_id"]
+    assert query(auth_path, "PRAGMA user_version") == [(1,)]
+    assert query(auth_path, "SELECT count(*) FROM web_dispatches")[0][0] > 0
+
+    def sqlite_snapshot(path, tables=()):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            result = [conn.execute("PRAGMA " + name).fetchone() for name in
+                      ("application_id", "user_version", "schema_version")]
+            result.append(conn.execute("SELECT * FROM sqlite_schema ORDER BY name").fetchall())
+            if tables:
+                result.extend(conn.execute("SELECT * FROM " + name + " ORDER BY 1").fetchall() for name in tables)
+            else:
+                result.append(list(conn.iterdump()))
+            return result
+
+    protected = ("auth_accounts", "auth_customer_grants", "product_sessions", "web_grant_epochs",
+                 "web_session_recovery", "web_dispatches")
+    store_root = tmp_path / "sessions"
+    sqlite_paths = sorted(store_root.glob("v1/*/*.sqlite"))
+    original_auth = sqlite_snapshot(auth_path, protected)
+    original_stores = [sqlite_snapshot(path) for path in sqlite_paths]
+    assert len(sqlite_paths) == 3
+    backup = tmp_path / "backup"
+    backup.mkdir(mode=0o700)
+    shutil.copytree(store_root, backup / "sessions")
+    assert not any(Path(str(auth_path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal"))
+    shutil.copy2(auth_path, backup / "auth.sqlite")
+
+    with web_process(tmp_path, "legacy", expected_children=0, previous=previous) as (base, _), \
+            closing(login(base, "n13-a")) as client:
+        assert client.get("/auth/me").status_code == 200
+        invalid = client.post("/auth/token", json={"username": "n13-a", "password": "wrong-password"})
+        assert invalid.status_code == 401
+        for verb, suffix in [
+            ("POST", "/sessions"), ("GET", "/sessions"), ("DELETE", url), ("POST", url + "/archive"),
+            ("POST", url + "/open"), ("POST", url + "/release"), ("POST", url + "/turns"),
+            ("GET", url + "/history"), ("GET", url + "/db"), ("GET", url + "/snapshots"),
+            ("GET", f"/diagnostics/sessions/{session_id}"), ("GET", "/replays"),
+            ("GET", f"/replays/recorded/{session_id}"),
+        ]:
+            response = client.request(verb, suffix)
+            assert response.status_code == 404 and response.json()["detail"] == "ROLLBACK_ROUTE_CLOSED"
+        assert client.post("/auth/logout").status_code in {200, 204}
+        assert client.get("/auth/me").status_code == 401
+
+    script = (tmp_path / "legacy-auth-startup.sql").read_text(encoding="utf-8")
+    import re
+    statements = [value.strip() for value in script.split(";") if value.strip()]
+    assert statements[0] == "PRAGMA application_id=1381122376"
+    assert {re.match(r"CREATE TABLE IF NOT EXISTS (\w+)", item)[1] for item in statements[1:]} == {
+        "auth_accounts", "auth_customer_grants", "auth_sessions", "auth_attempts", "product_sessions",
+    }
+    old_ownership = template + """
+from dataclasses import replace
+from fastapi import HTTPException
+principal = login(a)
+session_id = sys.argv[3]
+assert set(auth.recorded_sessions(principal)) == {"old-active", "old-archived", session_id}
+auth.require_owner(principal, "old-archived", "web", archived=True)
+auth.require_owner(principal, session_id, "web")
+for denied in (login(b), replace(principal, authorized_customer_ids=frozenset())):
+    try:
+        auth.require_owner(denied, session_id, "web")
+    except HTTPException as exc:
+        assert exc.status_code == 404
+    else:
+        raise AssertionError("Old ownership lookup allowed an unauthorized account")
+"""
+    subprocess.run([sys.executable, "-c", old_ownership, str(auth_path), PASSWORD, session_id],
+                   cwd=previous, env=old_env, check=True)
+    assert sqlite_snapshot(auth_path, protected) == original_auth
+    assert [sqlite_snapshot(path) for path in sqlite_paths] == original_stores
+
+    with web_process(tmp_path, "config-rollback", expected_children=0) as (base, _), closing(login(base, "n13-a")) as client:
+        assert client.post(url + "/open").json()["detail"] == "SESSION_RECOVERY_DISABLED"
+        assert client.get(url + "/history").json()["items"] == [saved]
+        assert client.post(url + "/turns", json={"message": "confirmation"}).status_code == 404
+
+    # The isolated backup is restored at the original absolute private-volume path.
+    store_root.rename(tmp_path / "preserved-original-sessions")
+    auth_path.rename(tmp_path / "preserved-original-auth.sqlite")
+    shutil.copytree(backup / "sessions", store_root)
+    shutil.copy2(backup / "auth.sqlite", auth_path)
+    assert sqlite_snapshot(auth_path, protected) == original_auth
+    assert [sqlite_snapshot(path) for path in sqlite_paths] == original_stores
+    with web_process(tmp_path, "re-upgrade") as (base, _), closing(login(base, "n13-a")) as client:
+        assert client.get(url + "/history").json()["items"] == [saved]
+        opened = client.post(url + "/open")
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["snapshot"]["state"]["pending_actions"][op_id]["status"] == "displayed"
+        assert opened.json()["waiting_confirmation"]
 
 if __name__ == "__main__":
     serve(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

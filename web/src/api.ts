@@ -1,4 +1,4 @@
-import type { GraphSpec, LiveEvent, RuntimeProfile, SessionInfo, Snapshot, Usage } from "./model";
+import type { GraphSpec, LiveEvent, PublishedTurn, RuntimeProfile, SessionInfo, Snapshot, Usage } from "./model";
 import type { Lang } from "./i18n";
 
 export interface Scenario {
@@ -8,6 +8,15 @@ export interface Scenario {
   persona: { name: string; zip: string; email: string };
   focus: string;
   messages: string[];
+}
+
+export interface StoredSession {
+  id: string;
+  mode: string;
+  language: Lang;
+  updated_at: number | null;
+  archived: boolean;
+  state: "ready" | "review_required" | "legacy_readonly";
 }
 
 export interface ReplayMetadata {
@@ -102,6 +111,9 @@ export const api = {
         throw new Error(`Invalid JSONL at line ${index + 1}`);
       }
     });
+    if (events[0]?.type === "session" && source === "recorded") {
+      events[0].graph = await api.graph(events[0].mode, signal);
+    }
     if (events[0]?.type !== "session" || !Array.isArray(events[0].graph?.nodes)
       || !Array.isArray(events[0].graph?.edges)) throw new Error("Missing recording session or graph");
     let activeTurn: number | undefined;
@@ -135,7 +147,47 @@ export const api = {
       headers: writeHeaders(),
       body: JSON.stringify({ mode, language, profile }),
     }).then((r) => json<SessionInfo & { snapshot: Snapshot }>(r)),
-  closeSession: (id: string) => fetch(`/api/web/sessions/${id}`, { method: "DELETE", headers: writeHeaders() }),
+  async sessions(): Promise<StoredSession[]> {
+    const items: StoredSession[] = [];
+    let cursor: string | null = "";
+    while (cursor !== null) {
+      const page: { items: StoredSession[]; next_cursor: string | null } = await fetch(
+        "/api/web/sessions?include_archived=true&cursor=" + encodeURIComponent(cursor),
+      ).then(json<{ items: StoredSession[]; next_cursor: string | null }>);
+      items.push(...page.items);
+      cursor = page.next_cursor;
+    }
+    return items;
+  },
+  async history(id: string): Promise<PublishedTurn[]> {
+    const items: PublishedTurn[] = [];
+    let cursor: number | null = 0;
+    while (cursor !== null) {
+      const page: { items: Array<PublishedTurn | LiveEvent>; next_cursor: number | null } = await fetch(
+        "/api/web/sessions/" + encodeURIComponent(id) + "/history?cursor=" + cursor,
+      ).then(json<{ items: Array<PublishedTurn | LiveEvent>; next_cursor: number | null }>);
+      for (const item of page.items) {
+        items.push("type" in item ? {
+          version: 1, business_turn: item.turn ?? 0, committed_at: (item.ts ?? 0) * 1000,
+          user_text: "", reply: item.response ?? "", operation_states: item.operation_outcomes ?? [], previews: [],
+        } : item);
+      }
+      cursor = page.next_cursor;
+    }
+    return items;
+  },
+  openSession: (id: string) => fetch("/api/web/sessions/" + encodeURIComponent(id) + "/open", {
+    method: "POST", headers: writeHeaders(),
+  }).then(json<SessionInfo & { snapshot: Snapshot; waiting_confirmation: boolean }>),
+  async releaseSession(id: string) {
+    const response = await fetch("/api/web/sessions/" + encodeURIComponent(id) + "/release", {
+      method: "POST", headers: writeHeaders(),
+    });
+    if (!response.ok) await json(response);
+  },
+  archiveSession: (id: string) => fetch("/api/web/sessions/" + encodeURIComponent(id) + "/archive", {
+    method: "POST", headers: writeHeaders(),
+  }).then(json<{ closed: string }>),
   search: (id: string, q: string) =>
     fetch(`/api/web/sessions/${id}/db?q=${encodeURIComponent(q)}`).then((r) => json<any>(r)),
 

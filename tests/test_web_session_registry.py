@@ -445,3 +445,87 @@ def test_n04a_independent_formal_history_rejects_invalid_bundle(tmp_path, fault)
     with pytest.raises((ExistingDatabaseError, sqlite3.OperationalError)):
         read_formal_history(root, "session", storage, "actor")
     assert target.path.read_bytes() == before
+
+
+
+@pytest.mark.parametrize("operation", ["withdraw", "confirm"])
+@pytest.mark.parametrize("revoke_first", [True, False], ids=["revoked-first", "dispatch-first"])
+def test_n10_local_original_operation_uses_one_authorization_boundary(tmp_path, monkeypatch, operation, revoke_first):
+    from core.retail_web_attempt import WebAttempt, current_attempt
+    from evaluation.harness import config
+    from mcp_tools.retail_store import RetailStore
+
+    if not config.SEED_PATH.is_file():
+        pytest.skip("requires the locked public business seed")
+    order_id = "#W8770097"
+    order = json.loads(config.SEED_PATH.read_bytes())["orders"][order_id]
+    customer = order["user_id"]
+    auth = AuthService(tmp_path / "auth.sqlite")
+    auth.initialize()
+    auth.create_account("n10-customer", "n10-test-password", "customer", [customer])
+    principal = auth.authenticate(auth.login("n10-customer", "n10-test-password", "local", "bearer"), "bearer")
+    registry = WebSessionRegistry(auth)
+    registry.migrate()
+    storage_id = uuid.uuid4()
+    registry.register(principal, "session", storage_id, profile="lite", mode="multi", language="en",
+                      fingerprint="fixture", thread_id="thread")
+    registry.mark_ready(principal, "session")
+
+    store = RetailStore(tmp_path / "retail.sqlite", config.SEED_PATH, language="en")
+    actor = principal.business_actor
+    store.initialize_web_storage(str(storage_id))
+    store.set_customer_scope(actor, "session", frozenset({customer}))
+    displayed_turn = store.begin_turn(actor, "session")
+    assert store.find_user_by_name_zip(actor, "session", "Ivan", "Santos", "75277")["success"]
+    arguments = {"order_id": order_id, "reason": "ordered by mistake"}
+    preview = store.write_action(actor, "session", "cancel_pending_order", arguments, "Please cancel my order")
+    assert preview["success"], preview
+    pending, = store.active_pending(actor, "session")
+    op_id = pending["op_id"]
+    assert store.mark_pending_displayed(actor, "session", op_id, displayed_turn, False)
+
+    attempt = registry.admit(principal, registry.recovery_registration(principal, "session"))
+    holder = WebAttempt(registry, principal, attempt, "original-owner")
+    token = current_attempt.set(holder)
+    try:
+        business_turn = store.begin_turn(actor, "session")
+        if operation == "confirm":
+            store.record_confirmation_decisions(actor, "session", business_turn,
+                                                [{"op_id": op_id, "approved": True}], "fixture")
+        issue = registry.issue_dispatch
+
+        def issue_and_revoke(*args):
+            permit = issue(*args)
+            auth.revoke(principal.auth_session_id)
+            return permit
+
+        def operation_call():
+            if operation == "withdraw":
+                return store.cancel_pending(actor, "session", "user_withdrawal", op_ids=[op_id])
+            return store.write_action(actor, "session", "cancel_pending_order", arguments,
+                                      "Yes, please go ahead and cancel it.")
+
+        if revoke_first:
+            auth.revoke(principal.auth_session_id)
+        else:
+            monkeypatch.setattr(registry, "issue_dispatch", issue_and_revoke)
+            result = operation_call()
+            if operation == "withdraw":
+                assert result == 1
+            else:
+                assert result["success"], result
+        with pytest.raises(HTTPException) as denied:
+            operation_call()
+        assert denied.value.status_code == 401
+    finally:
+        current_attempt.reset(token)
+
+    events = [e for e in store.list_events(actor, "session") if e["event_type"] in {"cancel_cancelled", "cancel_executed"}]
+    assert [e["op_id"] for e in events] == ([] if revoke_first else [op_id])
+    business_action = "cancel_pending" if operation == "withdraw" else "write_action"
+    permits = [row for row in registry.dispatch_evidence("session", attempt.attempt_id) if row[3] == business_action]
+    assert len(permits) == (0 if revoke_first else 1)
+    assert all(row[-1] == "executed" for row in permits)
+    assert store.business_snapshot()["orders"][order_id]["status"] == (
+        "cancelled" if not revoke_first and operation == "confirm" else "pending"
+    )
