@@ -1,5 +1,20 @@
 # PR #2A 发布验收记录
 
+## PR #75 最终回归修复
+
+代码验收提交 `e36555c1837efd40bd70e5f728afbc8aedd61386`，Tree `ff70cfbd103ed22bf90577deb43ec8aa5cd64ef2`，父提交为原 PR Head `80332a3100482d296257a99a7fbc3dda3d05d638`。本段记录两个 P2 修复的复测结果。下文的 796 passed、28 skipped 及详细验收记录属于原代码版本。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| 注销 | 前端定向测试 4 项通过。实际 Chromium 验证正常注销并刷新、注销请求未送达、重复点击只发一次 POST、响应丢失后由当前认证检查确认撤销。释放路由设为失败时，注销独立完成。请求未送达后原会话仍可提交原确认。 |
+| 热会话切换 | 默认冷恢复关闭。实际 Chromium 验证目标打开失败保留原会话，A→B→A 保留原预览与 `op_id`，切换零释放请求。真实 Web 和 MCP 回归验证原线程、原操作仅提交一次、显式释放后冷打开受开关限制，以及异主、归档、dirty 和忙碌门禁。 |
+| Python 专项 | 原生 WSL2、非 root，51 passed，覆盖 Auth、会话注册、Web 和新增真实进程回归。 |
+| 完整离线 pytest | 同一代码提交，798 passed、28 skipped、1 warning。包含 N04、N12 和 N13 的复测。Full 使用隔离 Redis、HTTP Chroma、真实本地 MiniLM 和锁定 Qwen。N13 使用精确 PR #72 检出。 |
+| 前端构建 | TypeScript 检查及 Vite 生产构建通过。 |
+| 版本边界 | Git 差异检查通过，冻结 PRD Blob 为 `4c424f0338811c90cdd75151682e74643cb2603b`。冷恢复保持默认关闭。模型生成使用脚本传输，新增付费模型请求 0。 |
+
+远端代码提交 `0635a6d5fc55759b4706322c80d21bdbaaafa8ca` 的 Tree 与本地验收提交相同，父提交同为原 PR Head。最终远端 Head 在该代码提交上追加本文。最终 Head 的 GitHub Offline CI 随 PR 核验。
+
 ## 提交和验收范围
 
 冻结基线 `8db8c16d367b01897306e441abd6fd67cfb05793`，Tree `983fb7feaef5ac5847ddf603a91edfa7b5199868`。冻结 PRD Blob `4c424f0338811c90cdd75151682e74643cb2603b`。核对了 PR #74 合并与功能分支父链。原草稿先作本机字节保全，再复用 Auth CAS、业务轮次绑定、Saver 回执和派发许可接入 Web 主路由。交付使用 PR #75。
