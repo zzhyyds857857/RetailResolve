@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { api, type ReplayItem, type Scenario } from "./api";
+import { ApiError, api, type ReplayItem, type Scenario, type StoredSession } from "./api";
 import { LangContext, type Lang, turnLabel, useT } from "./i18n";
-import { countKinds, emptyState, pendingActions, reducer, type GraphSpec, type LiveEvent } from "./model";
+import { countKinds, emptyState, pendingActions, reducer, type GraphSpec, type LiveEvent, type PendingAction } from "./model";
 import { ChatPanel } from "./components/ChatPanel";
 import { DbPanel } from "./components/DbPanel";
 import { GraphView } from "./components/GraphView";
@@ -131,6 +131,18 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [pendingMessage, setPendingMessage] = useState("");
   const [idleGraph, setIdleGraph] = useState<GraphSpec | null>(null);
   const sessionRef = useRef<string | null>(null);
+  const [storedSessions, setStoredSessions] = useState<StoredSession[]>([]);
+  const [viewStatus, setViewStatus] = useState<"ready" | "readonly" | "review_required">("ready");
+  const [publishedPreviews, setPublishedPreviews] = useState<Record<string, PendingAction>>({});
+
+  useEffect(() => {
+    let current = true;
+    if (account && source === "live") {
+      api.sessions().then((items) => { if (current) setStoredSessions(items); })
+        .catch((error) => { if (current) setToast(String(error)); });
+    }
+    return () => { current = false; };
+  }, [account, source, state.session?.id]);
   const inFlight = useRef(false);
   const replay = useReplay(dispatch, reset);
   const { load: loadReplay, clear: clearReplay } = replay;
@@ -231,26 +243,88 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function signOut() {
+    if (inFlight.current || authPending) return;
+    inFlight.current = true;
     setAuthPending(true);
     try {
-      if (sessionRef.current) await api.closeSession(sessionRef.current);
       await api.logout();
+      setToast("");
       setAccount(null);
       sessionRef.current = null;
+      setStoredSessions([]);
+      setPublishedPreviews({});
+      setViewStatus("ready");
       setReplayKey("");
       clearReplay();
       reset();
-    } catch (error) {
-      setToast(String(error));
+    } catch {
+      setToast(lang === "zh" ? "\u672a\u786e\u8ba4\u9000\u51fa\uff0c\u8bf7\u91cd\u8bd5\u3002" : "Sign-out could not be confirmed. Try again.");
     } finally {
+      inFlight.current = false;
       setAuthPending(false);
     }
   }
 
-  function closeLive() {
-    const id = sessionRef.current;
+  function clearLiveSelection() {
     sessionRef.current = null;
-    if (id) api.closeSession(id).catch(() => undefined);
+    setViewStatus("ready");
+    setPublishedPreviews({});
+  }
+
+  async function openStored(row: StoredSession) {
+    if (inFlight.current || authPending) return;
+    inFlight.current = true;
+    setStarting(true);
+    setToast("");
+    try {
+      let opened: Awaited<ReturnType<typeof api.openSession>> | null = null;
+      let status: "ready" | "readonly" | "review_required" = "readonly";
+      if (!row.archived && row.state !== "legacy_readonly") {
+        try {
+          opened = await api.openSession(row.id);
+          status = "ready";
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 409) throw error;
+          if (error.detail === "SESSION_REVIEW_REQUIRED") status = "review_required";
+          else if (error.detail !== "SESSION_RECOVERY_DISABLED" && error.detail !== "SESSION_RECOVERY_UNAVAILABLE") {
+            throw error;
+          }
+        }
+      }
+      const history = await api.history(row.id);
+      const session = opened ?? { ...row, graph: await api.graph(row.mode) };
+      const snapshot = opened?.snapshot ?? { bound_user: null, business: {}, state: {} };
+      setPublishedPreviews(Object.fromEntries(history.flatMap((item) => item.previews).map((item) => [item.op_id, item])));
+      sessionRef.current = opened?.id ?? null;
+      setViewStatus(status);
+      setScenario(null);
+      setPinnedTurn(null);
+      setPinnedSnap(null);
+      rawDispatch({ type: "session", session, snapshot, history });
+    } catch (error) {
+      setToast(String(error));
+    } finally {
+      setStarting(false);
+      inFlight.current = false;
+    }
+  }
+
+  async function archiveSelected() {
+    const id = state.session?.id;
+    if (!id || inFlight.current) return;
+    inFlight.current = true;
+    setStarting(true);
+    try {
+      await api.archiveSession(id);
+      sessionRef.current = null;
+      setViewStatus("readonly");
+      setStoredSessions(await api.sessions());
+    } catch (error) {
+      setToast(String(error));
+    } finally {
+      setStarting(false);
+      inFlight.current = false;
+    }
   }
 
   async function ensureSession(): Promise<string> {
@@ -267,7 +341,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   async function send(text: string) {
-    if (source !== "live" || !account || inFlight.current) return;
+    if (source !== "live" || !account || viewStatus !== "ready" || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setToast("");
@@ -281,11 +355,19 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
           setPendingMessage("");
           dispatch({ ...event, message: text });
         } else {
+          if (event.review_required || event.error === "review_required") setViewStatus("review_required");
+          const previews = event.published_turn?.previews;
+          if (previews?.length) {
+            setPublishedPreviews((previous) => ({
+              ...previous, ...Object.fromEntries(previews.map((item) => [item.op_id, item])),
+            }));
+          }
           dispatch(event);
         }
       });
     } catch (e) {
       const error = String(e);
+      if (error.includes("SESSION_REVIEW_REQUIRED")) setViewStatus("review_required");
       rawDispatch({ type: "interrupted", error });
       setToast(error);
     } finally {
@@ -296,11 +378,11 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   }
 
   function switchSource(next: Source) {
-    if (next === source || inFlight.current) return;
+    if (next === source || inFlight.current || starting) return;
     clearReplay();
     setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
     if (next === "replay") {
-      closeLive();
+      clearLiveSelection();
       setReplayKey("");
       setShowReplayFallback(false);
       setReplays([]);
@@ -312,7 +394,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
 
   function newSession(mode: string = agentMode) {
     if (inFlight.current) return;
-    closeLive(); reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
+    clearLiveSelection(); reset(); setScenario(null); setPinnedTurn(null); setPinnedSnap(null);
     setAgentMode(mode); writePref("ow.mode", mode);
   }
 
@@ -335,6 +417,10 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const viewChanges = turns.find((x) => x.n === viewSnap)?.changes || [];
   const modelCalls = useMemo(() => turns.reduce((s, x) => s + (countKinds(x).model || 0), 0), [turns]);
   const graph = state.session?.graph || idleGraph || { mode: agentMode, nodes: [], edges: [] };
+  const selectedSession = storedSessions.find((row) => row.id === state.session?.id);
+  const pending = pendingActions(source === "replay" ? viewSnapshot : state.snapshot).map((item) => ({
+    ...item, display_text: source === "live" ? publishedPreviews[item.op_id]?.display_text : undefined,
+  }));
   const running = !!last?.running;
   const mode = state.session?.mode || (source === "replay" ? recording?.mode : undefined) || agentMode;
   const hasReplay = replayStatus === "ready" && replay.events.length > 0;
@@ -488,7 +574,34 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
         )}
       </div>
 
-      {account && <button className="btn" type="button" disabled={busy || authPending}
+      {source === "live" && account && (
+        <div className="toolbar-status">
+          <label className="control">
+            <span>{lang === "zh" ? "\u4f1a\u8bdd" : "Sessions"}</span>
+            <select className="select" disabled={busy || starting || !storedSessions.length}
+              value={selectedSession?.id ?? ""} onChange={(event) => {
+                const row = storedSessions.find((item) => item.id === event.target.value);
+                if (row) void openStored(row);
+              }}>
+              <option value="" disabled>{lang === "zh" ? "\u6253\u5f00\u5386\u53f2\u4f1a\u8bdd" : "Open a previous session"}</option>
+              {storedSessions.map((row) => <option key={row.id} value={row.id}>
+                {row.updated_at ? new Date(row.updated_at).toLocaleString() : row.id}
+                {" \u00b7 "}{t(row.mode === "single" ? "single" : "multi")}
+                {row.archived ? (lang === "zh" ? " \u00b7 \u5df2\u5f52\u6863" : " \u00b7 Archived") : ""}
+              </option>)}
+            </select>
+          </label>
+          {state.session && !selectedSession?.archived && selectedSession?.state !== "legacy_readonly"
+            && <button type="button" className="btn" disabled={busy || starting}
+              onClick={() => void archiveSelected()}>{lang === "zh" ? "\u5f52\u6863" : "Archive"}</button>}
+          {viewStatus !== "ready" && <span role="status">
+            {viewStatus === "review_required"
+              ? (lang === "zh" ? "\u5f85\u6838\u5bf9" : "Needs review")
+              : (lang === "zh" ? "\u53ea\u8bfb" : "Read only")}
+          </span>}
+        </div>
+      )}
+      {account && <button className="btn" type="button" disabled={busy || starting || authPending}
         onClick={() => void signOut()}>{lang === "zh" ? "退出登录" : "Sign out"}</button>}
       {source === "live" && !account && (
         <form className="composer" onSubmit={(event) => { event.preventDefault(); void signIn(); }}>
@@ -501,10 +614,10 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
       )}
       <main className="columns">
         <ChatPanel greeting={state.session ? state.session.greeting ?? "" : t("welcome")} sessionLanguage={state.session ? conversationLanguage : null}
-          turns={turns} live={source === "live" && account !== null} busy={busy || running}
+          turns={turns} live={source === "live" && account !== null && viewStatus === "ready"} busy={busy || running}
           starting={starting} scenarios={scenarios} scenario={scenario} onScenario={setScenario} onSend={send}
           selected={traceTurn?.n ?? 0} onSelect={(n) => { setPinnedTurn(n === liveTurn ? null : n); setPinnedSnap(n === liveTurn ? null : n); }}
-          pending={pendingActions(source === "replay" ? viewSnapshot : state.snapshot)} replayBar={replayBar} pendingMessage={pendingMessage} />
+          pending={source === "live" && viewStatus !== "ready" ? [] : pending} replayBar={replayBar} pendingMessage={pendingMessage} />
 
         <DbPanel key={state.session?.id || source} snapshot={viewSnapshot} changes={viewChanges} turns={snapTurns} viewTurn={viewSnap}
           onViewTurn={(n) => setPinnedSnap(n === liveTurn ? null : n)} liveTurn={liveTurn}

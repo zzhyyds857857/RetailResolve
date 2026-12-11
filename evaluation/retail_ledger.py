@@ -61,20 +61,26 @@ class RetailLedger:
         model: str = "",
         *,
         settlement_policy: str = "legacy",
+        existing_database=None,
     ):
+        self._existing_database = existing_database
         if budget_cny <= 0:
             raise LedgerError("预算必须大于 0")
         if input_price_cny_per_mtok <= 0 or output_price_cny_per_mtok <= 0:
             raise LedgerError(
                 "真实调用价格必须大于 0；无法核实时不要启动付费运行"
             )
-        self.path = Path(path).expanduser().resolve()
+        self.path = existing_database.path if existing_database else Path(path).expanduser().resolve()
         if settlement_policy not in {"legacy", "deepseek_flash_cache_20261024"}:
             raise LedgerError("未知结算策略")
         if settlement_policy != "legacy" and (model != "deepseek-flash" or input_price_cny_per_mtok != 2 or output_price_cny_per_mtok != 8):
             raise LedgerError("缓存分价策略须固定deepseek-flash及峰时2／8预留上界")
         self.settlement_policy = settlement_policy
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if existing_database:
+            if Path(path) != existing_database.path or existing_database.name != "ledger.sqlite":
+                raise LedgerError("Unexpected existing Ledger database")
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         # 最近一次在发送前被拒绝的原因；调用方据此区分预算停止与普通模型失败。
         self._last_rejection_reason = ""
@@ -82,19 +88,40 @@ class RetailLedger:
         self._turn_label = ""
         self._turn_requests = 0
         self._turn_max_requests = 0
-        self._initialize(
-            float(budget_cny),
-            float(input_price_cny_per_mtok),
-            float(output_price_cny_per_mtok),
-            run_id.strip(),
-            model.strip(),
-        )
+        identity = (float(budget_cny), float(input_price_cny_per_mtok), float(output_price_cny_per_mtok),
+                    run_id.strip(), model.strip())
+        if existing_database:
+            self._expected_ledger = identity
+            with closing(self._connect()):
+                pass
+        else:
+            self._initialize(*identity)
+
+    def _verify_web_ledger(self, conn: sqlite3.Connection) -> None:
+        budget, input_price, output_price, run_id, model = self._expected_ledger
+        meta = dict(conn.execute("SELECT key,value FROM meta"))
+        fields = {r["name"] for r in conn.execute("PRAGMA table_info(web_model_reservations)")}
+        ledger_fields = {r["name"] for r in conn.execute("PRAGMA table_info(entries)")}
+        if (meta.get("run_id") != run_id or meta.get("model") != model
+                or meta.get("settlement_policy") != self.settlement_policy
+                or meta.get("input_count_basis") != INPUT_COUNT_BASIS
+                or meta.get("format_overhead_tokens") != str(REQUEST_FORMAT_OVERHEAD_TOKENS)
+                or fields != {"request_id", "dispatch_seq", "attempt_id"}
+                or not {"request_id", "status", "reserved_cny", "actual_cny", "request_sha256"} <= ledger_fields
+                or tuple(float(meta.get(key, "nan")) for key in
+                         ("budget_cny", "input_cny_per_mtok", "output_cny_per_mtok"))
+                != (budget, input_price, output_price)):
+            raise LedgerError("Web Ledger identity or structure mismatch")
+        self._run_id = run_id
+        self._pricing = {"budget_cny": budget, "input_cny_per_mtok": input_price,
+                         "output_cny_per_mtok": output_price}
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            str(self.path), timeout=30.0, isolation_level=None
-        )
-        connection.row_factory = sqlite3.Row
+        if self._existing_database is not None:
+            connection = self._existing_database.connect(writable=True, validate=self._verify_web_ledger, timeout=30)
+        else:
+            connection = sqlite3.connect(str(self.path), timeout=30.0, isolation_level=None)
+            connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
 
@@ -277,6 +304,8 @@ class RetailLedger:
         self,
         stage: str,
         request_kwargs: Dict[str, Any],
+        *,
+        web_dispatch: dict | None = None,
     ) -> RetailReservation:
         input_upper = request_input_upper_tokens(request_kwargs)
         max_tokens = int(request_kwargs.get("max_tokens") or 0)
@@ -345,6 +374,9 @@ class RetailLedger:
                     created_at,
                 ),
             )
+            if web_dispatch is not None:
+                connection.execute("INSERT INTO web_model_reservations VALUES (?,?,?)",
+                                   (request_id, web_dispatch["attempt_id"], web_dispatch["dispatch_seq"]))
         return RetailReservation(
             request_id=request_id,
             stage=str(stage),
@@ -640,7 +672,19 @@ class _BudgetedMessages:
         # 先检查单轮请求上限，再预留费用；被拒绝时不发出请求。
         if self._count_turn:
             self._ledger.consume_turn_request(self._stage)
-        reservation = self._ledger.reserve(self._stage, kwargs)
+        from core.retail_web_attempt import current_attempt
+
+        web = current_attempt.get()
+        dispatch = None
+        if web is not None:
+            dispatch = web.issue("model:" + self._stage, kwargs)
+        try:
+            reservation = (self._ledger.reserve(self._stage, kwargs, web_dispatch=dispatch)
+                           if dispatch else self._ledger.reserve(self._stage, kwargs))
+        except BudgetStopExceeded:
+            if dispatch:
+                web.complete(dispatch, "not_executed")
+            raise
         started = time.monotonic()
         with live_events.span("model", self._stage, **_live_request(kwargs)) as live:
             scope = self._wire_observer.sample() if self._wire_observer else nullcontext(None)
@@ -648,6 +692,11 @@ class _BudgetedMessages:
                 with scope as token_sample:
                     response = await self._inner.create(**kwargs)
             except Exception as ex:
+                if dispatch:
+                    web.closed = True
+                    web.complete(dispatch, "unknown")
+                    live.set(ledger_request_id=reservation.request_id)
+                    raise
                 charged = self._ledger.settle_failure(
                     reservation,
                     type(ex).__name__ if self._error_types_only else str(ex),
@@ -660,6 +709,8 @@ class _BudgetedMessages:
                 getattr(response, "usage", None),
                 (time.monotonic() - started) * 1000,
             )
+            if dispatch:
+                web.complete(dispatch, "executed")
             if self._wire_observer is not None:
                 live.set(token_estimate=self._wire_observer.publish(
                     token_sample, self._stage, reservation, getattr(response, "usage", None)

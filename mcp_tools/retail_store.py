@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from core.retail_web_attempt import Binding, current_attempt, current_dispatch, protected_operation
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, apply_write, canonical_args
 
 AUTH_ACTOR_PREFIX = "account:"
@@ -754,15 +755,36 @@ class RetailStore:
         seed_path: str | Path,
         expected_seed_sha256: str = EXPECTED_SEED_SHA256,
         language: str = "zh",
+        *,
+        existing_database=None,
     ):
-        self.db_path = Path(db_path).expanduser().resolve()
+        self._existing_database = existing_database
+        self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
         self.expected_seed_sha256 = expected_seed_sha256
         self.language = str(language or "zh").lower()
         if self.language not in {"zh", "en"}:
             raise RetailStoreError(f"不支持的语言: {language}")
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+        if existing_database:
+            if Path(db_path) != existing_database.path or existing_database.name != "retail.sqlite":
+                raise RetailStoreError("Unexpected existing business database")
+            seed_hash = _sha256_file(self.seed_path)
+            if self.expected_seed_sha256 and seed_hash != self.expected_seed_sha256:
+                raise RetailStoreError("Unverified business seed")
+            with closing(self._connect()) as conn:
+                self._verify_existing(conn, seed_hash)
+                self._web_storage_id = existing_database.storage_id
+        else:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._initialize()
+
+    def _verify_web_identity(self, conn: sqlite3.Connection) -> None:
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        fields = {r["name"] for r in conn.execute("PRAGMA table_info(web_published_turns)")}
+        if (meta.get("web_storage_id") != self._existing_database.storage_id
+                or meta.get("web_recovery_version") != "1"
+                or fields != {"actor", "session_id", "business_turn", "payload", "manifest"}):
+            raise RetailStoreError("Web business identity or structure mismatch")
 
     def _t(self, zh: str, en: str) -> str:
         """按当前业务语言选择提示语；默认中文。"""
@@ -771,12 +793,11 @@ class RetailStore:
     # ── 连接与初始化 ─────────────────────────────────────────────────────
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            str(self.db_path),
-            timeout=30.0,
-            isolation_level=None,
-        )
-        connection.row_factory = sqlite3.Row
+        if self._existing_database is not None:
+            connection = self._existing_database.connect(writable=True, validate=self._verify_web_identity, timeout=30)
+        else:
+            connection = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
+            connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 30000")
         return connection
@@ -1189,10 +1210,22 @@ class RetailStore:
         return row
 
     def begin_turn(self, client_user_id: str, conv_id: str) -> int:
+        web = current_attempt.get()
+        if web is not None and web.binding is not None:
+            binding = web.binding
+            if (binding.actor, binding.session_id) != (client_user_id, conv_id):
+                raise RetailStoreError("Web attempt identity mismatch")
+            return binding.business_turn
         expired = [p["op_id"] for p in self.active_pending(client_user_id, conv_id)
                    if _LEGACY_PREVIEW_CURRENCY.search(p["display_text"] or "")]
         if expired:
+            if web is not None:
+                raise RetailStoreError("Old-currency preview requires review")
             self.cancel_pending(client_user_id, conv_id, "legacy_currency_preview", op_ids=expired)
+        if web is not None and ((client_user_id, conv_id) != (web.principal.business_actor, web.attempt.session_id)
+                                or not getattr(self, "_web_storage_id", None)):
+            raise RetailStoreError("Web attempt does not match the original business store")
+        binding = None
         with self._tx() as connection:
             self._ensure_session(connection, client_user_id, conv_id)
             connection.execute(
@@ -1205,7 +1238,29 @@ class RetailStore:
                 " WHERE client_user_id=? AND conv_id=?",
                 (client_user_id, conv_id),
             ).fetchone()
-            return int(row["turn_count"])
+            turn = int(row["turn_count"])
+            if web is not None:
+                binding = Binding(web.attempt.attempt_id, web.attempt.attempt_seq, client_user_id, conv_id,
+                                  web.attempt.thread_id, web.request_id, turn)
+                prior_event_id = connection.execute(
+                    "SELECT coalesce(max(event_id),0) FROM retail_events WHERE client_user_id=? AND conv_id=?",
+                    (client_user_id, conv_id),
+                ).fetchone()[0]
+                connection.execute("INSERT INTO web_business_turns VALUES (?,?,?,?,?,?,?,?)",
+                                   (binding.actor, binding.session_id, binding.business_turn, binding.attempt_id,
+                                    binding.attempt_seq, binding.thread_id, binding.request_id, prior_event_id))
+        if binding is not None:
+            web.binding = binding
+        return turn
+
+    def matches_web_binding(self, actor: str, session_id: str, turn: int, request_id: str,
+                            attempt_id: str, attempt_seq: int) -> bool:
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                """SELECT 1 FROM web_business_turns WHERE actor=? AND session_id=? AND business_turn=?
+                   AND request_id=? AND attempt_id=? AND attempt_seq=?""",
+                (actor, session_id, turn, request_id, attempt_id, attempt_seq),
+            ).fetchone() is not None
 
     def visible_history(self, client_user_id: str, conv_id: str, *, full_refund_reply: bool = True) -> List[Dict[str, str]]:
         """短对话独立于外部记忆，仅供消歧，不提供身份或交易授权。"""
@@ -1267,17 +1322,49 @@ class RetailStore:
                 (client_user_id, conv_id, seq, int(turn), item["role"], item["kind"], item.get("agent"),
                  json.dumps(item["content"], ensure_ascii=False, default=str), _now()))
 
+    def initialize_web_storage(self, storage_id: str) -> None:
+        from mcp_tools.web_publication import initialize_publication
+
+        with self._tx() as connection:
+            initialize_publication(connection, storage_id)
+        self._web_storage_id = storage_id
+
+    def web_publication(self, client_user_id: str, conv_id: str, turn: int) -> dict | None:
+        from mcp_tools.web_publication import read_publications
+
+        if not getattr(self, "_web_storage_id", None):
+            return None
+        with closing(self._connect()) as connection:
+            items = read_publications(connection, client_user_id, conv_id, after=turn - 1, limit=1)
+        return items[0] if items and items[0]["business_turn"] == turn else None
+
     def publish_turn(self, client_user_id, conv_id, turn, message, reply, rows, response_guard, previews,
                      *, support_state=None):
         """Commit the reply, evidence, preview markers and optional support record together."""
         with self._tx() as connection:
+            web_store = getattr(self, "_web_storage_id", None)
+            if web_store:
+                from mcp_tools.web_publication import record_publication
+
+                existing = connection.execute(
+                    "SELECT 1 FROM web_published_turns WHERE actor=? AND session_id=? AND business_turn=?",
+                    (client_user_id, conv_id, turn),
+                ).fetchone()
+                if existing:
+                    record_publication(connection, client_user_id, conv_id, turn, message=message, reply=reply,
+                                       guard=response_guard or {}, previews=previews, failed=(), language=self.language)
+                    return []
             if support_state is not None:
                 self._save_support_state(connection, client_user_id, conv_id, support_state)
             self._save_visible_turn(connection, client_user_id, conv_id, turn, message, reply, response_guard)
             if rows is not None:
                 self._save_turn_messages(connection, client_user_id, conv_id, turn, rows)
-            return [op_id for op_id, appended in previews.items()
-                    if not self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)]
+            failed = [op_id for op_id, appended in previews.items()
+                      if not self._mark_pending_displayed(connection, client_user_id, conv_id, op_id, turn, appended)]
+            if web_store:
+                record_publication(connection, client_user_id, conv_id, turn, message=message, reply=reply,
+                                   guard=response_guard or {}, previews=previews, failed=failed, language=self.language)
+            return failed
 
     def save_interrupted_turn(self, client_user_id, conv_id, turn, message, rows, stop):
         """Record the user and tool evidence once without publishing an assistant reply."""
@@ -1468,6 +1555,7 @@ class RetailStore:
                 "already_bound": bool(bound),
             }
 
+    @protected_operation
     def find_user_by_email(
         self,
         client_user_id: str,
@@ -1507,6 +1595,7 @@ class RetailStore:
             client_user_id, conv_id, str(rows[0]["user_id"]), "email"
         )
 
+    @protected_operation
     def find_user_by_name_zip(
         self,
         client_user_id: str,
@@ -1573,6 +1662,7 @@ class RetailStore:
             )
         return json.loads(row["payload"])
 
+    @protected_operation
     def get_user_details(
         self,
         client_user_id: str,
@@ -1597,6 +1687,7 @@ class RetailStore:
             (order_id, user_id),
         ).fetchone()
 
+    @protected_operation
     def get_order_details(
         self,
         client_user_id: str,
@@ -1701,6 +1792,12 @@ class RetailStore:
         order_id: Optional[str] = None,
         op_id: Optional[str] = None,
     ) -> None:
+        web = current_attempt.get()
+        dispatch = current_dispatch.get()
+        if web is not None and web.binding is not None:
+            payload = {**payload, "web_attempt_id": web.binding.attempt_id}
+        if dispatch is not None:
+            payload = {**payload, "web_attempt_id": dispatch["attempt_id"], "web_dispatch_id": dispatch["dispatch_id"]}
         connection.execute(
             "INSERT INTO retail_events"
             "(client_user_id, conv_id, retail_user_id, event_type, order_id, op_id,"
@@ -1910,6 +2007,7 @@ class RetailStore:
             result.append(item)
         return result
 
+    @protected_operation
     def cancel_pending(self, client_user_id: str, conv_id: str, reason: str = "user_cancelled",
                        *, op_ids: Optional[Sequence[str]] = None) -> int:
         """取消本会话尚未执行的待确认动作；不修改订单或用户资料。"""
@@ -1961,6 +2059,7 @@ class RetailStore:
                     order_id=row["order_id"], op_id=op_id)
         return True
 
+    @protected_operation
     def record_confirmation_decisions(self, client_user_id: str, conv_id: str, turn: int,
                                       decisions: List[Dict[str, Any]], source: str) -> None:
         """保存本轮由真实用户消息得出的确认判定；执行时只认同一轮的判定。"""
@@ -1981,6 +2080,7 @@ class RetailStore:
                 (client_user_id, conv_id, int(turn), op_id)).fetchone()
         return dict(row) if row else None
 
+    @protected_operation
     def write_action(self, client_user_id: str, conv_id: str, tool_name: str, raw_args: Dict[str, Any],
                      user_message: str, *, allow_execute: bool = True) -> Dict[str, Any]:
         """写工具统一入口：首次调用生成待确认详情；展示后经本轮确认、参数一致的再次调用才执行。"""
@@ -1998,6 +2098,34 @@ class RetailStore:
                     "SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?"
                     " AND args_json=? AND status='displayed' ORDER BY created_at DESC LIMIT 1",
                     (client_user_id, conv_id, kind, args_json)).fetchone()
+                permit = current_dispatch.get()
+                if permit is not None:
+                    fixed_op_id = permit.get("op_id")
+                    if fixed_op_id and (not allow_execute or displayed is None or displayed["op_id"] != fixed_op_id):
+                        return {"success": False, "error_code": "original_confirmation_conflict",
+                                "error": "The request does not match the permitted original preview."}
+                    approved = connection.execute(
+                        """SELECT p.op_id FROM confirmation_decisions d JOIN pending_actions p ON p.op_id=d.op_id
+                           WHERE d.client_user_id=? AND d.conv_id=? AND d.turn=? AND d.approved=1
+                           AND p.client_user_id=d.client_user_id AND p.conv_id=d.conv_id AND p.kind=?""",
+                        (client_user_id, conv_id, turn, kind),
+                    ).fetchall()
+                    if approved and (not allow_execute or displayed is None
+                                     or displayed["op_id"] not in {row[0] for row in approved}):
+                        return {"success": False, "error_code": "original_confirmation_conflict",
+                                "error": "The request does not match the confirmed original preview."}
+                    if displayed is None:
+                        prior = connection.execute(
+                            """SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?
+                               AND args_json=? AND displayed_turn<? AND status IN ('consumed','cancelled')
+                               ORDER BY created_at DESC LIMIT 1""",
+                            (client_user_id, conv_id, kind, args_json, turn),
+                        ).fetchone()
+                        if prior is not None and evaluate_confirmation(
+                            user_message, dict(prior), [dict(prior)], language=self.language,
+                        ).approved:
+                            return {"success": False, "error_code": "original_confirmation_closed",
+                                    "error": "The original confirmation is no longer available."}
                 if displayed is None:
                     withdrawn = connection.execute(
                         "SELECT * FROM pending_actions WHERE client_user_id=? AND conv_id=? AND kind=?"
@@ -2110,7 +2238,10 @@ class RetailStore:
         try:
             with self._tx() as connection:
                 row = connection.execute("SELECT * FROM pending_actions WHERE op_id=?", (op_id,)).fetchone()
-                if row is None or row["status"] != "displayed":
+                if (row is None or row["status"] != "displayed" or row["displayed_turn"] is None
+                        or row["displayed_turn"] >= turn or row["client_user_id"] != client_user_id
+                        or row["conv_id"] != conv_id or row["kind"] != kind
+                        or row["args_json"] != pending["args_json"]):
                     raise RetailStoreError(self._t("该确认已使用或待确认状态已变化",
                                                    "This confirmation was already used or its pending state changed"))
                 if _LEGACY_PREVIEW_CURRENCY.search(row["display_text"] or ""):
@@ -2151,6 +2282,10 @@ class RetailStore:
                     (op_id, client_user_id, conv_id, user_id, kind, pending["order_id"],
                      pending["args_json"], _now()))
                 payload = {"kind": kind, "args": args, "confirmation_scope": scope}
+                if current_dispatch.get() is not None:
+                    if new_order is not None:
+                        payload["order_version"] = int(order_row["version"]) + 1
+                    payload["target_fingerprint"] = self._fingerprint(new_order or order, new_user)
                 if kind in {"cancel", "return"}:
                     methods = user.get("payment_methods") or {}
                     if kind == "cancel":
@@ -2215,6 +2350,7 @@ class RetailStore:
                 "The submission does not match displayed details; prepare, show, and confirm them again.")}
         return self.write_action(client_user_id, conv_id, "return_delivered_order_items", args, user_message)
 
+    @protected_operation
     def get_item_details(self, client_user_id: str, conv_id: str, item_id: str) -> Dict[str, Any]:
         """商品规格属于公开目录。"""
         key = str(item_id or "").strip()

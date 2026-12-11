@@ -42,6 +42,9 @@ def small_store(tmp_path, monkeypatch):
         }
     seed = tmp_path / "fixture.json"
     seed.write_text(json.dumps({"users": users, "orders": orders, "products": {}}))
+    policy = tmp_path / "policy.md"
+    policy.write_text("Offline authorization fixture.", encoding="utf-8")
+    monkeypatch.setattr(web_console, "asset_paths", lambda: (seed, policy))
     monkeypatch.setattr(retail_store, "EXPECTED_SEED_COUNTS", {"users": 2, "orders": 2, "products": 0})
 
     class FixtureStore(retail_store.RetailStore):
@@ -123,22 +126,33 @@ def _events(response):
 
 @pytest.fixture
 def web_app(tmp_path, small_store, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
+    monkeypatch.setenv("LLM_MODEL", "scripted")
+
     def template(_language):
         path = tmp_path / "template.sqlite"
         small_store(path)
         return path
 
-    async def factory(folder, _mode, _language):
+    async def factory(folder, _mode, _language, *, session_id):
+        from evaluation.retail_ledger import RetailLedger
         store = small_store(folder / "retail.sqlite")
 
         async def close():
             pass
 
         return SimpleNamespace(store=store, service=OfflineService(store), close=close,
-                               ledger=SimpleNamespace(summary=lambda: {"spent_cny": 0}))
+                               ledger=RetailLedger(path=folder / "ledger.sqlite", budget_cny=1, input_price_cny_per_mtok=2,
+                                                   output_price_cny_per_mtok=8, run_id=f"web-{session_id}", model="fake"))
 
     manager = web_console.SessionManager(tmp_path / "recordings", runtime_factory=factory)
     monkeypatch.setattr(manager, "template_for", template)
+
+    async def admit_offline_turn(session, principal, registry):
+        registry.require(principal, session.id)
+        return None, None
+
+    monkeypatch.setattr(web_console, "admit_turn", admit_offline_turn)
     return web_console.create_app(manager), manager
 
 
@@ -166,10 +180,13 @@ def test_web_a_b_ownership_rejects_before_any_agent_execution(web_app, monkeypat
             ("GET", url + "/snapshots", {}),
             ("GET", url + "/snapshots/1", {}),
             ("POST", url + "/turns", {"json": {"message": "confirm"}}),
-            ("DELETE", url, {}),
+            ("POST", url + "/archive", {}),
+            ("GET", url + "/history", {}),
             ("GET", f"{base}/replays/recorded/{session_id}", {}),
         ):
             assert other.request(method, path, **kwargs).status_code == 404
+        retired = other.delete(url)
+        assert (retired.status_code, retired.json()["detail"]) == (409, "SESSION_DELETE_RETIRED")
         assert other.get(f"{base}/diagnostics/sessions/{session_id}").status_code == 403
         assert anonymous.get(f"{base}/diagnostics/sessions/{session_id}/events").status_code == 401
         assert anonymous.post(base + "/sessions", json={}).status_code == 401
@@ -278,7 +295,7 @@ def test_credential_revocation_stops_next_stream_event(web_app, monkeypatch):
 
         monkeypatch.setattr(runtime.service, "handle_turn", revoke_then_handle)
         response = client.post(url, json={"message": "owner-a"})
-        assert response.status_code == 200 and "Published response." not in response.text
+        assert response.status_code in (200, 401) and "Published response." not in response.text
         assert client.get(base + "/auth/me").status_code == 401
         assert runtime.service.calls == 1
 
@@ -354,3 +371,52 @@ def test_customer_grants_prevent_lookup_and_foreign_order_side_effects(tmp_path,
     assert not store.write_action(actor, conv, "cancel_pending_order",
                                   {"order_id": ORDER_B, "reason": "ordered by mistake"}, "")["success"]
     assert service.snapshot() == before
+
+
+
+def test_web_new_layout_formally_publishes_safe_failure_without_replaying_it(web_app, monkeypatch):
+    app, manager = web_app
+    base = "/api/web"
+    with TestClient(app) as client:
+        _provision(app.state.auth)
+        _login(client, base + "/auth", "alpha")
+        created = client.post(base + "/sessions", json={})
+        assert created.status_code == 200, created.text
+        session_id = created.json()["id"]
+        url = f"{base}/sessions/{session_id}"
+        session = manager.get(session_id)
+        assert session.folder == manager.root / "v1" / session.storage_id
+        assert session.folder.is_dir() and not (manager.root / session_id).exists()
+        original = session.runtime.service.handle_turn
+
+        async def publish_safe_failure(*args):
+            result = await original(*args)
+            result.success = False
+            return result
+
+        monkeypatch.setattr(session.runtime.service, "handle_turn", publish_safe_failure)
+        events = _events(client.post(url + "/turns", json={"message": "authorized history"}))
+        event = events[-1]
+        assert event["type"] == "turn_end" and event["success"] is False
+        assert event["published_turn"]["reply"] == "Published response."
+        released = client.post(url + "/release")
+        assert released.status_code == 204
+        assert session_id not in manager.sessions
+        items = client.get(url + "/history").json()["items"]
+        assert items == [event["published_turn"]]
+        assert session.runtime.service.calls == 1
+        assert client.post(url + "/archive").json() == {"closed": session_id}
+        assert client.get(url + "/history").json()["items"] == items
+
+
+def test_web_publication_same_key_conflict_keeps_original_customer_view(tmp_path, small_store):
+    store = small_store(tmp_path / "publication.sqlite")
+    store.initialize_web_storage("identity")
+    turn = store.begin_turn("actor", "session")
+    store.publish_turn("actor", "session", turn, "message", "first", [], {}, {})
+    first = store.web_publication("actor", "session", turn)
+    store.publish_turn("actor", "session", turn, "message", "first", [], {}, {})
+    assert store.web_publication("actor", "session", turn) == first
+    with pytest.raises(ValueError, match="Conflicting formal publication"):
+        store.publish_turn("actor", "session", turn, "message", "replacement", [], {}, {})
+    assert store.web_publication("actor", "session", turn) == first

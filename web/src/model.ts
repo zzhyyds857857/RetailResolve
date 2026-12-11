@@ -5,6 +5,8 @@ export type Json = any;
 export interface LiveEvent {
   type: "session" | "turn_start" | "start" | "end" | "point" | "db" | "turn_end" | "turn_error";
   seq?: number;
+  published_turn?: PublishedTurn;
+  review_required?: boolean;
   turn?: number;
   id?: string;
   parent?: string | null;
@@ -23,6 +25,16 @@ export interface Change {
   key: string;
   op: "added" | "removed" | "changed";
   fields?: { path: string; before: Json; after: Json }[];
+}
+
+export interface PublishedTurn {
+  version: number;
+  business_turn: number;
+  committed_at: number;
+  user_text: string;
+  reply: string;
+  operation_states: OperationOutcome[];
+  previews: PendingAction[];
 }
 
 export interface Snapshot {
@@ -58,9 +70,10 @@ export interface PendingAction {
   order_id?: string | null;
   target_key?: string;
   amount?: number;
+  display_text?: string;
 }
 
-export type OperationOutcome = "displayed" | "executed" | "withdrawn" | "unknown";
+export type OperationOutcome = "displayed" | "executed" | "withdrawn" | "not_executed" | "unknown";
 
 export interface Usage {
   input_tokens: number;
@@ -181,7 +194,7 @@ export interface State {
 export const emptyState: State = { session: null, turns: [], snapshot: null, snapshots: {}, cost: null };
 
 export type Action = { type: "event"; event: LiveEvent } | { type: "reset" }
-  | { type: "session"; session: SessionInfo; snapshot: Snapshot } | { type: "interrupted"; error: string };
+  | { type: "session"; session: SessionInfo; snapshot: Snapshot; history?: PublishedTurn[] } | { type: "interrupted"; error: string };
 
 function mergeChanges(list: Change[], incoming: Change[]): Change[] {
   // 同一实体在一轮内多次变化时合并：保留最早的 before、最新的 after。
@@ -218,7 +231,11 @@ export function reducer(state: State, action: Action): State {
     return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, running: false, interrupted: true, error: action.error })) : state;
   }
   if (action.type === "session") {
-    return { ...emptyState, session: action.session, snapshot: action.snapshot, snapshots: { 0: action.snapshot } };
+    const turns: Turn[] = (action.history ?? []).map((item) => ({
+      n: item.business_turn, message: item.user_text, response: item.reply, nodes: {}, roots: [], path: [],
+      running: false, changes: [], operationOutcomes: item.operation_states, startedAt: item.committed_at / 1000,
+    }));
+    return { ...emptyState, session: action.session, turns, snapshot: action.snapshot, snapshots: { 0: action.snapshot } };
   }
   const ev = action.event;
   switch (ev.type) {
@@ -283,7 +300,8 @@ export function reducer(state: State, action: Action): State {
     case "turn_end":
     case "turn_error": {
       const next = updateTurn(state, ev.turn!, (turn) => ({
-        ...turn, running: false, response: ev.response, success: ev.success, replyEvidence: ev.response_guard,
+        ...turn, running: false, message: ev.published_turn?.user_text ?? turn.message,
+        response: ev.published_turn?.reply ?? ev.response, success: ev.success, replyEvidence: ev.response_guard,
         error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
         primaryAgent: ev.primary_agent, evaluation: ev.evaluation,
         costStopReason: ev.cost_stop_reason, reservedCny: ev.reserved_cny,

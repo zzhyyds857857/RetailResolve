@@ -213,7 +213,26 @@ def test_fixed_chinese_demo(tmp_path, monkeypatch, withdraw, authorize_http):
         assert runtime.ledger.summary()["spent_cny"] == 0
 
         replay = client.get(f"/api/web/replays/recorded/{created['id']}")
-        assert replay.status_code == 200 and replay.content == session.log_path.read_bytes()
+        assert replay.status_code == 200
+        raw = [json.loads(line) for line in session.log_path.read_bytes().splitlines()]
+        delivered = [json.loads(line) for line in replay.content.splitlines()]
+        assert replay.content != session.log_path.read_bytes()
+        assert delivered[0] == {
+            key: raw[0][key] for key in ("type", "id", "mode", "language", "greeting")
+        }
+        assert [item["type"] for item in delivered] == [item["type"] for item in raw]
+        for saved, exported in zip(raw[1:], delivered[1:], strict=True):
+            assert {key: exported[key] for key in ("type", "seq", "turn", "ts")} == {
+                key: saved[key] for key in ("type", "seq", "turn", "ts")
+            }
+            if exported["type"] == "turn_end":
+                fields = ("response", "success", "operation_outcomes")
+                assert {key: exported[key] for key in fields} == {key: saved[key] for key in fields}
+                assert set(exported) <= {
+                    "type", "seq", "turn", "ts", *fields, "snapshot", "primary_agent",
+                }
+                assert exported["snapshot"] == {"bound_user": None, "business": {}, "state": {}}
+
         if export := os.getenv("RETAIL_ZH_DEMO_EXPORT"):
             with Path(export).open("xb") as out:
                 out.write(replay.content)

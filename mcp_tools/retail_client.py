@@ -11,6 +11,7 @@ import json
 import logging
 import sys
 from datetime import timedelta
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, TextIO
 
@@ -59,8 +60,11 @@ class RetailMCPClient:
         startup_timeout: float = 30.0,
         call_timeout: float = 30.0,
         stderr_log_path: Optional[str | Path] = None,
+        existing_database=None,
     ):
-        self.db_path = Path(db_path).expanduser().resolve()
+        self._existing_database = existing_database
+        self.generation = str(uuid.uuid4())
+        self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
         self.language = str(language or "zh").lower()
         self.expected_specs = dict(expected_specs)
@@ -88,13 +92,19 @@ class RetailMCPClient:
 
     def _server_env(self) -> Dict[str, str]:
         """只传运行所需配置，不继承模型密钥或其他服务地址。"""
-        return {
+        env = {
             "RETAIL_DB_PATH": str(self.db_path),
             "RETAIL_SEED_PATH": str(self.seed_path),
             "RETAIL_LANGUAGE": self.language,
+            "RETAIL_WEB_GENERATION": self.generation,
             "PYTHONUTF8": "1",
             "PYTHONIOENCODING": "utf-8",
         }
+        if self._existing_database:
+            env.update(RETAIL_EXISTING_WEB_ROOT=str(self._existing_database.root),
+                       RETAIL_EXISTING_WEB_SESSION=self._existing_database.session_id,
+                       RETAIL_EXISTING_WEB_STORAGE=self._existing_database.storage_id)
+        return env
 
     async def start(self) -> None:
         """启动子进程并完成初始化与工具发现；失败时清理已开资源。"""
@@ -222,7 +232,7 @@ class RetailMCPClient:
         if name not in self._tools:
             raise RetailMCPProtocolError(f"工具不在 MCP 白名单: {name}")
 
-        from agents.retail_tools import plan_write_rejection
+        from agents.retail_tools import is_execution_attempt, plan_write_rejection
 
         rejection = plan_write_rejection(req, name, args, self.language)
         if rejection is not None:
@@ -236,6 +246,19 @@ class RetailMCPClient:
             message=req.message,
             language=self.language,
         )
+        from core.retail_web_attempt import current_attempt
+
+        web = current_attempt.get()
+        permit = None
+        if web is not None:
+            if web.generation != self.generation:
+                raise RetailMCPProtocolError("The MCP generation differs from the admitted operation")
+            op_id = next((item["op_id"] for item in web.original_ops
+                          if is_execution_attempt(name, args, [item])), None)
+            permit = web.issue(name, args, op_id=op_id)
+            meta["web_dispatch"] = permit
+        elif self._existing_database is not None:
+            raise RetailMCPProtocolError("A recovered tool requires a Web dispatch permit")
         request = types.ClientRequest(
             types.CallToolRequest(
                 method="tools/call",
@@ -246,40 +269,55 @@ class RetailMCPClient:
                 ),
             )
         )
-        self.call_count += 1
         try:
-            result = await self._session.send_request(
-                request,
-                types.CallToolResult,
-                request_read_timeout_seconds=timedelta(
-                    seconds=self.call_timeout
-                ),
-            )
-        except McpError as ex:
-            code = getattr(ex.error, "code", None)
-            if code == PROTOCOL_ERROR_TIMEOUT:
-                raise RetailMCPTransportError(
-                    f"工具调用超时: {name}"
+            self.call_count += 1
+            try:
+                result = await self._session.send_request(
+                    request,
+                    types.CallToolResult,
+                    request_read_timeout_seconds=timedelta(
+                        seconds=self.call_timeout
+                    ),
+                )
+            except McpError as ex:
+                code = getattr(ex.error, "code", None)
+                if code == PROTOCOL_ERROR_TIMEOUT:
+                    raise RetailMCPTransportError(
+                        f"工具调用超时: {name}"
+                    ) from ex
+                raise RetailMCPProtocolError(
+                    f"工具协议错误: {ex}", code=code
                 ) from ex
-            raise RetailMCPProtocolError(
-                f"工具协议错误: {ex}", code=code
-            ) from ex
-        except (
-            anyio.ClosedResourceError,
-            anyio.BrokenResourceError,
-            anyio.EndOfStream,
-        ) as ex:
-            raise RetailMCPTransportError(
-                f"工具连接已失效: {type(ex).__name__}"
-            ) from ex
-        except RetailMCPError:
-            raise
-        except Exception as ex:
-            raise RetailMCPTransportError(
-                f"工具调用失败: {type(ex).__name__}: {ex}"
-            ) from ex
+            except (
+                anyio.ClosedResourceError,
+                anyio.BrokenResourceError,
+                anyio.EndOfStream,
+            ) as ex:
+                raise RetailMCPTransportError(
+                    f"工具连接已失效: {type(ex).__name__}"
+                ) from ex
+            except RetailMCPError:
+                raise
+            except Exception as ex:
+                raise RetailMCPTransportError(
+                    f"工具调用失败: {type(ex).__name__}: {ex}"
+                ) from ex
 
-        return self._validate_result(name, result)
+            payload = self._validate_result(name, result)
+            if permit:
+                receipt = payload.pop("_web_dispatch_receipt", None)
+                if receipt != permit["dispatch_id"]:
+                    web.complete(permit, "unknown")
+                    raise RetailMCPProtocolError("Missing original Web dispatch receipt")
+                web.complete(permit, "not_executed" if payload.get("success") is False else "executed")
+            return payload
+        except BaseException:
+            if permit is not None:
+                # A local timeout or failed receipt cannot establish that the
+                # original stdio handler has stopped touching the private volume.
+                web.mcp_uncertain = True
+                web.closed = True
+            raise
 
     @staticmethod
     def _validate_result(

@@ -31,7 +31,7 @@ if str(ROOT) not in sys.path:
 
 from anyio import CancelScope  # noqa: E402
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
-from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field  # noqa: E402
 
@@ -40,12 +40,22 @@ from agents.runtime_resources import PublicRetailResources
 from api.auth import (
     Auth, AuthPrincipal, AuthService, OptionalPrincipal, Principal, build_auth_router, require_admin,
 )
+from api.web_delivery import AuthorizedResponse, DeferredRecordingResponse
+from api.web_existing_sqlite import ExistingDatabase
+from api.web_recordings import RecordingUnavailable, read_recording, recording_lock
+from api.web_runtime_recovery import restore_config, safe_anchor
+from api.web_session_registry import RecoveryRegistration, SessionAccess, WebSessionRegistry
+from api.web_turn_evidence import EvidenceError, GraphEvidence, certify_writes, digest, read_graph
+from api.web_session_storage import (
+    initialize_checkpoint, initialize_ledger, open_business_readonly, read_formal_history, recipe_fingerprint,
+)
 from api.web_security import CUSTOMER_FIELDS, project_business, project_event
+from core.retail_web_attempt import WebAttempt, current_attempt
 from monitor import live_events  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-SESSIONS_DIR = Path(os.getenv("ORDERWEAVE_WEB_SESSIONS", str(ROOT / "data" / "web-sessions"))).resolve()
+SESSIONS_DIR = Path(os.getenv("ORDERWEAVE_WEB_SESSIONS", str(ROOT / "data" / "web-sessions"))).absolute()
 BUILTIN_REPLAYS = ROOT / "web" / "replays"
 WEB_DIST = ROOT / "web" / "dist"
 MAX_SESSIONS = max(1, int(os.getenv("ORDERWEAVE_WEB_MAX_SESSIONS", "4")))
@@ -144,8 +154,10 @@ _STATE_KEYS: Dict[str, Callable[[Dict[str, Any]], str]] = {
 _DIFF_IGNORE = {"updated_at"}
 
 
-def _connect_ro(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+def _connect_ro(path: Path, existing: ExistingDatabase | None = None) -> sqlite3.Connection:
+    if existing is not None:
+        return open_business_readonly(existing)
+    connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
     connection.row_factory = sqlite3.Row
     return connection
 
@@ -170,11 +182,11 @@ def _payloads(connection: sqlite3.Connection, sql: str, args: Iterable[Any]) -> 
     return [json.loads(row[0]) for row in connection.execute(sql, tuple(args)).fetchall()]
 
 
-def read_business(path: Path, customer_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
+def read_business(path: Path, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
     result: Dict[str, Dict[str, Any]] = {"users": {}, "orders": {}, "products": {}}
     if not customer_id:
         return result
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         for user in _payloads(connection, "SELECT payload FROM users WHERE user_id=?", [customer_id]):
             result["users"][user["user_id"]] = project_business("users", user)
         orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id=?", [customer_id])
@@ -189,10 +201,10 @@ def read_business(path: Path, customer_id: Optional[str]) -> Dict[str, Dict[str,
     return result
 
 
-def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str]) -> dict:
+def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> dict:
     if not customer_id:
         return {}
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         rows = connection.execute(
             "SELECT p.op_id, p.kind, p.order_id, p.status, p.amount_cents, p.note"
             " FROM pending_actions p WHERE p.client_user_id=? AND p.conv_id=? AND p.retail_user_id=?"
@@ -208,10 +220,10 @@ def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: 
     } for row in rows}
 
 
-def read_state(path: Path, client_id: str, conv_id: str) -> Dict[str, Dict[str, Any]]:
+def read_state(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
     """本会话的内部状态表（待确认动作、确认判定、请求清单、事实、上下文、业务事件）。"""
     result: Dict[str, Dict[str, Any]] = {}
-    with closing(_connect_ro(path)) as connection:
+    with closing(_connect_ro(path, existing)) as connection:
         for table, key_of in _STATE_KEYS.items():
             rows = connection.execute(
                 f"SELECT * FROM {table} WHERE client_user_id=? AND conv_id=?", (client_id, conv_id)).fetchall()
@@ -219,8 +231,8 @@ def read_state(path: Path, client_id: str, conv_id: str) -> Dict[str, Dict[str, 
     return result
 
 
-def bound_user(path: Path, client_id: str, conv_id: str) -> Optional[str]:
-    with closing(_connect_ro(path)) as connection:
+def bound_user(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Optional[str]:
+    with closing(_connect_ro(path, existing)) as connection:
         row = connection.execute("SELECT retail_user_id FROM sessions WHERE client_user_id=? AND conv_id=?",
                                  (client_id, conv_id)).fetchone()
     return row[0] if row and row[0] else None
@@ -324,6 +336,8 @@ class WebSession:
     template: Optional[Path] = None
     owner: Optional[asyncio.Task] = None
     close_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    storage_id: str | None = None
+    waiting_confirmation: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -337,17 +351,24 @@ class WebSession:
     def diagnostic_path(self) -> Path:
         return self.folder / "diagnostics.jsonl"
 
+    def existing_business(self) -> ExistingDatabase | None:
+        if self.storage_id is None:
+            return None
+        return ExistingDatabase(self.folder.parents[1], self.id, self.storage_id, "retail.sqlite")
+
     def authorized_customer(self) -> Optional[str]:
-        customer = bound_user(self.db_path, self.client_id, self.conv_id)
+        customer = bound_user(self.db_path, self.client_id, self.conv_id, existing=self.existing_business())
         if self.authorized_customer_ids is not None and customer not in self.authorized_customer_ids:
             return None
         return customer
 
     def read_snapshot(self) -> Dict[str, Any]:
         customer = self.authorized_customer()
+        existing = self.existing_business()
         return {
-            "bound_user": customer, "business": read_business(self.db_path, customer),
-            "state": {"pending_actions": read_customer_operations(self.db_path, self.client_id, self.conv_id, customer)},
+            "bound_user": customer, "business": read_business(self.db_path, customer, existing=existing),
+            "state": {"pending_actions": read_customer_operations(self.db_path, self.client_id, self.conv_id,
+                                                                  customer, existing=existing)},
         }
 
     def baseline(self, table: str, key: str) -> Optional[Dict[str, Any]]:
@@ -358,7 +379,7 @@ class WebSession:
 
     def log(self, event: Dict[str, Any], *, diagnostic=False) -> None:
         path = self.diagnostic_path if diagnostic else self.log_path
-        with path.open("a", encoding="utf-8") as handle:
+        with recording_lock(self.id), path.open("a", encoding="utf-8") as handle:
             handle.write(redact_paths(json.dumps(event, ensure_ascii=False, default=str)) + "\n")
 
 
@@ -398,6 +419,14 @@ def runtime_capabilities(runtime) -> dict:
     }
 
 
+@dataclass
+class OpeningSession:
+    registration: RecoveryRegistration
+    ready: asyncio.Future
+    waiters: dict[object, AuthPrincipal] = field(default_factory=dict)
+    owner: asyncio.Task | None = None
+
+
 class SessionManager:
     def __init__(self, root: Path = SESSIONS_DIR, runtime_factory: Optional[Callable[..., Any]] = None):
         self.root = root
@@ -406,6 +435,11 @@ class SessionManager:
         self.resources = PublicRetailResources()
         self._create_lock = asyncio.Lock()
         self._closing: Dict[str, asyncio.Task] = {}
+        self._opening: dict[str, OpeningSession] = {}
+        self._creating: set[str] = set()
+        self._template_lock = asyncio.Lock()
+        self.recovery_enabled = os.getenv("ORDERWEAVE_WEB_RECOVERY") == "1"
+        self.recording_slots = asyncio.Semaphore(2)
 
     def template_for(self, language: str) -> Path:
         """首次使用时由种子导入一份模板库，之后每个会话直接复制文件。"""
@@ -418,34 +452,50 @@ class SessionManager:
             RetailStore(path, asset_paths()[0], language=language)
         return path
 
-    async def create(self, mode: str, language: str, *, profile=None, principal: Optional[AuthPrincipal] = None) -> WebSession:
-        async with self._create_lock:
-            while True:
+    async def create(self, mode: str, language: str, *, profile=None, principal: Optional[AuthPrincipal] = None,
+                     registry: WebSessionRegistry | None = None) -> WebSession:
+        session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
+        while True:
+            async with self._create_lock:
                 closing = [owner for owner in self._closing.values() if not owner.done()]
-                if len(self.sessions) + len(closing) < MAX_SESSIONS:
+                active = len(self.sessions) + len(self._opening) + len(self._creating) + len(closing)
+                if active < MAX_SESSIONS:
+                    self._creating.add(session_id)
                     break
                 if closing:
-                    await asyncio.shield(closing[0])
+                    owner = closing[0]
                 else:
                     actor = principal.business_actor if principal else None
                     owned_idle = [session for session in self.sessions.values()
                                   if session.client_id == actor and not session.lock.locked()]
                     if not owned_idle:
                         raise HTTPException(429, "Web session capacity reached")
-                    await self.close(min(owned_idle, key=lambda session: session.created).id)
-            session_id = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
+                    owner = self._request_close(min(owned_idle, key=lambda session: session.created).id)
+            await asyncio.shield(owner)
+        try:
+            storage_id = None
+            thread_id = None
             folder = self.root / session_id
-            folder.mkdir(parents=True)
-            template = await asyncio.to_thread(self.template_for, language)
-            shutil.copyfile(template, folder / "retail.sqlite")
+            if principal and registry:
+                from agents.retail_workflow import retail_thread_id
+
+                storage_id = uuid.uuid4()
+                folder = self.root / "v1" / str(storage_id)
+                config = web_runtime_config(folder, mode, language, profile=profile, session_id=session_id)
+                fingerprint = await asyncio.to_thread(recipe_fingerprint, config)
+                thread_id = retail_thread_id((folder / "retail.sqlite").resolve(), principal.business_actor, session_id)
+                registry.register(principal, session_id, storage_id, profile=config.product_profile,
+                                  mode=mode, language=language, fingerprint=fingerprint, thread_id=thread_id)
+            folder.mkdir(parents=True, mode=0o700)
             ready = asyncio.get_running_loop().create_future()
             close_requested = asyncio.Event()
             owner = asyncio.create_task(
-                self._own_session(session_id, folder, template, mode, language, ready, close_requested, profile, principal),
+                self._own_session(session_id, folder, mode, language, ready, close_requested,
+                                  profile, principal, registry, storage_id, thread_id),
                 name=f"web-session:{session_id}",
             )
             try:
-                session = await asyncio.shield(ready)
+                return await asyncio.shield(ready)
             except asyncio.CancelledError:
                 ready.cancel()
                 close_requested.set()
@@ -455,33 +505,51 @@ class SessionManager:
             except Exception:
                 await asyncio.shield(owner)
                 raise
-            return session
+        finally:
+            self._creating.discard(session_id)
 
-    async def _own_session(self, session_id, folder, template, mode, language, ready, close_requested, profile, principal):
+    async def _own_session(self, session_id, folder, mode, language, ready, close_requested,
+                           profile, principal, registry, storage_id, thread_id):
         # AnyIO requires the same task to enter and exit the MCP task groups.
         runtime = None
         session = None
         try:
+            async with self._template_lock:
+                template = await asyncio.to_thread(self.template_for, language)
+            await asyncio.to_thread(shutil.copyfile, template, folder / "retail.sqlite")
+            if ready.done():
+                return
             if self._factory is None:
-                runtime = await build_session_runtime(folder, mode, language,
-                                                      profile=profile, resources=self.resources)
+                runtime = await build_session_runtime(folder, mode, language, profile=profile,
+                                                       resources=self.resources, session_id=session_id)
             else:
-                runtime = await self._factory(folder, mode, language)
+                runtime = await self._factory(folder, mode, language, session_id=session_id)
             session = WebSession(id=session_id, mode=mode, language=language, folder=folder, runtime=runtime,
                                  client_id=principal.business_actor if principal else f"web-{session_id}",
                                  conv_id=session_id, template=template, close_requested=close_requested,
-                                 authorized_customer_ids=principal.authorized_customer_ids if principal else None)
+                                 authorized_customer_ids=principal.authorized_customer_ids if principal else None,
+                                 storage_id=str(storage_id) if storage_id else None)
             if principal is not None:
                 await asyncio.to_thread(runtime.store.set_customer_scope, session.client_id, session.conv_id,
                                         principal.authorized_customer_ids)
+            if storage_id:
+                await asyncio.to_thread(runtime.store.initialize_web_storage, str(storage_id))
+                await initialize_checkpoint(folder / "checkpoints.sqlite", str(storage_id), thread_id)
+                await asyncio.to_thread(initialize_ledger, folder / "ledger.sqlite", f"web-{session_id}")
             session.snapshot = session.read_snapshot()
             session.turn_snapshots[0] = session.snapshot
-            session.log({"type": "session", "id": session_id, "mode": mode, "language": language,
-                         "greeting": GREETINGS[language], "graph": graph_spec(mode), "ts": time.time(),
-                         "snapshot": session.snapshot})
+            header = {"type": "session", "id": session_id, "mode": mode, "language": language,
+                      "greeting": GREETINGS[language], "graph": graph_spec(mode), "ts": time.time(),
+                      "snapshot": session.snapshot}
+            if storage_id:
+                header.update(storage_id=str(storage_id), recording_version=1)
+            session.log(header)
             session.log({"type": "session", "capabilities": runtime_capabilities(runtime)}, diagnostic=True)
+            if storage_id and not ready.done():
+                registry.mark_ready(principal, session_id)
             if not ready.done():
                 session.owner = asyncio.current_task()
+                self._creating.discard(session_id)
                 self.sessions[session_id] = session
                 ready.set_result(session)
                 await close_requested.wait()
@@ -494,29 +562,147 @@ class SessionManager:
             else:
                 logger.exception("Web 会话 %s 运行时异常", session_id)
         finally:
-            if self.sessions.pop(session_id, None) is not None:
-                self._track_close(session_id, session.owner)
+            await self._stop_session(session_id, session, runtime)
+
+    async def _stop_session(self, session_id, session, runtime) -> None:
+        if session is not None and self.sessions.get(session_id) is session:
+            self.sessions.pop(session_id)
+            self._track_close(session_id, session.owner)
+        try:
+            if session is not None and session.task is not None:
+                # The MCP task group may cancel its owner on a broken pipe.
+                # Let the business turn finish before closing its checkpoint.
+                with CancelScope(shield=True):
+                    await asyncio.shield(session.task)
+        except asyncio.CancelledError:
+            if session.task is None or not session.task.cancelled():
+                raise
+        except Exception:
+            logger.exception("会话 %s 关闭前本轮未正常结束", session_id)
+        finally:
+            if runtime is not None:
+                try:
+                    await runtime.close()
+                except Exception:
+                    logger.exception("关闭会话 %s 运行时失败", session_id)
+
+    async def open(self, principal: AuthPrincipal, session_id: str, registry: WebSessionRegistry) -> WebSession:
+        waiter = object()
+        async with self._create_lock:
+            registration = registry.recovery_registration(principal, session_id)
+            session = self.sessions.get(session_id)
+            if session_id in self._closing or (session is not None and session.lock.locked()):
+                raise HTTPException(409, "SESSION_BUSY")
+            if registration.access.recovery_state != "clean":
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            if session is not None:
+                if session.close_requested.is_set() or session.owner.done() or session.owner.cancelling():
+                    raise HTTPException(409, "SESSION_BUSY")
+                if session.storage_id != registration.access.storage_id or session.client_id != principal.business_actor:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                await session.lock.acquire()
+            else:
+                if not self.recovery_enabled:
+                    raise HTTPException(409, "SESSION_RECOVERY_DISABLED")
+                opening = self._opening.get(session_id)
+                if opening is None:
+                    if len(self.sessions) + len(self._opening) + len(self._creating) + len(self._closing) >= MAX_SESSIONS:
+                        raise HTTPException(429, "Web session capacity reached")
+                    opening = OpeningSession(registration, asyncio.get_running_loop().create_future())
+                    self._opening[session_id] = opening
+                    opening.owner = asyncio.create_task(self._own_recovery(registry, opening, principal),
+                                                        name=f"web-recovery:{session_id}")
+                if opening.registration != registration:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                opening.waiters[waiter] = principal
+        if session is not None:
             try:
-                if session is not None and session.task is not None:
-                    # The MCP task group may cancel its owner on a broken pipe.
-                    # Let the business turn finish before closing its checkpoint.
-                    with CancelScope(shield=True):
-                        await asyncio.shield(session.task)
-            except asyncio.CancelledError:
-                if session.task is None or not session.task.cancelled():
-                    raise
-            except Exception:
-                logger.exception("会话 %s 关闭前本轮未正常结束", session_id)
+                await safe_anchor(session.runtime, registration, session.client_id, registry)
+                if registry.recovery_registration(principal, session_id) != registration:
+                    raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+                if self.sessions.get(session_id) is not session or session.close_requested.is_set():
+                    raise HTTPException(409, "SESSION_BUSY")
+                return session
+            except (EvidenceError, OSError, sqlite3.Error) as exc:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
             finally:
-                if runtime is not None:
-                    try:
-                        await runtime.close()
-                    except Exception:
-                        logger.exception("关闭会话 %s 运行时失败", session_id)
+                session.lock.release()
+        try:
+            session = await asyncio.shield(opening.ready)
+            if registry.recovery_registration(principal, session_id) != registration:
+                raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+            return session
+        finally:
+            opening.waiters.pop(waiter, None)
+
+    async def _own_recovery(self, registry, opening: OpeningSession, principal: AuthPrincipal) -> None:
+        from agents.retail_runtime import start_product_runtime
+
+        registration = opening.registration
+        access = registration.access
+        session_id = access.session_id
+        runtime = None
+        session = None
+        try:
+            folder = self.root / "v1" / access.storage_id
+            config = web_runtime_config(folder, access.agent_mode, access.language,
+                                        profile=access.runtime_profile, session_id=session_id)
+            config = await asyncio.to_thread(restore_config, self.root, registration, config)
+            runtime = await start_product_runtime(config, self.resources)
+            graph = await safe_anchor(runtime, registration, principal.business_actor, registry)
+            candidate = WebSession(
+                id=session_id, mode=access.agent_mode, language=access.language, folder=folder,
+                runtime=runtime, client_id=principal.business_actor, conv_id=session_id,
+                authorized_customer_ids=principal.authorized_customer_ids, storage_id=access.storage_id,
+                turn=registration.anchor.business_turn or 0, owner=asyncio.current_task(),
+                waiting_confirmation=graph.snapshot.next == ("wait_user",),
+            )
+            candidate.snapshot = await asyncio.to_thread(candidate.read_snapshot)
+            candidate.turn_snapshots[candidate.turn] = candidate.snapshot
+            if opening.ready.done():
+                return
+            for waiter in opening.waiters.values():
+                try:
+                    if registry.recovery_registration(waiter, session_id) == registration:
+                        break
+                except HTTPException:
+                    continue
+            else:
+                if opening.waiters:
+                    opening.ready.set_exception(HTTPException(409, "SESSION_REVIEW_REQUIRED"))
+                else:
+                    opening.ready.cancel()
+                return
+            session = candidate
+            self.sessions[session_id] = session
+            self._opening.pop(session_id)
+            opening.ready.set_result(session)
+            await session.close_requested.wait()
+        except asyncio.CancelledError:
+            if not opening.ready.done():
+                opening.ready.cancel()
+            raise
+        except Exception:
+            logger.exception("Original Web session failed recovery: %s", session_id)
+            if not opening.ready.done():
+                if opening.waiters:
+                    opening.ready.set_exception(HTTPException(409, "SESSION_REVIEW_REQUIRED"))
+                else:
+                    opening.ready.cancel()
+        finally:
+            if self._opening.get(session_id) is opening:
+                self._opening.pop(session_id)
+                self._track_close(session_id, asyncio.current_task())
+            await self._stop_session(session_id, session, runtime)
 
     def _track_close(self, session_id: str, owner: asyncio.Task) -> None:
         self._closing[session_id] = owner
-        owner.add_done_callback(lambda _: self._closing.pop(session_id, None))
+
+        def finished(task):
+            if self._closing.get(session_id) is task:
+                self._closing.pop(session_id)
+
+        owner.add_done_callback(finished)
 
     def get(self, session_id: str) -> WebSession:
         session = self.sessions.get(session_id)
@@ -524,56 +710,98 @@ class SessionManager:
             raise HTTPException(404, "session not found")
         return session
 
-    async def close(self, session_id: str) -> None:
+    def _request_close(self, session_id: str) -> asyncio.Task | None:
+        opening = self._opening.pop(session_id, None)
+        if opening is not None:
+            self._track_close(session_id, opening.owner)
+            if opening.waiters:
+                opening.ready.set_exception(HTTPException(409, "SESSION_BUSY"))
+            else:
+                opening.ready.cancel()
         session = self.sessions.pop(session_id, None)
         if session is not None:
             self._track_close(session_id, session.owner)
             session.close_requested.set()
-        owner = self._closing.get(session_id)
+        return self._closing.get(session_id)
+
+    async def close(self, session_id: str) -> None:
+        owner = self._request_close(session_id)
         if owner is not None:
             await asyncio.shield(owner)
 
     async def close_all(self) -> None:
         async with self._create_lock:
-            for session_id in list(self.sessions):
-                await self.close(session_id)
-            for owner in list(self._closing.values()):
-                await asyncio.shield(owner)
-            await self.resources.close()
+            for session_id in [*self.sessions, *self._opening]:
+                self._request_close(session_id)
+            owners = tuple(self._closing.values())
+        for owner in owners:
+            await asyncio.shield(owner)
+        await self.resources.close()
 
 
-async def build_session_runtime(folder: Path, mode: str, language: str, *, profile=None, resources=None) -> Any:
+def web_runtime_config(folder: Path, mode: str, language: str, *, profile=None, session_id=None):
     """会话路径和费用由 Web 提供，能力走统一产品解析。"""
-    from agents.retail_runtime import RetailRuntimeConfig, start_product_runtime
+    from agents.retail_runtime import RetailRuntimeConfig
     from evaluation.harness import config as cfg
 
     seed_path, policy_path = asset_paths()
     model = os.getenv("LLM_MODEL", "").strip() or os.getenv("ANTHROPIC_MODEL", "").strip()
     settlement = "deepseek_flash_cache_20261024" if model == "deepseek-flash" else "legacy"
+    session_id = session_id or folder.name
     entry = dict(
         db_path=folder / "retail.sqlite", seed_path=seed_path, policy_path=policy_path,
         ledger_path=folder / "ledger.sqlite", event_log_path=folder / "service-events.jsonl",
         budget_cny=SESSION_BUDGET_CNY, input_price_cny_per_mtok=cfg.INPUT_CNY_PER_MTOK,
         output_price_cny_per_mtok=cfg.OUTPUT_CNY_PER_MTOK,
-        case_id=folder.name, run_id=f"web-{folder.name}",
-        memory_key_prefix=f"web:{folder.name}:", memory_collection_suffix="_web",
+        case_id=session_id, run_id=f"web-{session_id}",
+        memory_key_prefix=f"web:{session_id}:", memory_collection_suffix="_web",
         max_message_chars=cfg.MAX_MESSAGE_CHARS, mcp_timeout_seconds=60.0,
         mcp_stderr_log=folder / "mcp.log", checkpoint_path=folder / "checkpoints.sqlite",
         ledger_settlement_policy=settlement, model_thinking="disabled",
     )
-    config = RetailRuntimeConfig.from_product_env(name=profile, agent_mode=mode, language=language, entry=entry)
+    return RetailRuntimeConfig.from_env(
+        product=resolve_product_profile(name=profile, agent_mode=mode, language=language), entry=entry,
+    )
+
+
+async def build_session_runtime(folder: Path, mode: str, language: str, *, profile=None, resources=None,
+                                session_id=None) -> Any:
+    from agents.retail_runtime import start_product_runtime, validate_retail_mode
+
+    validate_retail_mode()
+    if not os.getenv("ANTHROPIC_API_KEY", "").strip() or not (
+        os.getenv("LLM_MODEL", "").strip() or os.getenv("ANTHROPIC_MODEL", "").strip()
+    ):
+        raise ProfileError("Web runtime requires ANTHROPIC_API_KEY and LLM_MODEL")
+    config = web_runtime_config(folder, mode, language, profile=profile, session_id=session_id)
     if resources is None and config.product_profile == "full":
         raise ProfileError("Full Web 会话需要应用级资源所有者。")
     return await start_product_runtime(config, resources)
 
 
-async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
+async def admit_turn(session: WebSession, principal: AuthPrincipal, registry: WebSessionRegistry):
+    registration = registry.recovery_registration(principal, session.id)
+    if registration.access.storage_id != session.storage_id or session.client_id != principal.business_actor:
+        raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
+    try:
+        before = await safe_anchor(session.runtime, registration, session.client_id, registry)
+    except (EvidenceError, OSError, sqlite3.Error) as exc:
+        raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
+    if session.close_requested.is_set() or session.owner.done() or session.owner.cancelling():
+        raise HTTPException(409, "SESSION_BUSY")
+    originals = tuple(session.runtime.store.active_pending(session.client_id, session.id))
+    admitted = registry.admit(principal, registration)
+    return WebAttempt(registry, principal, admitted, session.runtime.mcp_client.generation,
+                      original_ops=originals), before
+
+
+async def run_turn(session: WebSession, message: str, web: WebAttempt | None = None,
+                   before: GraphEvidence | None = None) -> asyncio.Queue:
     """启动一轮对话，返回事件队列；None 表示本轮事件结束。客户端断开不影响本轮执行。"""
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
     loop_thread = threading.get_ident()
-    session.turn += 1
-    turn = session.turn
+    turn = session.turn + 1
 
     used: set[str] = set()
     degraded: set[str] = set()
@@ -614,12 +842,38 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
         push(event)
 
     async def work() -> None:
+        nonlocal turn
         started = time.monotonic()
+        token = current_attempt.set(web)
+        anchored = False
+        published_turn = None
         try:
+            if web is not None:
+                turn = session.runtime.store.begin_turn(session.client_id, session.conv_id)
+            session.turn = turn
             spent_before = session.runtime.ledger.summary()["spent_cny"]
             push({"type": "turn_start", "message": message})
             with live_events.capture(sink):
                 result = await session.runtime.service.handle_turn(message, session.client_id, session.conv_id)
+            if session.storage_id:
+                published_turn = session.runtime.store.web_publication(session.client_id, session.conv_id, result.turn)
+                if published_turn is None:
+                    raise RuntimeError("The customer turn has no committed publication")
+            if web is not None:
+                web.closed = True
+                binding = web.binding
+                after = await read_graph(session.runtime, session.client_id, session.id, binding.thread_id)
+                saver = session.runtime.service.workflow._graph.checkpointer
+                certify_writes(web, before, after, message, saver.serde)
+                evidence = digest(session.runtime, after, binding.actor, binding.session_id,
+                                  binding.attempt_id, binding.attempt_seq, binding.thread_id,
+                                  binding.business_turn, before.root,
+                                  web.registry.dispatch_evidence(session.id, binding.attempt_id))
+                if not web.registry.anchor(web.attempt, checkpoint_id=after.root,
+                                           business_turn=binding.business_turn, digest=evidence):
+                    raise EvidenceError("The admitted attempt could not advance the original anchor")
+                anchored = True
+                session.waiting_confirmation = after.snapshot.next == ("wait_user",)
             previous_operations = session.snapshot["state"].get("pending_actions", {})
             refresh({"turn_end": True})
             session.turn_snapshots[turn] = session.snapshot
@@ -657,7 +911,8 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
             routing = getattr(result, "semantic_routing", {}) or {}
             if routing.get("encoder_calls"):
                 used.add("semantic_routing")
-            push({"type": "turn_end", "response": result.response, "success": result.success,
+            push({"type": "turn_end", "response": published_turn["reply"] if published_turn else result.response,
+                  "published_turn": published_turn, "success": result.success,
                   "operation_outcomes": sorted(outcomes), "customer_snapshot": customer_snapshot,
                   "capabilities_used": sorted(used), "capabilities_degraded": sorted(degraded),
                   "tools_used": list(result.tools_used or []), "escalated": bool(result.escalated),
@@ -672,8 +927,20 @@ async def run_turn(session: WebSession, message: str) -> asyncio.Queue:
         except Exception as ex:
             logger.exception("Web 会话本轮失败")
             session.turn_snapshots[turn] = session.snapshot
-            push({"type": "turn_error", "error": type(ex).__name__})
+            if web is not None and not anchored and published_turn is not None:
+                push({"type": "turn_end", "response": published_turn["reply"], "success": False,
+                      "published_turn": published_turn, "operation_outcomes": published_turn["operation_states"],
+                      "customer_snapshot": {"bound_user": None, "business": {}, "state": {}},
+                      "review_required": True})
+            else:
+                push({"type": "turn_error", "error": type(ex).__name__,
+                      "review_required": web is not None and not anchored})
         finally:
+            if web is not None:
+                web.closed = True
+                if web.mcp_uncertain:
+                    session.close_requested.set()
+            current_attempt.reset(token)
             if session.lock.locked():
                 session.lock.release()
             loop.call_soon(queue.put_nowait, None)
@@ -698,8 +965,9 @@ class TurnInput(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _search_business(path: Path, query: str, customer_id: Optional[str]) -> Dict[str, Any]:
-    snapshot = read_business(path, customer_id)
+def _search_business(path: Path, query: str, customer_id: Optional[str],
+                     existing: ExistingDatabase | None = None) -> Dict[str, Any]:
+    snapshot = read_business(path, customer_id, existing=existing)
     term = query.casefold()
     return {
         "counts": {table: len(rows) for table, rows in snapshot.items()},
@@ -833,39 +1101,32 @@ PUBLIC_REPLAYS = frozenset({
 })
 
 
-def _replay_path(sessions_root: Path, source: str, name: str) -> Path:
-    if source == "builtin" and name in PUBLIC_REPLAYS:
-        path = BUILTIN_REPLAYS / f"{name}.jsonl"
-        parent = BUILTIN_REPLAYS.resolve()
-    elif source == "recorded" and name.isascii() and name.replace("-", "").isalnum():
-        path = sessions_root / name / "customer-events.jsonl"
-        parent = sessions_root.resolve() / name
-    else:
+def _builtin_replay_path(name: str) -> Path:
+    if name not in PUBLIC_REPLAYS:
         raise HTTPException(404, "replay not found")
-    if path.resolve().parent != parent or path.is_symlink() or not path.is_file():
+    path = BUILTIN_REPLAYS / f"{name}.jsonl"
+    if path.resolve().parent != BUILTIN_REPLAYS.resolve() or path.is_symlink() or not path.is_file():
         raise HTTPException(404, "replay not found")
     return path
 
 
-def _replay_files(sessions_root: Path, owned: list[str]) -> List[Dict[str, Any]]:
+def _builtin_replays() -> List[Dict[str, Any]]:
     items = []
-    for source, names in (("builtin", sorted(PUBLIC_REPLAYS)), ("recorded", owned)):
-        for name in names:
-            try:
-                path = _replay_path(sessions_root, source, name)
-            except HTTPException:
-                continue
-            if item := _replay_item(path, source):
-                items.append(item)
-    return sorted(items, key=lambda item: (item["source"] != "builtin",
-                                           item["name"] if item["source"] == "builtin" else -item["modified"]))
+    for name in sorted(PUBLIC_REPLAYS):
+        try:
+            path = _builtin_replay_path(name)
+        except HTTPException:
+            continue
+        if item := _replay_item(path, "builtin"):
+            items.append(item)
+    return items
 
 
 def build_router(manager: SessionManager) -> APIRouter:
     router = APIRouter(prefix="/api/web")
 
     async def authorize(session_id: str, principal: Principal, auth: Auth) -> WebSession:
-        await asyncio.to_thread(auth.require_owner, principal, session_id, "web")
+        await asyncio.to_thread(WebSessionRegistry(auth).require, principal, session_id)
         return manager.get(session_id)
 
     @router.get("/health")
@@ -902,9 +1163,10 @@ def build_router(manager: SessionManager) -> APIRouter:
             profile = resolve_product_profile(name=body.profile, agent_mode=body.mode, language=body.language)
         except RuntimeError as ex:
             raise HTTPException(503, str(ex)) from ex
+        registry = WebSessionRegistry(auth)
         try:
             session = await manager.create(profile.agent_mode, profile.language, profile=profile.name,
-                                           principal=principal)
+                                           principal=principal, registry=registry)
         except HTTPException:
             raise
         except ProfileError as ex:
@@ -912,74 +1174,239 @@ def build_router(manager: SessionManager) -> APIRouter:
         except Exception:
             logger.exception("Web 会话初始化失败")
             raise HTTPException(503, "Web 会话初始化失败。请检查服务日志及本地配置。")
-        try:
-            await asyncio.to_thread(auth.register_session, principal, session.id, "web")
-        except Exception:
-            await manager.close(session.id)
-            raise
-        return {"id": session.id, "mode": session.mode, "language": session.language,
-                "greeting": GREETINGS[session.language], "graph": graph_spec(session.mode),
-                "snapshot": session.snapshot}
+        access = await asyncio.to_thread(registry.require, principal, session.id)
+        response = JSONResponse({"id": session.id, "mode": session.mode, "language": session.language,
+                                 "greeting": GREETINGS[session.language], "graph": graph_spec(session.mode),
+                                 "snapshot": session.snapshot}, headers={"Cache-Control": "no-store"})
+        return session_response(response, registry, principal, access, archived=False)
+
+    @router.get("/sessions")
+    async def list_sessions(principal: Principal, auth: Auth, cursor: str = "",
+                            include_archived: bool = False):
+        before = None
+        if cursor:
+            stamp, separator, session_id = cursor.partition(":")
+            if (not separator or not stamp.isascii() or not stamp.isdecimal()
+                    or len(stamp) > 18 or not session_id.isascii() or len(session_id) > 80):
+                raise HTTPException(400, "INVALID_SESSION_CURSOR")
+            before = (int(stamp), session_id)
+        registry = WebSessionRegistry(auth)
+        rows = await asyncio.to_thread(registry.list, principal, include_archived=include_archived,
+                                       before=before, limit=51)
+        items = [{"id": row.session_id, "mode": row.agent_mode, "language": row.language,
+                  "profile": row.runtime_profile, "created_at": row.created_at, "updated_at": row.updated_at,
+                  "archived": row.archived,
+                  "state": ("legacy_readonly" if row.storage_id is None else
+                            "ready" if row.recovery_state == "clean" else "review_required")}
+                 for row in rows[:50]]
+        next_cursor = f"{rows[49].updated_at or 0}:{rows[49].session_id}" if len(rows) > 50 else None
+
+        def verify():
+            current = registry.list(principal, include_archived=include_archived, before=before, limit=51)
+            if current != rows:
+                raise HTTPException(404, "session not found")
+
+        return AuthorizedResponse(JSONResponse({"items": items, "next_cursor": next_cursor},
+                                               headers={"Cache-Control": "no-store"}), verify)
 
     @router.delete("/sessions/{session_id}")
-    async def delete_session(session_id: str, principal: Principal, auth: Auth):
-        await asyncio.to_thread(auth.require_owner, principal, session_id, "web", archived=True)
-        await asyncio.to_thread(auth.close_session, principal, session_id, "web")
-        await manager.close(session_id)
+    async def delete_session(session_id: str, principal: Principal):
+        raise HTTPException(409, "SESSION_DELETE_RETIRED")
+
+    @router.post("/sessions/{session_id}/archive")
+    async def archive_session(session_id: str, principal: Principal, auth: Auth):
+        async with manager._create_lock:
+            session = manager.sessions.get(session_id)
+            WebSessionRegistry(auth).archive(principal, session_id, busy=bool(session and session.lock.locked()))
+            owner = manager._request_close(session_id)
+        if owner is not None:
+            await asyncio.shield(owner)
         return {"closed": session_id}
 
+    @router.post("/sessions/{session_id}/release", status_code=204)
+    async def release_session(session_id: str, principal: Principal, auth: Auth):
+        async with manager._create_lock:
+            await asyncio.to_thread(WebSessionRegistry(auth).require, principal, session_id, archived=True)
+            session = manager.sessions.get(session_id)
+            if session and session.lock.locked():
+                raise HTTPException(409, "SESSION_BUSY")
+            owner = manager._request_close(session_id)
+        if owner is not None:
+            await asyncio.shield(owner)
+        return Response(status_code=204)
+
+    @router.post("/sessions/{session_id}/open")
+    async def open_session(session_id: str, principal: Principal, auth: Auth):
+        registry = WebSessionRegistry(auth)
+        session = await manager.open(principal, session_id, registry)
+        access = registry.require(principal, session_id)
+        response = JSONResponse({"id": session.id, "mode": session.mode, "language": session.language,
+                                 "greeting": GREETINGS[session.language], "graph": graph_spec(session.mode),
+                                 "snapshot": session.snapshot, "waiting_confirmation": session.waiting_confirmation},
+                                headers={"Cache-Control": "no-store"})
+        return session_response(response, registry, principal, access, archived=False)
+
     @router.post("/sessions/{session_id}/turns")
-    async def post_turn(body: TurnInput, principal: Principal, auth: Auth,
-                        session: WebSession = Depends(authorize)):
-        if session.lock.locked():
-            raise HTTPException(409, "A turn is already running")
-        await session.lock.acquire()
+    async def post_turn(session_id: str, body: TurnInput, principal: Principal, auth: Auth):
+        registry = WebSessionRegistry(auth)
+        registry.require(principal, session_id)
+        session = manager.sessions.get(session_id)
+        if session is None:
+            if not manager.recovery_enabled:
+                session = manager.get(session_id)
+            else:
+                session = await manager.open(principal, session_id, registry)
+        async with manager._create_lock:
+            if manager.get(session_id) is not session:
+                raise HTTPException(409, "SESSION_BUSY")
+            if session.lock.locked():
+                raise HTTPException(409, "SESSION_BUSY")
+            await session.lock.acquire()
         try:
-            queue = await run_turn(session, body.message)
+            web, before = await admit_turn(session, principal, registry)
+            queue = await run_turn(session, body.message, web, before)
         except BaseException:
             session.lock.release()
             raise
 
         async def stream():
             while (event := await queue.get()) is not None:
-                if not await asyncio.to_thread(auth.stream_allowed, principal):
-                    return
                 yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
-        return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        response = StreamingResponse(stream(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+        return AuthorizedResponse(response, lambda: registry.require(principal, session.id))
+
+    def session_response(response, registry, principal, expected: SessionAccess, *, archived: bool):
+        def verify():
+            current = registry.require(principal, expected.session_id, archived=archived)
+            if (current.storage_id, current.grant_epoch) != (expected.storage_id, expected.grant_epoch):
+                raise HTTPException(404, "session not found")
+        return AuthorizedResponse(response, verify)
 
     @router.get("/sessions/{session_id}/db")
-    async def database(q: str = "", session: WebSession = Depends(authorize)):
-        if q.strip():
-            customer = await asyncio.to_thread(session.authorized_customer)
-            return await asyncio.to_thread(_search_business, session.db_path, q.strip(), customer)
-        return session.snapshot
+    async def database(session_id: str, principal: Principal, auth: Auth, q: str = ""):
+        registry = WebSessionRegistry(auth)
+        access = await asyncio.to_thread(registry.require, principal, session_id)
+        if access.storage_id is None or access.init_state != "ready":
+            raise HTTPException(409, "SESSION_RECOVERY_UNAVAILABLE")
+        session = manager.sessions.get(session_id)
+        cached = session.snapshot if session is not None else None
+        if session is None:
+            session = WebSession(session_id, access.agent_mode, access.language,
+                                 manager.root / "v1" / access.storage_id, None, principal.business_actor, session_id,
+                                 storage_id=access.storage_id, authorized_customer_ids=principal.authorized_customer_ids)
+        try:
+            if q.strip():
+                customer = await asyncio.to_thread(session.authorized_customer)
+                content = await asyncio.to_thread(_search_business, session.db_path, q.strip(), customer,
+                                                  session.existing_business())
+            else:
+                content = cached if cached is not None else await asyncio.to_thread(session.read_snapshot)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
+        return session_response(JSONResponse(content), registry, principal, access, archived=False)
 
     @router.get("/sessions/{session_id}/snapshots")
-    async def snapshots(session: WebSession = Depends(authorize)):
-        return {"turns": sorted(session.turn_snapshots)}
+    async def snapshots(principal: Principal, auth: Auth, session: WebSession = Depends(authorize)):
+        registry = WebSessionRegistry(auth)
+        access = await asyncio.to_thread(registry.require, principal, session.id)
+        return session_response(JSONResponse({"turns": sorted(session.turn_snapshots)}),
+                                registry, principal, access, archived=False)
 
     @router.get("/sessions/{session_id}/snapshots/{turn}")
-    async def snapshot(turn: int, session: WebSession = Depends(authorize)):
+    async def snapshot(turn: int, principal: Principal, auth: Auth, session: WebSession = Depends(authorize)):
+        registry = WebSessionRegistry(auth)
+        access = await asyncio.to_thread(registry.require, principal, session.id)
         if turn not in session.turn_snapshots:
             raise HTTPException(404, "snapshot not found")
-        return session.turn_snapshots[turn]
+        return session_response(JSONResponse(session.turn_snapshots[turn]), registry, principal, access, archived=False)
+
+    @router.get("/sessions/{session_id}/history")
+    async def history(session_id: str, principal: Principal, auth: Auth, cursor: int = 0):
+        registry = WebSessionRegistry(auth)
+        access = await asyncio.to_thread(registry.require, principal, session_id, archived=True)
+        if cursor < 0 or cursor >= 2**63 or (access.storage_id and access.init_state != "ready"):
+            raise HTTPException(404, "SESSION_HISTORY_UNAVAILABLE")
+        if access.storage_id:
+            try:
+                items = await asyncio.to_thread(read_formal_history, manager.root, session_id, access.storage_id,
+                                                principal.business_actor, after=cursor)
+            except (RecordingUnavailable, OSError, sqlite3.Error, ValueError):
+                pass
+            else:
+                next_cursor = items[49]["business_turn"] if len(items) > 50 else None
+                return session_response(JSONResponse({"items": items[:50], "next_cursor": next_cursor,
+                                                     "state": "readonly"}, headers={"Cache-Control": "no-store"}),
+                                        registry, principal, access, archived=True)
+        async def recorded_history():
+            actual = await asyncio.to_thread(registry.require, principal, session_id, archived=True)
+            if (actual.storage_id, actual.grant_epoch) != (access.storage_id, access.grant_epoch):
+                raise HTTPException(404, "session not found")
+            try:
+                recording = await asyncio.to_thread(read_recording, manager.root, session_id, access.storage_id)
+            except RecordingUnavailable:
+                raise HTTPException(404, "SESSION_HISTORY_UNAVAILABLE") from None
+            items = [item for line in recording.payload.splitlines()
+                     if (item := json.loads(line))["type"] == "turn_end" and item["turn"] > cursor]
+            return session_response(JSONResponse({"items": items[:50],
+                                                 "next_cursor": items[49]["turn"] if len(items) > 50 else None,
+                                                 "state": "readonly"}, headers={"Cache-Control": "no-store"}),
+                                    registry, principal, access, archived=True)
+
+        return DeferredRecordingResponse(manager.recording_slots, recorded_history)
 
     @router.get("/replays")
-    async def replays(principal: OptionalPrincipal, auth: Auth, response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        owned = await asyncio.to_thread(auth.recorded_sessions, principal) if principal else []
-        return {"items": await asyncio.to_thread(_replay_files, manager.root, owned)}
+    async def replays(principal: OptionalPrincipal, auth: Auth):
+        public = await asyncio.to_thread(_builtin_replays)
+        if principal is None:
+            return JSONResponse({"items": public}, headers={"Cache-Control": "no-store"})
+        registry = WebSessionRegistry(auth)
+        owned = await asyncio.to_thread(registry.list, principal, include_archived=True, limit=100)
+        included = []
+        for access in owned:
+            try:
+                async with manager.recording_slots:
+                    recording = await asyncio.to_thread(read_recording, manager.root, access.session_id,
+                                                        access.storage_id)
+                    summary = recording.summary(access.session_id) if recording.turns else None
+                    del recording
+            except RecordingUnavailable:
+                continue
+            if summary:
+                public.append(summary)
+                included.append(access)
+
+        def verify():
+            current = registry.list(principal, include_archived=True, limit=100)
+            if any(access not in current for access in included):
+                raise HTTPException(404, "session not found")
+
+        return AuthorizedResponse(JSONResponse({"items": public}, headers={"Cache-Control": "no-store"}), verify)
 
     @router.get("/replays/{source}/{name}")
     async def replay(source: str, name: str, principal: OptionalPrincipal, auth: Auth):
         if source == "recorded":
             if principal is None:
                 raise HTTPException(401, "Authentication required")
-            await asyncio.to_thread(auth.require_owner, principal, name, "web", archived=True)
-        path = _replay_path(manager.root, source, name)
-        if source == "builtin" and _replay_item(path, source) is None:
+            registry = WebSessionRegistry(auth)
+            access = await asyncio.to_thread(registry.require, principal, name, archived=True)
+            async def recorded_download():
+                actual = await asyncio.to_thread(registry.require, principal, name, archived=True)
+                if (actual.storage_id, actual.grant_epoch) != (access.storage_id, access.grant_epoch):
+                    raise HTTPException(404, "session not found")
+                try:
+                    recording = await asyncio.to_thread(read_recording, manager.root, name, access.storage_id)
+                except RecordingUnavailable:
+                    raise HTTPException(404, "replay not found") from None
+                return session_response(Response(recording.payload, media_type="application/x-ndjson",
+                                                 headers={"Cache-Control": "no-store"}),
+                                        registry, principal, access, archived=True)
+            return DeferredRecordingResponse(manager.recording_slots, recorded_download)
+        if source != "builtin":
+            raise HTTPException(404, "replay not found")
+        path = _builtin_replay_path(name)
+        if _replay_item(path, "builtin") is None:
             raise HTTPException(404, "replay not found")
         return FileResponse(path, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
@@ -988,7 +1415,8 @@ def build_router(manager: SessionManager) -> APIRouter:
         session = manager.get(session_id)
         return {
             "capabilities": runtime_capabilities(session.runtime),
-            "snapshot": await asyncio.to_thread(read_state, session.db_path, session.client_id, session.conv_id),
+            "snapshot": await asyncio.to_thread(read_state, session.db_path, session.client_id, session.conv_id,
+                                                existing=session.existing_business()),
             "budget": session.runtime.ledger.summary(),
         }
 
@@ -1011,7 +1439,8 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
         _app.state.auth = AuthService.from_env()
         await asyncio.to_thread(_app.state.auth.initialize)
         manager.resources = PublicRetailResources()
-        manager.root.mkdir(parents=True, exist_ok=True)
+        manager.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        await asyncio.to_thread(WebSessionRegistry(_app.state.auth).migrate)
         try:
             yield
         finally:

@@ -99,6 +99,8 @@ uv run --locked python -m api.web_console
 
 ## Web 工作台
 
+持久会话的私有卷、单 worker 启动、发布开关与回退步骤见 [Web 会话恢复与安全回退](docs/GETTING_STARTED.md#web-会话恢复与安全回退)。
+
 ![最终三栏工作台，S12 第八轮回执与订单状态变更](assets/p5c-workbench.jpg)
 
 - **对话**提供角色、证据引用、美元预览和最终回执。待确认操作与实际写入分开展示。

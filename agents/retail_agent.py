@@ -341,6 +341,8 @@ class RetailService:
         support_v2: bool = False,
         workflow_mode: str = "legacy",
         checkpoint_path: Optional[str | Path] = None,
+        existing_checkpoint=None,
+        existing_thread_id=None,
         confirmation_client: Any = None,
         confirmation_model: str = "",
         context_engine: Any = None,
@@ -397,7 +399,8 @@ class RetailService:
         self.workflow = None
         if workflow_mode == "langgraph":
             from agents.retail_workflow import RetailWorkflow
-            self.workflow = RetailWorkflow(self, checkpoint_path)
+            self.workflow = RetailWorkflow(self, checkpoint_path, existing_database=existing_checkpoint,
+                                           existing_thread_id=existing_thread_id)
 
     def _lock_for(self, client_user_id: str, conv_id: str) -> asyncio.Lock:
         key = (client_user_id, conv_id)
@@ -737,6 +740,9 @@ class RetailService:
             # 只供编排路由参考；执行时业务库仍按同轮同操作的判定独立核验。
             decision = self.store.confirmation_decision(client_user_id, conv_id, turn, str(item.get("op_id")))
             item["confirmation_approved"] = None if decision is None else bool(decision["approved"])
+        from core.retail_web_attempt import current_attempt
+
+        active_web = current_attempt.get()
         request = Request(
             message=message,
             user_id=client_user_id,
@@ -755,6 +761,8 @@ class RetailService:
                 "return_flow": (support_record or {}).get("return_flow", {}),
             }, pending_brief),
         )
+        if active_web is not None:
+            request.request_id = active_web.request_id
         if plan is not None:
             from agents.retail_plan import authorizes_write, open_goals
             from mcp_tools.retail_domain import WRITE_KINDS

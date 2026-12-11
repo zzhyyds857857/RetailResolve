@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 import aiosqlite
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from agents.web_checkpoint_evidence import AttemptTrackingSaver
+from core.retail_web_attempt import current_attempt
 from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -28,6 +29,7 @@ from monitor import live_events
 
 # 字典的字段结构 这些字段不要求在每个字典中全部出现
 class RetailGraphState(TypedDict, total=False):
+    web_attempt: dict[str, Any]
     current_task: str
     phase: str
     waiting_reason: str
@@ -44,12 +46,20 @@ class RetailGraphState(TypedDict, total=False):
     handoff: RoleHandoff
 
 
+def retail_thread_id(db_path: Path, actor: str, session_id: str) -> str:
+    identity = json.dumps([str(db_path), actor, session_id], ensure_ascii=False)
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
 class RetailWorkflow:
     """只持久化有界状态；Request、模型上下文与工具结果留在当前调用。"""
 
-    def __init__(self, service, checkpoint_path=None):
+    def __init__(self, service, checkpoint_path=None, *, existing_database=None, existing_thread_id=None):
         self.service = service
-        self.path = Path(checkpoint_path or service.store.db_path.with_suffix(".checkpoints.sqlite")).resolve()
+        self._existing_database = existing_database
+        self._existing_thread_id = existing_thread_id
+        self.path = (existing_database.path if existing_database else
+                     Path(checkpoint_path or service.store.db_path.with_suffix(".checkpoints.sqlite")).resolve())
         if self.path == service.store.db_path:
             raise ValueError("checkpoint 文件不能与业务数据库相同")
         self._call: ContextVar[dict] = ContextVar("retail_graph_call")
@@ -59,8 +69,7 @@ class RetailWorkflow:
 
     def config(self, client_user_id, conv_id):
         # 包含业务库边界，不能由外部传入任意 checkpoint id。
-        identity = json.dumps([str(self.service.store.db_path), client_user_id, conv_id], ensure_ascii=False)
-        return {"configurable": {"thread_id": hashlib.sha256(identity.encode()).hexdigest()}}
+        return {"configurable": {"thread_id": retail_thread_id(self.service.store.db_path, client_user_id, conv_id)}}
 
     async def start(self):
         async with self._start_lock:
@@ -69,9 +78,18 @@ class RetailWorkflow:
     async def _start(self):
         if self._graph is not None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = await aiosqlite.connect(str(self.path))
-        saver = AsyncSqliteSaver(self._connection)
+        if self._existing_database:
+            from api.web_session_storage import ExistingSessionSaver
+
+            async def validate(conn):
+                await ExistingSessionSaver(conn, self._existing_database.storage_id, self._existing_thread_id).setup()
+
+            self._connection = await self._existing_database.connect_saver(writable=True, validate=validate)
+            saver = ExistingSessionSaver(self._connection, self._existing_database.storage_id, self._existing_thread_id)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._connection = await aiosqlite.connect(str(self.path))
+            saver = AttemptTrackingSaver(self._connection)
         builder = StateGraph(RetailGraphState)
         for name in ("prepare_state", "route_agent", "run_agent", "leave_return", "cancel_return", "update_result", "wait_user", "resume_input", "recover_result"):
             builder.add_node(name, self._live_node(name, getattr(self, "_" + name)))
@@ -336,7 +354,11 @@ class RetailWorkflow:
         call = self._call.get()
         if not isinstance(message, str) or message != call["message"]:
             raise ValueError("恢复值必须来自本轮真实用户文本")
-        return {"current_input": message, "node_path": ["wait_user"]}
+        web = current_attempt.get()
+        result = {"current_input": message, "node_path": ["wait_user"]}
+        if web:
+            result["web_attempt"] = web.binding.graph()
+        return result
 
     async def _resume_input(self, state):
         roles = self._reset_roles(self._call.get()) if self._uses_roles() else {}
@@ -392,6 +414,9 @@ class RetailWorkflow:
                 resumed = snapshot.next == ("wait_user",) and has_interrupt and not unknown
                 # 判断当前是否是正常等待点否则进入恢复路径
                 recovering = (bool(snapshot.next) and not resumed) or unknown
+                web = current_attempt.get()
+                if recovering and web is not None:
+                    raise ValueError("The original Web graph requires review")
                 if recovering:
                     # 结束未完成的调度位置，转只读核实；不执行其悬挂节点。
                     await self._graph.aupdate_state(config, {}, as_node="recover_result")
@@ -401,6 +426,8 @@ class RetailWorkflow:
                     "node_path": [], "waiting_reason": "", "result": {}, "pending_refs": [],
                     **(self._reset_roles(call) if self._uses_roles() else {}),
                 }
+                if web is not None and not resumed:
+                    value["web_attempt"] = web.binding.graph()
                 output = await self._graph.ainvoke(value, config)
                 snapshot = await self._graph.aget_state(config)
             result = call["result"]

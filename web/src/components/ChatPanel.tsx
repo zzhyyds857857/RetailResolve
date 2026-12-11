@@ -80,8 +80,8 @@ export function ChatPanel(props: {
           const mode = turn.replyEvidence?.mode;
           return (
             <div key={turn.n} className="chat-turn" data-turn={turn.n}>
-              <p className="speaker customer">{t("customer")}</p>
-              <div className="msg user">{turn.message}</div>
+              {turn.message && <><p className="speaker customer">{t("customer")}</p>
+                <div className="msg user">{turn.message}</div></>}
               <p className="speaker">{t("agent")}{turn.primaryAgent ? " · " + turn.primaryAgent : ""}</p>
               {turn.running ? (
                 <div className="msg bot typing" role="status" aria-label={t("thinking")}><i /><i /><i /></div>
@@ -134,6 +134,7 @@ export function ChatPanel(props: {
                 <span className="mono">{p.order_id || p.target_key}</span>
                 <code title={t("operation")}>{p.op_id}</code>
                 {typeof p.amount === "number" && <span className="mono">USD {p.amount.toFixed(2)}</span>}
+                {p.display_text && <p className="confirm-preview">{p.display_text}</p>}
               </li>
             ))}
           </ul>

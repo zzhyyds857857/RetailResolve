@@ -24,6 +24,8 @@ from agents.agent_orchestrator import Request
 from agents.retail_tools import retail_tool_scope, retail_tools
 from agents.tools import AgentToolSpec, validate_tool_input
 from mcp_tools.retail_protocol import RetailContextError, parse_context_meta
+from core.retail_web_attempt import current_dispatch, fingerprint
+from mcp_tools.retail_protocol import _meta_mapping
 from mcp_tools.retail_store import RetailStore, RetailStoreError
 
 logger = logging.getLogger("retail_mcp")
@@ -62,13 +64,23 @@ def _build_server() -> Tuple[
     Server, Dict[str, AgentToolSpec], RetailStore, str
 ]:
     """打开共用业务库并注册固定工具白名单。"""
-    db_path = Path(_required_env("RETAIL_DB_PATH")).expanduser().resolve()
+    db_path = Path(_required_env("RETAIL_DB_PATH")).expanduser()
     seed_path = Path(_required_env("RETAIL_SEED_PATH")).expanduser().resolve()
     language = os.getenv("RETAIL_LANGUAGE", "zh").strip().lower() or "zh"
     if language not in ("zh", "en"):
         raise RuntimeError(f"不支持的 RETAIL_LANGUAGE: {language!r}")
 
-    store = RetailStore(db_path, seed_path, language=language)
+    existing_database = None
+    if any(name in os.environ for name in (
+        "RETAIL_EXISTING_WEB_ROOT", "RETAIL_EXISTING_WEB_SESSION", "RETAIL_EXISTING_WEB_STORAGE",
+    )):
+        from api.web_existing_sqlite import ExistingDatabase
+
+        existing_database = ExistingDatabase(Path(_required_env("RETAIL_EXISTING_WEB_ROOT")),
+                                             _required_env("RETAIL_EXISTING_WEB_SESSION"),
+                                             _required_env("RETAIL_EXISTING_WEB_STORAGE"),
+                                             "retail.sqlite")
+    store = RetailStore(db_path, seed_path, language=language, existing_database=existing_database)
     specs = retail_tools(store, None, language=language)
     if set(specs) != set(EXPECTED_TOOL_NAMES):
         raise RuntimeError(
@@ -89,9 +101,11 @@ def _build_server() -> Tuple[
             for spec in specs.values()
         ]
 
+    consumed: set[str] = set()
+
     async def call_tool(req: types.CallToolRequest) -> types.ServerResult:
         return await _call_tool(
-            req, specs, store, language, server.request_context.meta
+            req, specs, store, language, server.request_context.meta, consumed=consumed
         )
 
     server.request_handlers[types.CallToolRequest] = call_tool
@@ -104,6 +118,8 @@ async def _call_tool(
     store: RetailStore,
     language: str,
     request_meta: Any,
+    *,
+    consumed: set[str] | None = None,
 ) -> types.ServerResult:
     name = str(req.params.name)
     spec = specs.get(name)
@@ -118,6 +134,20 @@ async def _call_tool(
     except RetailContextError as ex:
         logger.info("rejected tool=%s reason=context pid=%s", name, os.getpid())
         raise _error(types.INVALID_PARAMS, str(ex)) from ex
+
+    permit = _meta_mapping(request_meta).get("web_dispatch")
+    if permit is not None or store._existing_database is not None:
+        fields = {"dispatch_id", "dispatch_seq", "generation", "attempt_id", "attempt_seq",
+                  "fingerprint", "action", "op_id"}
+        if (not isinstance(permit, dict) or set(permit) != fields or consumed is None
+                or permit["generation"] != os.getenv("RETAIL_WEB_GENERATION") or not permit["generation"]
+                or not isinstance(permit["dispatch_id"], str) or permit["dispatch_id"] in consumed
+                or permit["action"] != name or permit["fingerprint"] != fingerprint(req.params.arguments or {})
+                or (permit["op_id"] is not None and not isinstance(permit["op_id"], str))
+                or not store.matches_web_binding(context.client_user_id, context.conv_id, context.turn,
+                                                 context.request_id, permit["attempt_id"], permit["attempt_seq"])):
+            raise _error(types.INVALID_PARAMS, "Invalid Web dispatch permit")
+        consumed.add(permit["dispatch_id"])
 
     current_turn = store.current_turn(context.client_user_id, context.conv_id)
     if current_turn != context.turn:
@@ -164,6 +194,7 @@ async def _call_tool(
         ),
     )
 
+    token = current_dispatch.set(permit)
     try:
         result = spec.handler(request, args)
         if inspect.isawaitable(result):
@@ -182,6 +213,9 @@ async def _call_tool(
             _message(language, "工具执行失败", f"Tool execution failed: {name}"),
         ) from ex
 
+    finally:
+        current_dispatch.reset(token)
+
     if not isinstance(result, dict):
         logger.error(
             "invalid_result tool=%s request_id=%s pid=%s",
@@ -194,6 +228,8 @@ async def _call_tool(
             _message(language, "工具返回格式无效", "Invalid tool result"),
         )
 
+    if permit is not None:
+        result = {**result, "_web_dispatch_receipt": permit["dispatch_id"]}
     is_error = result.get("success") is False
     logger.info(
         "call tool=%s request_id=%s turn=%s success=%s pid=%s",
