@@ -50,6 +50,16 @@ def _password_hash(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PASSWORD_ROUNDS).hex()
 
 
+def configured_origin():
+    origin = os.getenv("RETAIL_AUTH_ORIGIN", "").strip().rstrip("/")
+    parsed = urlsplit(origin)
+    production = os.getenv("APP_ENV", "").strip().lower() in {"production", "prod"}
+    if origin and (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                   or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
+        raise RuntimeError("RETAIL_AUTH_ORIGIN must be an HTTP(S) origin")
+    return origin, production
+
+
 class AuthService:
     def __init__(self, path: Path, *, origin: str = "", secure: bool = False):
         self.path = path.resolve()
@@ -59,12 +69,8 @@ class AuthService:
     @classmethod
     def from_env(cls) -> AuthService:
         configured = os.getenv("RETAIL_AUTH_DB", "").strip()
-        origin = os.getenv("RETAIL_AUTH_ORIGIN", "").strip().rstrip("/")
+        origin, production = configured_origin()
         parsed = urlsplit(origin)
-        production = os.getenv("APP_ENV", "").strip().lower() in {"production", "prod"}
-        if origin and (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                       or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment):
-            raise RuntimeError("RETAIL_AUTH_ORIGIN must be an HTTP(S) origin")
         if production and (not configured or not Path(configured).is_absolute() or parsed.scheme != "https"):
             raise RuntimeError("Production requires an explicit absolute RETAIL_AUTH_DB and HTTPS RETAIL_AUTH_ORIGIN")
         return cls(Path(configured or ROOT / "data" / "auth.sqlite"), origin=origin,
@@ -126,17 +132,23 @@ class AuthService:
                              ((account_id, customer) for customer in customers))
         return account_id
 
+    def _begin_login_write(self, connection):
+        connection.execute("BEGIN IMMEDIATE")
+
+    def _begin_auth_read(self, connection):
+        connection.execute("BEGIN")
+
     def _admit_login(self, username: str, peer: str) -> None:
         now = int(time.time())
         with closing(self._connect()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
+            self._begin_login_write(conn)
             conn.execute("DELETE FROM auth_attempts WHERE window_start <= ?", (now - ATTEMPT_WINDOW,))
             for bucket, limit in ((f"name:{_digest(username)}", 8), (f"peer:{peer}", 30), ("global", 120)):
                 row = conn.execute("SELECT count FROM auth_attempts WHERE bucket=?", (bucket,)).fetchone()
                 if row is not None and row["count"] >= limit:
                     raise HTTPException(429, "Too many login attempts", headers={"Retry-After": str(ATTEMPT_WINDOW)})
                 conn.execute(
-                    "INSERT INTO auth_attempts VALUES (?, ?, 1) ON CONFLICT(bucket) DO UPDATE SET count=count+1",
+                    "INSERT INTO auth_attempts VALUES (?, ?, 1) ON CONFLICT(bucket) DO UPDATE SET count=auth_attempts.count+1",
                     (bucket, now),
                 )
 
@@ -162,7 +174,7 @@ class AuthService:
         if not TOKEN_PATTERN.fullmatch(token):
             raise HTTPException(401, "Authentication required")
         with closing(self._connect()) as conn:
-            conn.execute("BEGIN")
+            self._begin_auth_read(conn)
             row = conn.execute(
                 "SELECT s.id AS sid, a.id AS aid, a.role FROM auth_sessions s "
                 "JOIN auth_accounts a ON s.account_id=a.id "
@@ -177,7 +189,7 @@ class AuthService:
 
     def stream_allowed(self, principal: AuthPrincipal) -> bool:
         with closing(self._connect()) as conn:
-            conn.execute("BEGIN")
+            self._begin_auth_read(conn)
             row = conn.execute(
                 "SELECT a.role FROM auth_sessions s JOIN auth_accounts a ON a.id=s.account_id "
                 "WHERE s.id=? AND a.id=? AND a.disabled=0 AND s.revoked=0 AND s.expires_at>?",

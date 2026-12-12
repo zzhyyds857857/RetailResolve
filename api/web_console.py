@@ -586,6 +586,9 @@ class SessionManager:
                 except Exception:
                     logger.exception("关闭会话 %s 运行时失败", session_id)
 
+    async def _verify_anchor(self, runtime, registration, actor, registry):
+        return await safe_anchor(runtime, registration, actor, registry)
+
     async def open(self, principal: AuthPrincipal, session_id: str, registry: WebSessionRegistry) -> WebSession:
         waiter = object()
         async with self._create_lock:
@@ -617,7 +620,7 @@ class SessionManager:
                 opening.waiters[waiter] = principal
         if session is not None:
             try:
-                await safe_anchor(session.runtime, registration, session.client_id, registry)
+                await self._verify_anchor(session.runtime, registration, session.client_id, registry)
                 if registry.recovery_registration(principal, session_id) != registration:
                     raise HTTPException(409, "SESSION_REVIEW_REQUIRED")
                 if self.sessions.get(session_id) is not session or session.close_requested.is_set():
@@ -796,7 +799,7 @@ async def admit_turn(session: WebSession, principal: AuthPrincipal, registry: We
 
 
 async def run_turn(session: WebSession, message: str, web: WebAttempt | None = None,
-                   before: GraphEvidence | None = None) -> asyncio.Queue:
+                   before: GraphEvidence | None = None, *, finish_turn=None) -> asyncio.Queue:
     """启动一轮对话，返回事件队列；None 表示本轮事件结束。客户端断开不影响本轮执行。"""
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -861,19 +864,23 @@ async def run_turn(session: WebSession, message: str, web: WebAttempt | None = N
                     raise RuntimeError("The customer turn has no committed publication")
             if web is not None:
                 web.closed = True
-                binding = web.binding
-                after = await read_graph(session.runtime, session.client_id, session.id, binding.thread_id)
-                saver = session.runtime.service.workflow._graph.checkpointer
-                certify_writes(web, before, after, message, saver.serde)
-                evidence = digest(session.runtime, after, binding.actor, binding.session_id,
-                                  binding.attempt_id, binding.attempt_seq, binding.thread_id,
-                                  binding.business_turn, before.root,
-                                  web.registry.dispatch_evidence(session.id, binding.attempt_id))
-                if not web.registry.anchor(web.attempt, checkpoint_id=after.root,
-                                           business_turn=binding.business_turn, digest=evidence):
-                    raise EvidenceError("The admitted attempt could not advance the original anchor")
+                if finish_turn is not None:
+                    snapshot = await finish_turn(session, web, before, message)
+                else:
+                    binding = web.binding
+                    after = await read_graph(session.runtime, session.client_id, session.id, binding.thread_id)
+                    saver = session.runtime.service.workflow._graph.checkpointer
+                    certify_writes(web, before, after, message, saver.serde)
+                    evidence = digest(session.runtime, after, binding.actor, binding.session_id,
+                                      binding.attempt_id, binding.attempt_seq, binding.thread_id,
+                                      binding.business_turn, before.root,
+                                      web.registry.dispatch_evidence(session.id, binding.attempt_id))
+                    if not web.registry.anchor(web.attempt, checkpoint_id=after.root,
+                                               business_turn=binding.business_turn, digest=evidence):
+                        raise EvidenceError("The admitted attempt could not advance the original anchor")
+                    snapshot = after.snapshot
                 anchored = True
-                session.waiting_confirmation = after.snapshot.next == ("wait_user",)
+                session.waiting_confirmation = snapshot.next == ("wait_user",)
             previous_operations = session.snapshot["state"].get("pending_actions", {})
             refresh({"turn_end": True})
             session.turn_snapshots[turn] = session.snapshot
@@ -967,7 +974,10 @@ class TurnInput(BaseModel):
 
 def _search_business(path: Path, query: str, customer_id: Optional[str],
                      existing: ExistingDatabase | None = None) -> Dict[str, Any]:
-    snapshot = read_business(path, customer_id, existing=existing)
+    return filter_business(read_business(path, customer_id, existing=existing), query)
+
+
+def filter_business(snapshot, query):
     term = query.casefold()
     return {
         "counts": {table: len(rows) for table, rows in snapshot.items()},
@@ -1122,11 +1132,11 @@ def _builtin_replays() -> List[Dict[str, Any]]:
     return items
 
 
-def build_router(manager: SessionManager) -> APIRouter:
+def build_router(manager: SessionManager, *, postgres=False, registry_factory=WebSessionRegistry) -> APIRouter:
     router = APIRouter(prefix="/api/web")
 
     async def authorize(session_id: str, principal: Principal, auth: Auth) -> WebSession:
-        await asyncio.to_thread(WebSessionRegistry(auth).require, principal, session_id)
+        await asyncio.to_thread(registry_factory(auth).require, principal, session_id)
         return manager.get(session_id)
 
     @router.get("/health")
@@ -1152,7 +1162,10 @@ def build_router(manager: SessionManager) -> APIRouter:
             profile = resolve_product_profile()
         except ProfileError as ex:
             raise HTTPException(503, str(ex)) from ex
-        return {"profile": profile.name, "mode": profile.agent_mode, "language": profile.language}
+        result = {"profile": profile.name, "mode": profile.agent_mode, "language": profile.language}
+        if postgres:
+            result["database"] = "postgresql"
+        return result
 
     @router.post("/sessions")
     async def create_session(body: SessionInput, principal: Principal, auth: Auth):
@@ -1163,7 +1176,7 @@ def build_router(manager: SessionManager) -> APIRouter:
             profile = resolve_product_profile(name=body.profile, agent_mode=body.mode, language=body.language)
         except RuntimeError as ex:
             raise HTTPException(503, str(ex)) from ex
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         try:
             session = await manager.create(profile.agent_mode, profile.language, profile=profile.name,
                                            principal=principal, registry=registry)
@@ -1190,7 +1203,7 @@ def build_router(manager: SessionManager) -> APIRouter:
                     or len(stamp) > 18 or not session_id.isascii() or len(session_id) > 80):
                 raise HTTPException(400, "INVALID_SESSION_CURSOR")
             before = (int(stamp), session_id)
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         rows = await asyncio.to_thread(registry.list, principal, include_archived=include_archived,
                                        before=before, limit=51)
         items = [{"id": row.session_id, "mode": row.agent_mode, "language": row.language,
@@ -1217,7 +1230,7 @@ def build_router(manager: SessionManager) -> APIRouter:
     async def archive_session(session_id: str, principal: Principal, auth: Auth):
         async with manager._create_lock:
             session = manager.sessions.get(session_id)
-            WebSessionRegistry(auth).archive(principal, session_id, busy=bool(session and session.lock.locked()))
+            registry_factory(auth).archive(principal, session_id, busy=bool(session and session.lock.locked()))
             owner = manager._request_close(session_id)
         if owner is not None:
             await asyncio.shield(owner)
@@ -1226,7 +1239,7 @@ def build_router(manager: SessionManager) -> APIRouter:
     @router.post("/sessions/{session_id}/release", status_code=204)
     async def release_session(session_id: str, principal: Principal, auth: Auth):
         async with manager._create_lock:
-            await asyncio.to_thread(WebSessionRegistry(auth).require, principal, session_id, archived=True)
+            await asyncio.to_thread(registry_factory(auth).require, principal, session_id, archived=True)
             session = manager.sessions.get(session_id)
             if session and session.lock.locked():
                 raise HTTPException(409, "SESSION_BUSY")
@@ -1237,7 +1250,7 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.post("/sessions/{session_id}/open")
     async def open_session(session_id: str, principal: Principal, auth: Auth):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         session = await manager.open(principal, session_id, registry)
         access = registry.require(principal, session_id)
         response = JSONResponse({"id": session.id, "mode": session.mode, "language": session.language,
@@ -1248,8 +1261,10 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.post("/sessions/{session_id}/turns")
     async def post_turn(session_id: str, body: TurnInput, principal: Principal, auth: Auth):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         registry.require(principal, session_id)
+        if postgres:
+            await manager.require_executor()
         session = manager.sessions.get(session_id)
         if session is None:
             if not manager.recovery_enabled:
@@ -1263,8 +1278,12 @@ def build_router(manager: SessionManager) -> APIRouter:
                 raise HTTPException(409, "SESSION_BUSY")
             await session.lock.acquire()
         try:
-            web, before = await admit_turn(session, principal, registry)
-            queue = await run_turn(session, body.message, web, before)
+            if postgres:
+                web, before = await manager.admit_turn(session, principal, registry)
+                queue = await run_turn(session, body.message, web, before, finish_turn=manager.finish_turn)
+            else:
+                web, before = await admit_turn(session, principal, registry)
+                queue = await run_turn(session, body.message, web, before)
         except BaseException:
             session.lock.release()
             raise
@@ -1286,10 +1305,13 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.get("/sessions/{session_id}/db")
     async def database(session_id: str, principal: Principal, auth: Auth, q: str = ""):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         access = await asyncio.to_thread(registry.require, principal, session_id)
         if access.storage_id is None or access.init_state != "ready":
             raise HTTPException(409, "SESSION_RECOVERY_UNAVAILABLE")
+        if postgres:
+            content = await asyncio.to_thread(manager.database_snapshot, principal, access, q)
+            return session_response(JSONResponse(content), registry, principal, access, archived=False)
         session = manager.sessions.get(session_id)
         cached = session.snapshot if session is not None else None
         if session is None:
@@ -1309,14 +1331,14 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.get("/sessions/{session_id}/snapshots")
     async def snapshots(principal: Principal, auth: Auth, session: WebSession = Depends(authorize)):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         access = await asyncio.to_thread(registry.require, principal, session.id)
         return session_response(JSONResponse({"turns": sorted(session.turn_snapshots)}),
                                 registry, principal, access, archived=False)
 
     @router.get("/sessions/{session_id}/snapshots/{turn}")
     async def snapshot(turn: int, principal: Principal, auth: Auth, session: WebSession = Depends(authorize)):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         access = await asyncio.to_thread(registry.require, principal, session.id)
         if turn not in session.turn_snapshots:
             raise HTTPException(404, "snapshot not found")
@@ -1324,10 +1346,16 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.get("/sessions/{session_id}/history")
     async def history(session_id: str, principal: Principal, auth: Auth, cursor: int = 0):
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         access = await asyncio.to_thread(registry.require, principal, session_id, archived=True)
         if cursor < 0 or cursor >= 2**63 or (access.storage_id and access.init_state != "ready"):
             raise HTTPException(404, "SESSION_HISTORY_UNAVAILABLE")
+        if postgres:
+            items = await asyncio.to_thread(manager.history, principal, access, cursor)
+            next_cursor = items[49]["business_turn"] if len(items) > 50 else None
+            return session_response(JSONResponse({"items": items[:50], "next_cursor": next_cursor,
+                                                 "state": "readonly"}, headers={"Cache-Control": "no-store"}),
+                                    registry, principal, access, archived=True)
         if access.storage_id:
             try:
                 items = await asyncio.to_thread(read_formal_history, manager.root, session_id, access.storage_id,
@@ -1359,9 +1387,9 @@ def build_router(manager: SessionManager) -> APIRouter:
     @router.get("/replays")
     async def replays(principal: OptionalPrincipal, auth: Auth):
         public = await asyncio.to_thread(_builtin_replays)
-        if principal is None:
+        if principal is None or postgres:
             return JSONResponse({"items": public}, headers={"Cache-Control": "no-store"})
-        registry = WebSessionRegistry(auth)
+        registry = registry_factory(auth)
         owned = await asyncio.to_thread(registry.list, principal, include_archived=True, limit=100)
         included = []
         for access in owned:
@@ -1386,10 +1414,10 @@ def build_router(manager: SessionManager) -> APIRouter:
 
     @router.get("/replays/{source}/{name}")
     async def replay(source: str, name: str, principal: OptionalPrincipal, auth: Auth):
-        if source == "recorded":
+        if source == "recorded" and not postgres:
             if principal is None:
                 raise HTTPException(401, "Authentication required")
-            registry = WebSessionRegistry(auth)
+            registry = registry_factory(auth)
             access = await asyncio.to_thread(registry.require, principal, name, archived=True)
             async def recorded_download():
                 actual = await asyncio.to_thread(registry.require, principal, name, archived=True)
@@ -1409,6 +1437,9 @@ def build_router(manager: SessionManager) -> APIRouter:
         if _replay_item(path, "builtin") is None:
             raise HTTPException(404, "replay not found")
         return FileResponse(path, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+    if postgres:
+        return router
 
     @router.get("/diagnostics/sessions/{session_id}", dependencies=[Depends(require_admin)])
     async def diagnostics(session_id: str):
@@ -1436,6 +1467,8 @@ def create_app(manager: Optional[SessionManager] = None) -> FastAPI:
         from agents.runtime_profiles import load_product_env
 
         load_product_env(ROOT / ".env")
+        if os.getenv("RETAIL_POSTGRES_DSN"):
+            raise RuntimeError("PostgreSQL product mode is served only by api.postgres_web:app")
         _app.state.auth = AuthService.from_env()
         await asyncio.to_thread(_app.state.auth.initialize)
         manager.resources = PublicRetailResources()

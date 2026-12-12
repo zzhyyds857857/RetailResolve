@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 
 from mcp_tools.retail_domain import DomainError
+from mcp_tools.retail_sql import event_json_text
 
 
 UNKNOWN_REPLY = {
@@ -125,8 +126,8 @@ def record_publication(conn: sqlite3.Connection, actor: str, session_id: str, tu
     manifest = None
     if binding is not None:
         events = conn.execute(
-            """SELECT event_id,event_type,op_id FROM retail_events WHERE client_user_id=? AND conv_id=?
-               AND json_extract(payload_json, '$.web_attempt_id')=? ORDER BY event_id""",
+            "SELECT event_id,event_type,op_id FROM retail_events WHERE client_user_id=? AND conv_id=?"
+            f" AND {event_json_text(conn, 'web_attempt_id')}=? ORDER BY event_id",
             (actor, session_id, binding[0]),
         ).fetchall()
         result_states = set()

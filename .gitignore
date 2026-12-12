@@ -14,6 +14,7 @@
 !/LICENSE
 !/THIRD_PARTY_NOTICES.md
 !/compose.yml
+!/compose.postgres.yml
 !/pyproject.toml
 !/uv.lock
 !/api/
@@ -28,6 +29,9 @@
 !/mcp_tools/
 /mcp_tools/*
 !/mcp_tools/*.py
+!/mcp_tools/postgres_migrations/
+/mcp_tools/postgres_migrations/*
+!/mcp_tools/postgres_migrations/*.sql
 !/memory/
 /memory/*
 !/memory/*.py
@@ -44,6 +48,7 @@
 !/evaluation/evaluator.py
 !/evaluation/retail_budget.py
 !/evaluation/retail_ledger.py
+!/evaluation/postgres_ledger.py
 !/evaluation/token_estimation_eval.py
 !/evaluation/context_selection_eval.py
 !/evaluation/retail_metrics.py
@@ -89,6 +94,7 @@
 !/tests/test_qwen_reranker.py
 !/tests/test_public_release.py
 !/tests/test_web_console.py
+!/tests/test_postgres_product.py
 !/tests/test_runtime_profiles.py
 !/tests/test_token_context.py
 !/tests/test_demo_zh.py
@@ -115,6 +121,7 @@
 !/docs/AGENT_DESIGN.md
 !/docs/ARCHITECTURE.md
 !/docs/GETTING_STARTED.md
+!/docs/POSTGRES_PRODUCT.md
 !/docs/RAG_DESIGN.md
 !/docs/TESTING.md
 !/docs/TOOL_SECURITY.md

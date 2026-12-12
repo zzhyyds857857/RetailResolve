@@ -2,6 +2,8 @@
 
 运行环境为 Python 3.12 和 uv，Web 构建另需 Node.js 与 npm。Windows 用户可在 PowerShell 构建 Web，再从 WSL2 Ubuntu 进入同一仓库启动 Python 服务。先安装锁定依赖。首次同步依赖和获取运行资产会访问上游，播放已发布的回放不会调用模型。 [Python 依赖](../pyproject.toml) · [前端依赖](../web/package.json)
 
+共享数据库产品模式见 [PostgreSQL 启动与验证](POSTGRES_PRODUCT.md)。
+
 ## 无密钥播放 Web 回放
 
 在 Windows PowerShell 执行：

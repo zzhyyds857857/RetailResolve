@@ -80,7 +80,14 @@ def _build_server() -> Tuple[
                                              _required_env("RETAIL_EXISTING_WEB_SESSION"),
                                              _required_env("RETAIL_EXISTING_WEB_STORAGE"),
                                              "retail.sqlite")
-    store = RetailStore(db_path, seed_path, language=language, existing_database=existing_database)
+    postgres_dsn = os.getenv("RETAIL_POSTGRES_MCP_DSN")
+    if postgres_dsn:
+        from mcp_tools.postgres_connection import pool_for
+        from mcp_tools.postgres_retail_store import PostgresRetailStore
+
+        store = PostgresRetailStore(pool_for(postgres_dsn, size=3), seed_path, language=language)
+    else:
+        store = RetailStore(db_path, seed_path, language=language, existing_database=existing_database)
     specs = retail_tools(store, None, language=language)
     if set(specs) != set(EXPECTED_TOOL_NAMES):
         raise RuntimeError(
@@ -136,7 +143,8 @@ async def _call_tool(
         raise _error(types.INVALID_PARAMS, str(ex)) from ex
 
     permit = _meta_mapping(request_meta).get("web_dispatch")
-    if permit is not None or store._existing_database is not None:
+    authorize_tool = getattr(store, "authorize_tool", None)
+    if permit is not None or store._existing_database is not None or authorize_tool is not None:
         fields = {"dispatch_id", "dispatch_seq", "generation", "attempt_id", "attempt_seq",
                   "fingerprint", "action", "op_id"}
         if (not isinstance(permit, dict) or set(permit) != fields or consumed is None
@@ -181,24 +189,21 @@ async def _call_tool(
         )
         raise _error(types.INVALID_PARAMS, str(ex)) from ex
 
-    request = Request(
-        message=context.message,
-        user_id=context.client_user_id,
-        conv_id=context.conv_id,
-        turn=context.turn,
-        retail_user_id=store.bound_user_id(
-            context.client_user_id, context.conv_id
-        ),
-        retail_pending=store.active_pending(
-            context.client_user_id, context.conv_id
-        ),
-    )
+    from contextlib import nullcontext
 
+    guard = (authorize_tool(permit, context.client_user_id, context.conv_id)
+             if authorize_tool is not None else nullcontext())
     token = current_dispatch.set(permit)
     try:
-        result = spec.handler(request, args)
-        if inspect.isawaitable(result):
-            result = await result
+        with guard:
+            request = Request(
+                message=context.message, user_id=context.client_user_id, conv_id=context.conv_id, turn=context.turn,
+                retail_user_id=store.bound_user_id(context.client_user_id, context.conv_id),
+                retail_pending=store.active_pending(context.client_user_id, context.conv_id),
+            )
+            result = spec.handler(request, args)
+            if inspect.isawaitable(result):
+                result = await result
     except RetailStoreError as ex:
         result = {"success": False, "error": str(ex)}
     except Exception as ex:
@@ -261,12 +266,17 @@ async def _run() -> None:
         language,
         len(specs),
     )
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            server.create_initialization_options(),
-        )
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(
+                read_stream,
+                write_stream,
+                server.create_initialization_options(),
+            )
+    finally:
+        pool = getattr(store, "pool", None)
+        if pool is not None:
+            pool.close()
 
 
 def main() -> None:

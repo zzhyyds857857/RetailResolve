@@ -62,6 +62,7 @@ class RetailLedger:
         *,
         settlement_policy: str = "legacy",
         existing_database=None,
+        product_storage: bool = False,
     ):
         self._existing_database = existing_database
         if budget_cny <= 0:
@@ -79,7 +80,7 @@ class RetailLedger:
         if existing_database:
             if Path(path) != existing_database.path or existing_database.name != "ledger.sqlite":
                 raise LedgerError("Unexpected existing Ledger database")
-        else:
+        elif not product_storage:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         # 最近一次在发送前被拒绝的原因；调用方据此区分预算停止与普通模型失败。

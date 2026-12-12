@@ -43,11 +43,11 @@ def serve(fd, root, phase):
     ]
     confirm_tools = [cancel, None, cancel]
     if phase == "hot-switch":
-        plan_tools = deque(preview_tools + [None] + confirm_tools)
+        scripted_tools = preview_tools + [None] + confirm_tools
     elif phase == "preview":
-        plan_tools = deque(preview_tools)
+        scripted_tools = preview_tools
     else:
-        plan_tools = deque(confirm_tools if phase == "confirm" or phase in FAULTS else [])
+        scripted_tools = confirm_tools if phase == "confirm" or phase in FAULTS else []
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -57,8 +57,9 @@ def serve(fd, root, phase):
         return process
 
     class Script:
-        def __init__(self, stage):
+        def __init__(self, stage, plan_tools):
             self.stage = stage
+            self.plan_tools = plan_tools
             self.messages = self
 
         async def create(self, **kwargs):
@@ -81,11 +82,11 @@ def serve(fd, root, phase):
                 block = SimpleNamespace(type="text", text=json.dumps({"decisions": [
                     {"op_id": item["op_id"], "approved": True, "reason": "Explicit confirmation"},
                 ]}))
-            elif stage in {"roles", "agent"} and plan_tools:
-                if tool := plan_tools.popleft():
+            elif stage in {"roles", "agent"} and self.plan_tools:
+                if tool := self.plan_tools.popleft():
                     name, inputs = tool
                     assert name in {t["name"] for t in kwargs["tools"]}
-                    block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"n04b-{len(plan_tools)}")
+                    block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"n04b-{len(self.plan_tools)}")
             elif stage not in {"roles", "agent", "composer", "memory"}:
                 raise AssertionError(f"Unexpected model stage: {stage}")
             if block is None:
@@ -94,8 +95,10 @@ def serve(fd, root, phase):
                                    usage=SimpleNamespace(input_tokens=0, output_tokens=0))
 
     def build_client(**kwargs):
+        plan_tools = deque(scripted_tools)
+
         def for_stage(stage, count_turn=False):
-            return BudgetedClient(Script(stage), kwargs["ledger"], stage, count_turn)
+            return BudgetedClient(Script(stage, plan_tools), kwargs["ledger"], stage, count_turn)
         client = for_stage(kwargs["stage"])
         client.for_stage = for_stage
         return client
@@ -132,8 +135,13 @@ def serve(fd, root, phase):
         RetailMCPClient.start = drop_one_result
 
     web_console.asset_paths = lambda: (config.SEED_PATH, config.POLICY_PATH)
-    manager = web_console.SessionManager(root / "sessions")
-    uvicorn.run(web_console.create_app(manager), fd=fd, log_level="info")
+    if os.getenv("RETAIL_POSTGRES_DSN"):
+        from api.postgres_web import create_app
+
+        app = create_app()
+    else:
+        app = web_console.create_app(web_console.SessionManager(root / "sessions"))
+    uvicorn.run(app, fd=fd, log_level="info")
 
 
 def serve_legacy(fd, root):
@@ -182,7 +190,8 @@ def serve_legacy(fd, root):
 
 
 @contextmanager
-def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="multi", previous=None):
+def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="multi", previous=None,
+                postgres_dsn=None, executor=True):
     from evaluation.harness import config
 
     repo = previous or Path(__file__).resolve().parents[1]
@@ -194,6 +203,9 @@ def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="m
         LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false", ORDERWEAVE_WEB_RECOVERY="1",
         RETAIL_SEMANTIC_ROUTING="false",
     )
+    if postgres_dsn:
+        env["RETAIL_POSTGRES_DSN"] = postgres_dsn
+        env["RETAIL_POSTGRES_EXECUTOR"] = "1" if executor else "0"
     if phase in {"config-rollback", "hot-switch"}:
         env["ORDERWEAVE_WEB_RECOVERY"] = "0"
     env["RETAIL_RUNTIME_PROFILE"] = profile

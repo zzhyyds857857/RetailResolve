@@ -101,9 +101,11 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
   const [agentMode, setAgentMode] = useState<string>(() => readPref<string>("ow.mode", "multi"));
   const [profile, setProfile] = useState<"lite" | "full">("lite");
   const chosenProfile = useRef(false);
+  const [postgres, setPostgres] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     api.profiles(controller.signal).then((defaults) => {
+      setPostgres(defaults.database === "postgresql");
       if (!chosenProfile.current && !sessionRef.current) {
         setProfile(defaults.profile);
         if (readPref<string>("ow.mode", "") === "") setAgentMode(defaults.mode);
@@ -621,7 +623,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
 
         <DbPanel key={state.session?.id || source} snapshot={viewSnapshot} changes={viewChanges} turns={snapTurns} viewTurn={viewSnap}
           onViewTurn={(n) => setPinnedSnap(n === liveTurn ? null : n)} liveTurn={liveTurn}
-          sessionId={source === "live" ? state.session?.id : undefined} projected={metadata?.capture === "evaluation_trace"} flashSeq={flashSeq} />
+          postgres={source === "live" && postgres} sessionId={source === "live" ? state.session?.id : undefined} projected={metadata?.capture === "evaluation_trace"} flashSeq={flashSeq} />
 
         <section className="col trace-panel" id="execution-trace" aria-labelledby="trace-title">
           <div className="col-h">

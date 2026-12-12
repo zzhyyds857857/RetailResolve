@@ -343,6 +343,7 @@ class RetailService:
         checkpoint_path: Optional[str | Path] = None,
         existing_checkpoint=None,
         existing_thread_id=None,
+        checkpointer=None,
         confirmation_client: Any = None,
         confirmation_model: str = "",
         context_engine: Any = None,
@@ -400,7 +401,7 @@ class RetailService:
         if workflow_mode == "langgraph":
             from agents.retail_workflow import RetailWorkflow
             self.workflow = RetailWorkflow(self, checkpoint_path, existing_database=existing_checkpoint,
-                                           existing_thread_id=existing_thread_id)
+                                           existing_thread_id=existing_thread_id, checkpointer=checkpointer)
 
     def _lock_for(self, client_user_id: str, conv_id: str) -> asyncio.Lock:
         key = (client_user_id, conv_id)

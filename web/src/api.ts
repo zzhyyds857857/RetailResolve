@@ -159,7 +159,7 @@ export const api = {
     return events;
   },
   profiles: (signal?: AbortSignal) => fetch("/api/web/profiles", { signal })
-    .then((r) => json<{ profile: RuntimeProfile; mode: string; language: Lang }>(r)),
+    .then((r) => json<{ profile: RuntimeProfile; mode: string; language: Lang; database?: "postgresql" }>(r)),
   createSession: (mode: string, language: Lang, profile: RuntimeProfile) =>
     fetch("/api/web/sessions", {
       method: "POST",

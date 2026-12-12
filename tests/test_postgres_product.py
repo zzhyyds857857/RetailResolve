@@ -1,0 +1,227 @@
+"""Exercise the PostgreSQL product with real Web processes and MCP stdio."""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+import os
+import sys
+from uuid import uuid4
+
+import pytest
+
+from test_web_recovery_e2e import ORDER, PASSWORD, login, turn, web_process
+
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux" or not os.getenv("RETAIL_POSTGRES_TEST_ADMIN_DSN"),
+    reason="requires a disposable PostgreSQL server and Linux Web subprocesses",
+)
+
+
+@pytest.fixture
+def postgres():
+    from psycopg import connect, sql
+    from psycopg.conninfo import make_conninfo
+
+    from api.postgres_init import initialize
+    from api.postgres_storage import PostgresAuth
+    from evaluation.harness.config import POLICY_PATH, SEED_PATH
+    from mcp_tools.postgres_connection import pool_for
+
+    if not SEED_PATH.is_file() or not POLICY_PATH.is_file():
+        pytest.fail("PostgreSQL product acceptance requires the pinned seed and policy assets")
+    name = "retail_task1_test_" + uuid4().hex
+    admin = os.environ["RETAIL_POSTGRES_TEST_ADMIN_DSN"]
+    dsn = make_conninfo(admin, dbname=name)
+    with connect(admin, autocommit=True) as control:
+        control.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            asyncio.run(initialize(dsn, SEED_PATH))
+            asyncio.run(initialize(dsn, SEED_PATH))
+            owner = json.loads(SEED_PATH.read_text(encoding="utf-8"))["orders"][ORDER]["user_id"]
+            with pool_for(dsn) as pool:
+                auth = PostgresAuth(pool)
+                auth.create_account("postgres-a", PASSWORD, "customer", [owner])
+                auth.create_account("postgres-b", PASSWORD, "customer", ["sofia_li_9219"])
+            with connect(dsn, autocommit=True) as connection:
+                connection.execute("SET search_path TO retail,public")
+                yield dsn, connection
+        finally:
+            control.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def create_session(client):
+    response = client.post("/sessions", json={"mode": "multi", "language": "zh", "profile": "lite"})
+    assert response.status_code == 200, response.text
+    return "/sessions/" + response.json()["id"]
+
+
+def order_state(client, url):
+    response = client.get(url + "/db")
+    assert response.status_code == 200, response.text
+    return response.json()["business"]["orders"].get(ORDER)
+
+
+def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, connection = postgres
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "reader", postgres_dsn=dsn, executor=False, expected_children=0) as (reader, reader_pid):
+        with closing(login(reader, "postgres-a")) as read_a, closing(login(reader, "postgres-b")) as read_b:
+            a, b = create_session(read_a), create_session(read_a)
+            foreign = create_session(read_b)
+            assert a != b
+            assert order_state(read_a, a) == order_state(read_a, b)
+            assert order_state(read_a, a) is not None
+            assert order_state(read_b, foreign) is None
+            assert read_b.get(a + "/db").status_code == 404
+            assert read_b.post(a + "/turns", json={"message": request}).status_code == 404
+            assert read_a.post(a + "/turns", json={"message": request}).status_code == 503
+
+            with web_process(tmp_path, "preview", postgres_dsn=dsn, expected_children=2) as (executor, first_pid):
+                assert first_pid != reader_pid
+                with closing(login(executor, "postgres-b")) as other:
+                    assert turn(other, foreign, request)["previews"] == []
+                    assert order_state(other, foreign) is None
+                with closing(login(executor, "postgres-a")) as client:
+                    original = turn(client, a, request)
+                    [preview] = original["previews"]
+                    op_id = preview["op_id"]
+                    assert read_a.get(a + "/history").json()["items"] == [original]
+                    assert read_a.get(b + "/history").json()["items"] == []
+                    assert read_b.get(a + "/history").status_code == 404
+                    row = connection.execute(
+                        "SELECT thread_id,safe_checkpoint_id FROM web_session_recovery WHERE session_id=%s",
+                        (a.rsplit("/", 1)[1],),
+                    ).fetchone()
+                    assert row[0] and row[1]
+                    assert connection.execute("SELECT pg_try_advisory_lock(183320710,4)").fetchone() == (False,)
+
+            before = connection.execute("SELECT version FROM orders WHERE order_id=%s", (ORDER,)).fetchone()[0]
+            with web_process(tmp_path, "confirm", postgres_dsn=dsn) as (executor, second_pid):
+                assert first_pid != second_pid != reader_pid
+                with closing(login(executor, "postgres-a")) as client:
+                    opened = client.post(a + "/open")
+                    assert opened.status_code == 200, opened.text
+                    assert opened.json()["waiting_confirmation"]
+                    assert opened.json()["snapshot"]["state"]["pending_actions"][op_id]["status"] == "displayed"
+                    assert client.get(a + "/history").json()["items"] == [original]
+                    assert connection.execute(
+                        "SELECT thread_id,safe_checkpoint_id FROM web_session_recovery WHERE session_id=%s",
+                        (a.rsplit("/", 1)[1],),
+                    ).fetchone() == row
+                    turn(client, a, confirm)
+                    turn(client, a, confirm)
+            assert order_state(read_a, b)["status"] == "cancelled"
+            assert order_state(read_b, foreign) is None
+            assert connection.execute("SELECT op_id FROM action_operations").fetchall() == [(op_id,)]
+            assert connection.execute("SELECT version FROM orders WHERE order_id=%s", (ORDER,)).fetchone() == (before + 1,)
+
+
+def test_postgres_write_rollback_unknown_and_stale_preview(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, connection = postgres
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    withdraw = f"\u8bf7\u64a4\u56de\u521a\u624d\u7684\u7533\u8bf7\uff0c\u4e0d\u8981\u53d6\u6d88\u8ba2\u5355 {ORDER}\u3002"
+    previews = []
+    for _ in range(4):
+        with web_process(tmp_path, "preview", postgres_dsn=dsn) as (base, _pid), closing(login(base, "postgres-a")) as client:
+            url = create_session(client)
+            original = turn(client, url, request)
+            [preview] = original["previews"]
+            previews.append((url, preview["op_id"]))
+    (withdrawn, withdrawn_op), (interrupted, interrupted_op), (valid, valid_op), (stale, stale_op) = previews
+    assert len({op for _, op in previews}) == 4
+    before = connection.execute("SELECT version,status FROM orders WHERE order_id=%s", (ORDER,)).fetchone()
+    with web_process(tmp_path, "withdraw", postgres_dsn=dsn) as (base, _pid), closing(login(base, "postgres-a")) as client:
+        turn(client, withdrawn, withdraw)
+    assert connection.execute("SELECT status FROM pending_actions WHERE op_id=%s", (withdrawn_op,)).fetchone() == ("cancelled",)
+    assert connection.execute("SELECT count(*) FROM action_operations").fetchone() == (0,)
+
+    connection.execute("""
+        CREATE FUNCTION reject_cancel_event() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.event_type='cancel_executed' THEN RAISE EXCEPTION 'injected rollback'; END IF;
+            RETURN NEW;
+        END
+        $$;
+        CREATE TRIGGER cancel_fault BEFORE INSERT ON retail_events
+            FOR EACH ROW EXECUTE FUNCTION reject_cancel_event();
+    """)
+    with web_process(tmp_path, "confirm", postgres_dsn=dsn) as (base, _pid), closing(login(base, "postgres-a")) as client:
+        turn(client, interrupted, confirm, review=True)
+    assert connection.execute("SELECT version,status FROM orders WHERE order_id=%s", (ORDER,)).fetchone() == before
+    assert connection.execute("SELECT status FROM pending_actions WHERE op_id=%s", (interrupted_op,)).fetchone() == ("displayed",)
+    assert connection.execute("SELECT count(*) FROM action_operations").fetchone() == (0,)
+    assert connection.execute("SELECT count(*) FROM retail_events WHERE event_type='cancel_executed'").fetchone() == (0,)
+    connection.execute("DROP TRIGGER cancel_fault ON retail_events")
+
+    with web_process(tmp_path, "confirm", postgres_dsn=dsn, expected_children=2) as (base, _pid), closing(
+        login(base, "postgres-a")
+    ) as client:
+        blocked = client.post(interrupted + "/turns", json={"message": confirm})
+        assert (blocked.status_code, blocked.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            confirmations = [workers.submit(turn, client, url, confirm) for url in (valid, stale)]
+            for confirmation in confirmations:
+                confirmation.result()
+    [(winner,)] = connection.execute("SELECT op_id FROM action_operations").fetchall()
+    assert winner in {valid_op, stale_op}
+    assert connection.execute("SELECT op_id FROM retail_events WHERE event_type='cancel_executed'").fetchall() == [(winner,)]
+    loser = stale_op if winner == valid_op else valid_op
+    assert connection.execute("SELECT status FROM pending_actions WHERE op_id=%s", (loser,)).fetchone() != ("consumed",)
+    assert connection.execute("SELECT version,status FROM orders WHERE order_id=%s", (ORDER,)).fetchone() == (before[0] + 1, "cancelled")
+
+
+def test_postgres_recovery_rejects_mismatched_durable_evidence(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, connection = postgres
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "hot-switch", postgres_dsn=dsn) as (base, _), closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        session_id = url.rsplit("/", 1)[1]
+        publication = turn(client, url, request)
+        [preview] = publication["previews"]
+        op_id = preview["op_id"]
+        assert client.post(url + "/open").status_code == 200
+
+        def reject_while_changed(table, column, value, session_column="session_id", key=session_id):
+            # Table and column names below are fixed test cases. Change one durable
+            # field at a time and leave the session eligible for the next check.
+            from psycopg import sql
+
+            predicate = sql.SQL(" WHERE {}=%s").format(sql.Identifier(session_column))
+            select = sql.SQL("SELECT {} FROM {}").format(sql.Identifier(column), sql.Identifier(table))
+            update = sql.SQL("UPDATE {} SET {}=%s").format(sql.Identifier(table), sql.Identifier(column))
+            previous = connection.execute(select + predicate, (key,)).fetchone()[0]
+            try:
+                assert connection.execute(update + predicate, (value, key)).rowcount == 1
+                for path, body in (("/open", None), ("/turns", {"message": confirm})):
+                    response = client.post(url + path, json=body)
+                    assert (response.status_code, response.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
+            finally:
+                connection.execute(update + predicate, (previous, key))
+            assert connection.execute("SELECT count(*) FROM action_operations").fetchone() == (0,)
+            assert connection.execute("SELECT attempt_seq FROM web_session_recovery WHERE session_id=%s",
+                                      (session_id,)).fetchone() == (1,)
+
+        changed_reply = dict(publication, reply=publication["reply"] + " [mismatched]")
+        reject_while_changed("web_published_turns", "payload", json.dumps(changed_reply))
+        reject_while_changed("web_published_turns", "manifest", "{}")
+        reject_while_changed("web_published_turns", "payload",
+                             json.dumps(dict(publication, operation_states=["unknown"])))
+        reject_while_changed("web_business_turns", "request_id", "another-request")
+        reject_while_changed("pending_actions", "args_json", "{}", "op_id", op_id)
+        reject_while_changed("web_session_recovery", "safe_evidence_digest", "0" * 64)
+        [dispatch] = connection.execute(
+            "SELECT dispatch_id FROM web_dispatches WHERE session_id=%s ORDER BY dispatch_seq LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        reject_while_changed("web_dispatches", "status", "unknown", "dispatch_id", dispatch)
+        assert client.post(url + "/open").status_code == 200
+        turn(client, url, confirm)
+        assert connection.execute("SELECT op_id FROM action_operations").fetchall() == [(op_id,)]
