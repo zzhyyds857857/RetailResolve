@@ -77,6 +77,9 @@ def serve(fd, root, phase):
 
         async def create(self, **kwargs):
             stage = self.stage
+            if stage == "public_pairing":
+                from test_public_stream import scripted_stream
+                return await scripted_stream(kwargs, root, phase)
             if phase == "barrier":
                 import asyncio
                 from core.retail_web_attempt import current_attempt
@@ -300,7 +303,9 @@ def query(path, sql, args=()):
 def turn(client, url, message, *, review=False):
     response = client.post(url + "/turns", json={"message": message}, headers={"Idempotency-Key": uuid4().hex})
     assert response.status_code == 200, response.text
-    end = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")][-1]
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert all(event["type"] != "text_delta" for event in events)
+    end = events[-1]
     if review:
         assert end.get("review_required") or end.get("error") == "review_required", end
         return None

@@ -149,7 +149,9 @@ class RetailWorkflow:
         if state["route"] == "human":
             return "leave_return"
         context = self._call.get()["context"]
-        if context["support_blocked"] or context.get("closed_confirmation"):
+        from agents import public_pairing
+        if (context["support_blocked"] or context.get("closed_confirmation")
+                or public_pairing.eligible(context, self.service.language)):
             return "run_agent"
         return "select_role" if self._uses_roles() else "run_agent"
 

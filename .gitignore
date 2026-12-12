@@ -95,6 +95,7 @@
 !/tests/test_public_release.py
 !/tests/test_web_console.py
 !/tests/test_postgres_product.py
+!/tests/test_public_stream.py
 !/tests/test_runtime_profiles.py
 !/tests/test_token_context.py
 !/tests/test_demo_zh.py
@@ -122,6 +123,7 @@
 !/docs/ARCHITECTURE.md
 !/docs/GETTING_STARTED.md
 !/docs/POSTGRES_PRODUCT.md
+!/docs/CUSTOMER_STREAMING.md
 !/docs/RAG_DESIGN.md
 !/docs/TESTING.md
 !/docs/TOOL_SECURITY.md

@@ -799,7 +799,7 @@ async def admit_turn(session: WebSession, principal: AuthPrincipal, registry: We
 
 
 async def run_turn(session: WebSession, message: str, web: WebAttempt | None = None,
-                   before: GraphEvidence | None = None, *, finish_turn=None) -> asyncio.Queue:
+                   before: GraphEvidence | None = None, *, finish_turn=None, run_id=None) -> asyncio.Queue:
     """启动一轮对话，返回事件队列；None 表示本轮事件结束。客户端断开不影响本轮执行。"""
     queue: asyncio.Queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -855,9 +855,23 @@ async def run_turn(session: WebSession, message: str, web: WebAttempt | None = N
                 turn = session.runtime.store.begin_turn(session.client_id, session.conv_id)
             session.turn = turn
             spent_before = session.runtime.ledger.summary()["spent_cny"]
-            push({"type": "turn_start", "message": message})
-            with live_events.capture(sink):
-                result = await session.runtime.service.handle_turn(message, session.client_id, session.conv_id)
+            from agents.public_pairing import delivery
+
+            identity = {"session_id": session.id, "run_id": run_id} if run_id else {}
+            push({"type": "turn_start", "message": message, **identity})
+
+            def emit(text):
+                # Only the bounded public renderer has this capability. Never log partials.
+                session.seq += 1
+                queue.put_nowait({"type": "text_delta", **identity, "turn": turn,
+                                  "seq": session.seq, "text": text})
+
+            channel = delivery.set(emit if run_id else None)
+            try:
+                with live_events.capture(sink):
+                    result = await session.runtime.service.handle_turn(message, session.client_id, session.conv_id)
+            finally:
+                delivery.reset(channel)
             if session.storage_id:
                 published_turn = session.runtime.store.web_publication(session.client_id, session.conv_id, result.turn)
                 if published_turn is None:

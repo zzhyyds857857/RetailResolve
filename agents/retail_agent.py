@@ -354,6 +354,7 @@ class RetailService:
         adaptive_rag: bool = False,
         task_facts_mode: str = "per_turn",
         memory_recall: str = "legacy",
+        public_client: Any = None,
     ):
         self.store = store
         # 为空时不维护请求清单（消融对照）。
@@ -371,6 +372,7 @@ class RetailService:
         self.agent = agent
         # 为空时不调用分类器，执行时由业务库按规则判断确认。
         self.confirmation_client = confirmation_client
+        self.public_client = public_client
         self.confirmation_model = confirmation_model
         self.language = str(
             language or getattr(store, "language", "zh")
@@ -950,6 +952,10 @@ class RetailService:
                 latency_ms=0.0,
             )
         else:
+            from agents import public_pairing
+            if public_pairing.eligible(context, self.language):
+                text = await public_pairing.answer(self.public_client, self.confirmation_model, request.message)
+                return AgentResponse(agent_type=AgentType.RETAIL, content=text, success=True, latency_ms=0.0)
             response = await self.agent.handle(request)
         return response
 

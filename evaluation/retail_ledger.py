@@ -665,6 +665,39 @@ class _BudgetedMessages:
         self._wire_observer = wire_observer
 
     async def create(self, **kwargs: Any) -> Any:
+        return await self._request(None, kwargs)
+
+    async def stream_text(self, emit, **kwargs):
+        return await self._request(emit, {**kwargs, "stream": True})
+
+    async def _consume(self, emit, kwargs):
+        from types import SimpleNamespace
+
+        stream = await self._inner.create(**kwargs)
+        usage = stop = None
+        parts = []
+        async with stream:
+            async for event in stream:
+                if event.type == "message_start":
+                    usage = event.message.usage
+                elif event.type == "content_block_delta" and event.delta.type == "text_delta":
+                    parts.append(event.delta.text)
+                    emit(event.delta.text)
+                elif event.type == "message_delta":
+                    stop = event.delta.stop_reason
+                    if usage is not None:
+                        usage.output_tokens = event.usage.output_tokens
+                elif event.type == "message_stop":
+                    if (stop and usage and type(usage.input_tokens) is int and usage.input_tokens >= 0
+                            and type(usage.output_tokens) is int and usage.output_tokens >= 0):
+                        return SimpleNamespace(usage=usage, stop_reason=stop,
+                                               content=[SimpleNamespace(type="text", text="".join(parts))])
+                    break
+                elif event.type == "error":
+                    break
+        raise RuntimeError("Incomplete model stream or missing usage")
+
+    async def _request(self, emit, kwargs):
         # 统一的思考设置在预留前写入请求，账本按实际发送内容计费；调用方显式设置时不覆盖。
         if self._thinking is not None:
             extra = dict(kwargs.get("extra_body") or {})
@@ -700,7 +733,8 @@ class _BudgetedMessages:
             scope = self._wire_observer.sample() if self._wire_observer else nullcontext(None)
             try:
                 with scope as token_sample:
-                    response = await self._inner.create(**kwargs)
+                    response = (await self._consume(emit, kwargs) if emit is not None
+                                else await self._inner.create(**kwargs))
             except Exception as ex:
                 if dispatch:
                     web.closed = True
@@ -742,7 +776,7 @@ class _BudgetedMessages:
 
 
 class BudgetedClient:
-    """只暴露 messages.create，并按阶段写入同一个账本。"""
+    """普通生成和公开文本流按阶段写入同一个账本。"""
 
     def __init__(
         self,

@@ -421,3 +421,98 @@ def test_refund_followup_after_cancel(tmp_path, postgres):
         assert client.get(url + "/history").json()["items"][-1] == reply
         assert db.execute("SELECT op_id FROM action_operations").fetchall() == [(preview["op_id"],)]
         assert db.execute("SELECT count(*) FROM web_runs WHERE status='completed'").fetchone() == (3,)
+
+
+def test_stream_two_instances(tmp_path, postgres):
+    import time
+    from agents.public_pairing import TIPS
+
+    dsn, db = postgres
+    question = "Wireless Earbuds 蓝牙连接失败怎么办？"
+
+    def consume(client, url):
+        start = time.monotonic()
+        with client.stream("POST", url + "/turns", json={"message": question},
+                           headers={"Idempotency-Key": "stream"}) as response:
+            rid = response.headers["X-Run-Id"]
+            parts = []
+            for line in response.iter_lines():
+                if line.startswith("data: "):
+                    event = json.loads(line[6:])
+                    if event["type"] == "text_delta":
+                        assert event["run_id"] == rid and url.endswith(event["session_id"])
+                        assert event["turn"] == 1
+                        if not parts:
+                            first = time.monotonic() - start
+                        parts.append(event)
+            assert event["type"] == "turn_end", event
+            assert "".join(p["text"] for p in parts) == "\n".join(TIPS) == event["published_turn"]["reply"]
+            assert [e["seq"] for e in parts] == sorted({e["seq"] for e in parts})
+            print("stream seconds", first, time.monotonic() - start)
+            return rid, event["published_turn"]
+
+    with web_process(tmp_path, "stream", postgres_dsn=dsn) as (one, _), \
+            web_process(tmp_path, "stream", postgres_dsn=dsn) as (two, _), \
+            closing(login(one, "postgres-a")) as x, closing(login(two, "postgres-a")) as y, \
+            closing(login(two, "postgres-b")) as other, ThreadPoolExecutor(2) as pool:
+        a, b = create_session(x), create_session(y)
+        futures = [pool.submit(consume, x, a), pool.submit(consume, y, b)]
+        try:
+            for _ in range(200):
+                if len(list(tmp_path.glob("stream-*"))) == 2:
+                    break
+                time.sleep(.05)
+            assert len(list(tmp_path.glob("stream-*"))) == 2
+            assert db.execute("SELECT count(*) FROM web_runs WHERE status='running'").fetchone() == (2,)
+        finally:
+            (tmp_path / "resume").touch()
+        (rid, publication), _ = [f.result() for f in futures]
+        assert other.get(a + "/runs/" + rid).status_code == 404
+        assert send(y, a, "stream", question).headers["X-Run-Id"] == rid
+        assert y.get(a + "/history").json()["items"] == [publication]
+        assert db.execute("SELECT count(*) FROM retail_budget.requests WHERE stage='public_pairing' "
+                          "AND output_tokens=42").fetchone() == (2,)
+        assert db.execute("SELECT count(*) FROM retail_budget.reservations JOIN retail_budget.requests "
+                          "USING(request_id) WHERE stage='public_pairing'").fetchone() == (2,)
+        assert sum(len(f.read_text().splitlines()) for f in tmp_path.glob("stream-*")) == 2
+
+
+@pytest.mark.parametrize("phase", ["early", "partial", "missing"])
+def test_stream_unknown(tmp_path, postgres, phase):
+    dsn, db = postgres
+    question = "Wireless Earbuds 如何重新配对？"
+    with web_process(tmp_path, phase, postgres_dsn=dsn) as (base, _), closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        response = send(client, url, "unknown", question)
+        assert "turn_error" in response.text
+        assert ("text_delta" in response.text) == (phase != "early")
+        assert send(client, url, "unknown", question).json() == {
+            "run_id": response.headers["X-Run-Id"], "status": "review_required"}
+        assert db.execute("SELECT count(*) FROM retail_budget.requests JOIN retail_budget.reservations "
+                          "USING(request_id) WHERE stage='public_pairing' AND status='reserved'").fetchone() == (1,)
+        assert next(tmp_path.glob("stream-*")).read_text().splitlines() == ["sent"]
+        assert db.execute("SELECT count(*) FROM web_business_turns").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM web_published_turns").fetchone() == (0,)
+
+
+def test_stream_disconnect(tmp_path, postgres):
+    import time
+    dsn, db = postgres
+    question = "Wireless Earbuds 如何重新配对？"
+    with web_process(tmp_path, "stream", postgres_dsn=dsn) as (base, _), closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        with client.stream("POST", url + "/turns", headers={"Idempotency-Key": "drop"},
+                           json={"message": question}) as response:
+            path = url + "/runs/" + response.headers["X-Run-Id"]
+            assert any("text_delta" in line for line in response.iter_lines())
+        assert client.get(path).json()["status"] == "running"
+        (tmp_path / "resume").touch()
+        for _ in range(150):
+            result = client.get(path).json()
+            if result["status"] != "running":
+                break
+            time.sleep(.1)
+        assert result["status"] == "completed"
+        assert send(client, url, "drop", question).json() == result
+        assert next(tmp_path.glob("stream-*")).read_text().splitlines() == ["sent"]
+        assert client.get(url + "/history").json()["items"] == [result["published_turn"]]

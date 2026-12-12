@@ -1210,6 +1210,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         existing_checkpoint=bundle.checkpoint if bundle else None,
         existing_thread_id=postgres.thread_id if postgres is not None else bundle.thread_id if bundle else None,
         checkpointer=postgres.saver if postgres is not None else None,
+        public_client=client.for_stage("public_pairing", count_turn=True),
         confirmation_client=client.for_stage("confirm", count_turn=True),
         confirmation_model=config.model,
         context_engine=context_engine,

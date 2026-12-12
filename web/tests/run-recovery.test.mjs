@@ -47,3 +47,17 @@ test("a lost response reuses the key, then a known run is queried without anothe
   assert.equal(events[0].response, "original");
   assert.equal(Object.keys(store).length, 0);
 });
+
+test("provisional text belongs to one running session and is replaced on publication", () => {
+  const apply = (state, event) => reducer(state, { type: "event", event });
+  const delta = { type: "text_delta", run_id: "a", session_id: "s", turn: 1, seq: 2, text: "one" };
+  const start = apply({ ...emptyState, session: { id: "s" } }, { ...delta, seq: 1, type: "turn_start" });
+  let s = apply(start, delta);
+  for (const change of [{}, { seq: 1 }, { session_id: "t", seq: 3 }, { run_id: "b", seq: 3 }])
+    s = apply(s, { ...delta, ...change });
+  assert.equal(s.turns[0].partial, "one");
+  assert.equal(reducer(s, { type: "interrupted", error: "lost" }).turns[0].partial, undefined);
+  const end = apply(s, { type: "turn_end", turn: 1, response: "guarded" });
+  assert.equal(apply(end, { ...delta, seq: 4 }).turns[0].partial, undefined);
+  assert.equal(end.turns[0].response, "guarded");
+});

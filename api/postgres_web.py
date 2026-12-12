@@ -105,17 +105,17 @@ class PostgresSessionManager(SessionManager):
         if not registry.admitted:
             return rid, None
         ready = asyncio.get_running_loop().create_future()
-        self.jobs[sid] = asyncio.create_task(self.execute(principal, sid, registry, message, ready))
+        self.jobs[sid] = asyncio.create_task(self.execute(principal, sid, registry, message, ready, rid))
         return rid, ready
 
-    async def execute(self, principal, sid, registry, message, ready):
+    async def execute(self, principal, sid, registry, message, ready, rid):
         started = False
         try:
             session = await self.open(principal, sid, registry)
             await session.lock.acquire()
             try:
                 web, before = await self.admit_turn(session, principal, registry)
-                queue = await run_turn(session, message, web, before, finish_turn=self.finish_turn)
+                queue = await run_turn(session, message, web, before, finish_turn=self.finish_turn, run_id=rid)
                 started = True
             finally:
                 if not started:
