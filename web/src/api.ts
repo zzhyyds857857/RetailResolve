@@ -1,9 +1,6 @@
 import type { GraphSpec, LiveEvent, PublishedTurn, RuntimeProfile, SessionInfo, Snapshot, Usage } from "./model";
 import type { Lang } from "./i18n";
 
-// Keep unresolved sends across transient failures without storing customer text on disk.
-const pending = new Map<string, { message: string; key: string; run?: string }>();
-
 export interface Scenario {
   id: string;
   kind: string;
@@ -209,18 +206,26 @@ export const api = {
 
   /** POST 后读取 SSE 流，逐条回调事件。 */
   async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void): Promise<void> {
-    const previous = pending.get(id);
-    const send = previous?.message === message ? previous : { message, key: crypto.randomUUID(), run: undefined };
-    pending.set(id, send);
+    // Only persist the request identity, never the customer message.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message.trim()));
+    const slot = "turn:" + id + ":" + Array.from(new Uint8Array(digest)).join(".");
+    const key = sessionStorage.getItem(slot) || crypto.randomUUID();
+    sessionStorage.setItem(slot, key);
+    const run = sessionStorage.getItem(slot + ":run");
+    const clear = () => {
+      sessionStorage.removeItem(slot);
+      sessionStorage.removeItem(slot + ":run");
+    };
     const path = `/api/web/sessions/${id}`;
-    const res = send.run ? await fetch(path + "/runs/" + send.run, { cache: "no-store" }) :
+    const res = run ? await fetch(path + "/runs/" + encodeURIComponent(run), { cache: "no-store" }) :
       await fetch(path + "/turns", {
         method: "POST",
-        headers: { ...writeHeaders(), "Idempotency-Key": send.key },
+        headers: { ...writeHeaders(), "Idempotency-Key": key },
         body: JSON.stringify({ message }),
       });
     if (!res.ok) await json(res);
-    send.run = res.headers.get("X-Run-Id") || send.run;
+    const accepted = res.headers.get("X-Run-Id");
+    if (accepted) sessionStorage.setItem(slot + ":run", accepted);
     if (res.headers.get("Content-Type")?.includes("application/json")) {
       const result = await res.json();
       if (result.status === "running") throw new Error("SESSION_BUSY");
@@ -228,7 +233,7 @@ export const api = {
       if (result.status !== "completed" || !turn) throw new Error("SESSION_REVIEW_REQUIRED");
       onEvent({ type: "turn_end", turn: turn.business_turn, response: turn.reply, published_turn: turn,
         operation_outcomes: turn.operation_states });
-      pending.delete(id);
+      clear();
       return;
     }
     if (!res.body) throw new Error("Missing SSE response body");
@@ -253,6 +258,6 @@ export const api = {
       }
     }
     if (!finished) throw new Error("SSE stream closed before the turn ended");
-    pending.delete(id);
+    clear();
   },
 };

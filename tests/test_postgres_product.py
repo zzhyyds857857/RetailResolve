@@ -159,13 +159,14 @@ def test_postgres_write_rollback_unknown_and_stale_preview(tmp_path, postgres):
     assert connection.execute("SELECT count(*) FROM retail_events WHERE event_type='cancel_executed'").fetchone() == (0,)
     connection.execute("DROP TRIGGER cancel_fault ON retail_events")
 
-    with web_process(tmp_path, "confirm", postgres_dsn=dsn, expected_children=2) as (base, _pid), closing(
-        login(base, "postgres-a")
-    ) as client:
+    with web_process(tmp_path, "confirm", postgres_dsn=dsn) as (base, pid), \
+            web_process(tmp_path, "confirm", postgres_dsn=dsn) as (other, pid2), \
+            closing(login(base, "postgres-a")) as client, closing(login(other, "postgres-a")) as peer:
+        assert pid != pid2
         blocked = client.post(interrupted + "/turns", headers={"Idempotency-Key": uuid4().hex}, json={"message": confirm})
         assert (blocked.status_code, blocked.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
         with ThreadPoolExecutor(max_workers=2) as workers:
-            confirmations = [workers.submit(turn, client, url, confirm) for url in (valid, stale)]
+            confirmations = [workers.submit(turn, client, valid, confirm), workers.submit(turn, peer, stale, confirm)]
             for confirmation in confirmations:
                 confirmation.result()
     [(winner,)] = connection.execute("SELECT op_id FROM action_operations").fetchall()
@@ -378,3 +379,28 @@ def test_crash_before_start(tmp_path, postgres):
         assert db.execute("SELECT recovery_state FROM web_session_recovery").fetchone() == ("dirty",)
         assert db.execute("SELECT count(*) FROM retail_budget.requests").fetchone() == (0,)
         assert db.execute("SELECT count(*) FROM web_runs WHERE status='running'").fetchone() == (0,)
+
+
+def test_disconnect_during_run(tmp_path, postgres):
+    import time
+
+    dsn, db = postgres
+    with web_process(tmp_path, "barrier", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        with client.stream("POST", url + "/turns", headers={"Idempotency-Key": "disconnect"},
+                           json={"message": "hello"}) as response:
+            path = url + "/runs/" + response.headers["X-Run-Id"]
+        assert client.get(path).json()["status"] == "running"
+        (tmp_path / "resume").touch()
+        for _ in range(300):
+            result = client.get(path).json()
+            if result["status"] != "running":
+                break
+            time.sleep(.1)
+        assert result["status"] == "completed"
+        assert send(client, url, "disconnect").json() == result
+        assert db.execute("SELECT count(*) FROM web_business_turns").fetchone() == (1,)
+        db.execute("UPDATE auth_sessions SET revoked=1")
+        assert client.get(path).status_code == 401
+        assert send(client, url, "disconnect").status_code == 401
