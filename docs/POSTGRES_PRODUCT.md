@@ -33,3 +33,10 @@
 - PostgreSQL 正面重启样本 2/2，主验收 Lite Multi 和补测 Full Single 各保留原会话、Checkpoint、正式历史和原确认。Full Single 使用真实 Redis、HTTP Chroma 和本地检索资源。PostgreSQL 端到端写入样本使用取消与撤回，其他操作沿用共享事务及原业务回归。
 - 早期代码 `8246389` 的 Python 集中专项为 122 passed，完整离线 pytest 为 800 passed、28 skipped。最终代码完整运行记录为 800 passed、28 skipped、1 failed，其中 PostgreSQL 主集成两项通过。唯一失败是 WSL 一度无响应期间，原 SQLite N12 Full Multi 在创建会话时发生 `httpx.ReadTimeout`。同一最终 Tree 隔离串行复测该用例及 PostgreSQL Full Single，共 2 passed，原失败记录保留。
 - 既有 Redis 示例默认值的字节一致性及显式环境覆盖通过检查。TypeScript、Vite、前端定向 4 项及 Chromium 的 PostgreSQL 标识、登录、预览和授权订单搜索通过。依赖锁、Compose 配置及 Git 差异检查通过。新增付费模型请求 0。
+
+## PR #76 合并前复验
+
+- 修复代码的本地验收提交为 `348aa67c5f11053109367e8b9b3843b49f8f1f92`，远端代码提交为 `cb57779257133a773ac1d91b8e8903617121b065`，Tree 均为 `aa3cd12f183c4c28f3ffe512d07d4ae0985a34e8`。本次验收记录为随后追加的文档变更。
+- PostgreSQL 恢复和回合准入重新校验原保存锚点、正式发布、事件清单、尝试绑定、待确认预览和派发状态。发布正文、事件清单、绑定、待确认参数或摘要不一致，以及未知发布或派发，均阻断打开和新回合。证据恢复后，原确认仍可提交。
+- PostgreSQL 17.7、真实 Web 子进程和 MCP stdio 专项 3 passed。覆盖共享订单、异主隔离、重启、原确认和撤回、过期预览、故障回滚及上述恢复门禁。独立兼容性验证 1/1 通过，原 `359e39b` 生成的待确认和正式历史可由修复版读取，原 `op_id` 恰好提交一次。
+- 在隔离 Linux 环境串行执行完整离线 pytest，结果为 **802 passed、28 skipped、0 failed、1 warning**，耗时 22 分 51 秒。启用了实际 PostgreSQL、隔离 Redis、HTTP Chroma、本地 MiniLM 和 Qwen，包含 N12 六个用例及精确上一版检出的 N13。此前原代码的 800 passed、28 skipped、1 failed 保留在上节。GitHub Offline CI 执行仓库的无资产测试集，PostgreSQL 集成来自本地实组件运行。新增付费模型请求为 0。
