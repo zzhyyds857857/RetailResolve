@@ -1226,6 +1226,8 @@ def build_router(manager: SessionManager, *, postgres=False, registry_factory=We
                   "state": ("legacy_readonly" if row.storage_id is None else
                             "ready" if row.recovery_state == "clean" else "review_required")}
                  for row in rows[:50]]
+        if postgres:
+            await asyncio.to_thread(manager.summarize, principal, items)
         next_cursor = f"{rows[49].updated_at or 0}:{rows[49].session_id}" if len(rows) > 50 else None
 
         def verify():

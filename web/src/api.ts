@@ -11,6 +11,8 @@ export interface Scenario {
 }
 
 export interface StoredSession {
+  title?: string;
+  waiting_confirmation?: boolean;
   id: string;
   mode: string;
   language: Lang;

@@ -23,6 +23,7 @@ from api.web_console import (
     MAX_SESSIONS, run_turn, SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
 )
 from api.web_security import project_business
+from mcp_tools.retail_store import _LEGACY_PREVIEW_CURRENCY
 from api.web_turn_evidence import EvidenceError
 from core.retail_web_attempt import WebAttempt
 from mcp_tools.postgres_connection import RetailPostgresConnection, pool_for
@@ -50,6 +51,49 @@ class ProductSession(WebSession):
         return None
 
 
+def _operations(connection, actor, ids, grants):
+    """Same ownership, preview and version rules for the inbox and the open room."""
+    rows = connection.execute(
+        """SELECT p.conv_id,p.op_id,p.kind,p.order_id,p.amount_cents,p.note,p.status,
+                  p.base_fingerprint,p.base_order_version,p.display_text,
+                  o.payload AS order_data,o.version,u.payload AS user_data
+           FROM pending_actions p
+           JOIN sessions s ON s.client_user_id=p.client_user_id AND s.conv_id=p.conv_id
+                          AND s.retail_user_id=p.retail_user_id
+           JOIN users u ON u.user_id=s.retail_user_id
+           LEFT JOIN orders o ON o.order_id=p.order_id AND o.user_id=s.retail_user_id
+           WHERE p.client_user_id=? AND p.conv_id=ANY(?) AND p.retail_user_id=ANY(?)
+             AND p.displayed_turn IS NOT NULL AND (p.order_id IS NULL OR o.order_id IS NOT NULL)
+           ORDER BY p.displayed_turn,p.op_id""",
+        (actor, ids, list(grants)),
+    )
+    for row in rows:
+        status = row["status"]
+        if row["note"] == "cancelled: user_withdrawal":
+            status = "withdrawn"
+        elif status == "displayed":
+            order = json.loads(row["order_data"]) if row["order_data"] else None
+            if (row["version"] != row["base_order_version"]
+                    or _LEGACY_PREVIEW_CURRENCY.search(row["display_text"] or "")
+                    or PostgresRetailStore._fingerprint(order, json.loads(row["user_data"])) != row["base_fingerprint"]):
+                status = "cancelled"
+        yield row["conv_id"], {
+            "op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
+            "amount": None if row["amount_cents"] is None else row["amount_cents"] / 100,
+            "status": status,
+        }
+
+
+def _session_title(first):
+    # Never echo user text, even when the first message contains credentials or contact details.
+    for word, title in (("退款", "退款进度查询"), ("取消", "订单取消咨询"), ("退货", "退货咨询"),
+                        ("退回", "退货咨询"), ("换货", "换货咨询"), ("耳机", "耳机使用咨询"),
+                        ("Wireless Earbuds", "耳机连接故障"), ("订单", "订单查询")):
+        if word in first:
+            return title
+    return "售后咨询"
+
+
 def read_snapshot(store, actor, session_id, grants):
     with closing(store._connect()) as connection:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -62,22 +106,20 @@ def read_snapshot(store, actor, session_id, grants):
         operations = {}
         if customer:
             business["users"][customer] = {"user_id": customer}
-            for item in connection.execute("SELECT order_id,status FROM orders WHERE user_id=? ORDER BY order_id",
+            for item in connection.execute("SELECT order_id,status,payload FROM orders WHERE user_id=? ORDER BY order_id",
                                            (customer,)):
-                business["orders"][item["order_id"]] = project_business("orders", dict(item))
-            rows = connection.execute(
-                """SELECT op_id,kind,order_id,amount_cents,note,status,displayed_turn FROM pending_actions
-                   WHERE client_user_id=? AND conv_id=? AND retail_user_id=? AND displayed_turn IS NOT NULL
-                     AND (order_id IS NULL OR EXISTS (
-                          SELECT 1 FROM orders o WHERE o.order_id=pending_actions.order_id AND o.user_id=?
-                     ))""",
-                (actor, session_id, customer, customer),
-            )
-            operations = {row["op_id"]: {
-                "op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
-                "amount": None if row["amount_cents"] is None else row["amount_cents"] / 100,
-                "status": "withdrawn" if row["note"] == "cancelled: user_withdrawal" else row["status"],
-            } for row in rows}
+                order = project_business("orders", dict(item))
+                order["items"] = [
+                    {"name": line["name"], "price": line["price"],
+                     "options": {key: value for key, value in line.get("options", {}).items()
+                                 if key in {"color", "size", "material", "storage", "resolution",
+                                            "zoom", "capacity", "connectivity", "model", "screen size",
+                                            "battery life", "type", "RAM", "ram", "brand"}
+                                 and isinstance(value, str)}}
+                    for line in json.loads(item["payload"])["items"]
+                ]
+                business["orders"][item["order_id"]] = order
+            operations = {op["op_id"]: op for _, op in _operations(connection, actor, [session_id], grants)}
         return {"bound_user": customer, "business": business, "state": {"pending_actions": operations}}
 
 
@@ -262,6 +304,29 @@ class PostgresSessionManager(SessionManager):
                                    digest=digest):
             raise EvidenceError("The admitted PostgreSQL attempt could not commit its terminal state")
         return snapshot
+
+    def summarize(self, principal, items):
+        if not items:
+            return
+        rooms = {item["id"]: item for item in items}
+        for room in items:
+            room["waiting_confirmation"] = False
+        actor = principal.business_actor
+        with closing(RetailPostgresConnection(self.storage.business)) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            for row in connection.execute(
+                """SELECT DISTINCT ON (session_id) session_id,payload::jsonb->>'user_text' AS first_text
+                   FROM web_published_turns WHERE actor=? AND session_id=ANY(?)
+                   ORDER BY session_id,business_turn""", (actor, list(rooms)),
+            ):
+                rooms[row["session_id"]]["title"] = _session_title(row["first_text"] or "")
+            for sid, op in _operations(connection, actor, list(rooms), principal.authorized_customer_ids):
+                room = rooms[sid]
+                if room["state"] == "ready" and not room["archived"] and op["status"] == "displayed":
+                    room["waiting_confirmation"] = True
+                label = {"cancel": "取消订单", "return": "退货申请", "exchange": "换货申请"}.get(op["kind"])
+                if label and op["order_id"]:
+                    room["title"] = label + " " + op["order_id"]
 
     def database_snapshot(self, principal, access, query):
         store = PostgresRetailStore(self.storage.business, None, language=access.language)

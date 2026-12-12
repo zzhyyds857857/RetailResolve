@@ -58,7 +58,7 @@ const runSlot = (id: string) => "rr.run." + id;
 function title(r?: Room) {
   const op = r?.history.flatMap((h) => h.previews).at(-1);
   if (op?.order_id && op.kind === "cancel") return "取消订单 " + op.order_id;
-  return r?.history[0]?.user_text.split(/[，。]/)[0].slice(0, 22) || r?.pending?.slice(0, 20);
+  return r?.busy ? "正在处理咨询" : undefined;
 }
 const day = (time: number | null) => {
   const today = new Date();
@@ -465,12 +465,12 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                   <label>{group}</label>
                   {items.map((x) => {
                     const a = rooms[x.id],
-                      pending = Object.values(a?.state.snapshot?.state.pending_actions || {}).some(
+                      pending = !x.archived && x.state === "ready" && (x.waiting_confirmation ?? Object.values(a?.state.snapshot?.state.pending_actions || {}).some(
                         (op) => op.status === "displayed",
-                      );
+                      ));
                     const status = a?.busy
                       ? "处理中"
-                      : a?.review || (!a && x.state === "review_required")
+                      : a?.review || x.state === "review_required"
                         ? "待核对"
                         : pending
                           ? "待确认"
@@ -484,7 +484,7 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                       >
                         <MessageSquare />
                         <span>
-                          {title(a) ||
+                          {x.title || title(a) ||
                             "会话 " +
                               new Date(x.updated_at || 0).toLocaleString("zh-CN", {
                                 month: "numeric",
@@ -494,7 +494,9 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                                 second: "2-digit",
                               })}
                         </span>
-                        {status && <small>{status}</small>}
+                        {status ? <small>{status}</small> : x.title && x.updated_at ? (
+                          <small>{new Date(x.updated_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</small>
+                        ) : null}
                       </button>
                     );
                   })}
@@ -536,7 +538,7 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
               <button className="mobile" aria-label="会话列表" onClick={() => showMenu(true)}>
                 <Menu />
               </button>
-              <b>{tech ? "开发者工作台" : title(r) || (id ? "客服会话" : "新会话")}</b>
+              <b>{tech ? "开发者工作台" : row?.title || title(r) || (id ? "客服会话" : "新会话")}</b>
             </div>
             <div className="row">
               <div className="desktop">{sandbox}</div>
@@ -579,6 +581,7 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
               <Chat
                 key={"chat-" + id}
                 room={r}
+                lite={profile.profile === "lite"}
                 send={send}
                 draft={(draft) => patch(id, { draft })}
                 refresh={() => row && open(row)}

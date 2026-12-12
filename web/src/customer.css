@@ -726,3 +726,7 @@
     margin-bottom: 14px;
   }
 }
+
+.cx .order select { min-width: 0; max-width: 90%; }
+.cx .product-line { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.cx .product-line p { margin: 4px 0; }

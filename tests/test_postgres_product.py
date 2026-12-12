@@ -74,7 +74,9 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
             foreign = create_session(read_b)
             assert a != b
             assert order_state(read_a, a) == order_state(read_a, b)
-            assert order_state(read_a, a) is not None
+            item, = order_state(read_a, a)["items"]
+            assert item["name"] == "Office Chair" and item["price"] == 544.29
+            assert item["options"]["color"] == "red" and set(item) == {"name", "options", "price"}
             assert order_state(read_b, foreign) is None
             assert read_b.get(a + "/db").status_code == 404
             assert read_b.post(a + "/turns", json={"message": request}).status_code == 404
@@ -89,6 +91,10 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
                     original = turn(client, a, request)
                     [preview] = original["previews"]
                     op_id = preview["op_id"]
+                    inbox = {item["id"]: item for item in read_a.get("/sessions").json()["items"]}
+                    summary = inbox[a.split("/")[-1]]
+                    assert summary["title"] == "取消订单 " + ORDER and summary["waiting_confirmation"]
+                    assert ORDER not in read_b.get("/sessions").text
                     assert read_a.get(a + "/history").json()["items"] == [original]
                     assert read_a.get(b + "/history").json()["items"] == []
                     assert read_b.get(a + "/history").status_code == 404
@@ -114,6 +120,7 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
                     ).fetchone() == row
                     turn(client, a, confirm)
                     turn(client, a, confirm)
+            assert not any(item.get("waiting_confirmation") for item in read_a.get("/sessions").json()["items"])
             assert order_state(read_a, b)["status"] == "cancelled"
             assert order_state(read_b, foreign) is None
             assert connection.execute("SELECT op_id FROM action_operations").fetchall() == [(op_id,)]
@@ -165,10 +172,14 @@ def test_postgres_write_rollback_unknown_and_stale_preview(tmp_path, postgres):
         assert pid != pid2
         blocked = client.post(interrupted + "/turns", headers={"Idempotency-Key": uuid4().hex}, json={"message": confirm})
         assert (blocked.status_code, blocked.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
+        rooms = {"/sessions/" + item["id"]: item for item in client.get("/sessions").json()["items"]}
+        assert not rooms[interrupted]["waiting_confirmation"] and not rooms[withdrawn]["waiting_confirmation"]
+        assert rooms[valid]["waiting_confirmation"] and rooms[stale]["waiting_confirmation"]
         with ThreadPoolExecutor(max_workers=2) as workers:
             confirmations = [workers.submit(turn, client, valid, confirm), workers.submit(turn, peer, stale, confirm)]
             for confirmation in confirmations:
                 confirmation.result()
+        assert not any(room["waiting_confirmation"] for room in client.get("/sessions").json()["items"])
     [(winner,)] = connection.execute("SELECT op_id FROM action_operations").fetchall()
     assert winner in {valid_op, stale_op}
     assert connection.execute("SELECT op_id FROM retail_events WHERE event_type='cancel_executed'").fetchall() == [(winner,)]
@@ -493,6 +504,7 @@ def test_stream_unknown(tmp_path, postgres, phase):
         assert next(tmp_path.glob("stream-*")).read_text().splitlines() == ["sent"]
         assert db.execute("SELECT count(*) FROM web_business_turns").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM web_published_turns").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM retail_support_state").fetchone() == (0,)
 
 
 def test_stream_disconnect(tmp_path, postgres):
@@ -516,3 +528,33 @@ def test_stream_disconnect(tmp_path, postgres):
         assert send(client, url, "drop", question).json() == result
         assert next(tmp_path.glob("stream-*")).read_text().splitlines() == ["sent"]
         assert client.get(url + "/history").json()["items"] == [result["published_turn"]]
+
+
+def test_public_support_restart(tmp_path, postgres):
+    from agents.public_pairing import TIPS
+
+    dsn, db = postgres
+
+    def record():
+        row = db.execute("SELECT payload_json FROM retail_support_state WHERE conv_id=%s",
+                         (url.split("/")[-1],)).fetchone()
+        return json.loads(row[0])
+
+    with web_process(tmp_path, "support-public", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        result = send(client, url, "pair", "Wireless Earbuds 蓝牙连接失败怎么办？")
+        assert "text_delta" in result.text
+        history = client.get(url + "/history").json()["items"]
+        assert history[0]["reply"] == "\n".join(TIPS)
+        saved = record()
+        assert len(saved["suggestions"]) == 3 and not saved["taken_steps"]
+        assert not saved["retrieved_evidence"]
+    with web_process(tmp_path, "support-public", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        assert client.post(url + "/open").status_code == 200
+        assert record() == saved
+        turn(client, url, "都试过了，还是连不上。")
+        after = record()
+        assert after["feedback"][-1]["kind"] == "unresolved"
+        assert {step["step_id"] for step in after["taken_steps"]} == {"PAIR-01", "PAIR-02", "PAIR-03"}

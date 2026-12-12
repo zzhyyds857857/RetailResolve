@@ -670,3 +670,19 @@ def test_plan_binds_preview_only_to_the_adjacent_explicit_order(message, quote, 
     operation = {"kind": "cancel", "order_id": order_id, "quote": quote}
     update = apply_ops(empty_plan(), {"add": [operation]}, message, "", 1, 0)
     assert authorizes_write(update["plan"], "cancel", order_id) is allowed
+
+
+def test_short_refund_followups_keep_the_original_authorization_boundary():
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import refund_query
+
+    previous = {"refund_focus_owner": "a", "refund_focus": "#W123"}
+    for message in ("这笔退款呢？", "钱退回来了吗？", "刚才那笔退款怎么样了？", "退款退到哪里了？"):
+        query = refund_query(message, previous=previous)
+        assert query.follow_up and not query.targets
+        assert RetailService._refund_target(query, previous, "a", [], {}) == "#W123"
+        assert RetailService._refund_target(query, previous, "b", [], {}) is None
+        assert RetailService._refund_target(query, previous, "a", [{"order_id": "#W456"}], {}) is None
+    assert refund_query("#W8770097 退款呢？", previous=previous).targets == {"#W8770097"}
+    for message in ("请申请退款", "退款金额应该是30美元", "请退款", "取消 #W123 并申请退款"):
+        assert refund_query(message, previous=previous) is None

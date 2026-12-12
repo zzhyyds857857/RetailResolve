@@ -1,3 +1,4 @@
+import { customerText, productName } from "../customerText";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ArrowDown, Check, CircleAlert, Clock3, Copy, CreditCard, History, Package, PackageSearch, PackageX, RotateCcw, Wrench, X } from "lucide-react";
 import type { Room } from "../Customer";
@@ -38,12 +39,19 @@ export function Order({
           <Package />
           <select aria-label="选择订单" value={current} onChange={(e) => pick(e.target.value)}>
             {Object.keys(orders).map((k) => (
-              <option key={k}>{k}</option>
+              <option key={k} value={k}>{orders[k].items?.length ? productName(orders[k].items[0].name) + (orders[k].items.length > 1 ? " 等 · " : " · ") : ""}{k}</option>
             ))}
           </select>
         </div>
         <p>{statusLabel(orders[current].status, t)}</p>
       </div>
+      {orders[current].items?.map((item: {name: string; price: number; options: Record<string,string>}, i: number) => (
+        <div className="product-line" key={i}>
+          <b>{productName(item.name)} × 1</b>
+          <p className="sub">{Object.values(item.options).join(" · ")}</p>
+          {typeof item.price === "number" && <span>{item.price.toFixed(2)} USD</span>}
+        </div>
+      ))}
       <b>售后进度</b>
       {!ops.length && <p className="sub">本会话暂无相关售后操作</p>}
       {ops.map((op) => (
@@ -51,11 +59,7 @@ export function Order({
           <Clock3 />
           <div>
             {operationLabel(op.kind, t)}
-            <p>{opStatus(op.status)}</p>
-            <details>
-              <summary>操作详情</summary>
-              <small>{op.op_id}</small>
-            </details>
+            <p>{room.review && op.status === "displayed" ? "待核对" : opStatus(op.status)}</p>
           </div>
         </div>
       ))}
@@ -113,7 +117,7 @@ function Preview({ op, room, send }: { op: PendingAction; room: Room; send: (s: 
           </div>
           <div className="line detail">
             <span className="sub">退款方式</span>
-            {cancel[2]}
+            {customerText(cancel[2])}
           </div>
         </>
       )}
@@ -127,11 +131,11 @@ function Preview({ op, room, send }: { op: PendingAction; room: Room; send: (s: 
       )}
       {cancel || !active ? (
         <details className="original">
-          <summary>查看原始确认详情</summary>
-          {op.display_text}
+          <summary>查看确认详情</summary>
+          {customerText(op.display_text ?? "")}
         </details>
       ) : (
-        <div className="original">{op.display_text}</div>
+        <div className="original">{customerText(op.display_text ?? "")}</div>
       )}
       {active &&
         (!only ? (
@@ -181,12 +185,14 @@ function Preview({ op, room, send }: { op: PendingAction; room: Room; send: (s: 
 }
 export function Chat({
   room: r,
+  lite,
   send,
   draft,
   show,
   refresh,
 }: {
   room: Room;
+  lite: boolean;
   send: (s: string) => void;
   draft: (s: string) => void;
   show: () => void;
@@ -232,7 +238,7 @@ export function Chat({
             </g>
           </svg>
           <h1>你好，今天需要什么帮助？</h1>
-          <p>耳机连不上、家电使用有疑问，或需要办理售后？</p>
+          <p>{lite ? "可查询订单、办理售后，或咨询无线耳机配对。当前未启用完整知识库。" : "耳机连不上、商品使用有疑问，或需要办理售后？"}</p>
           <div className="grid">
             {[
               [PackageSearch, "查询订单", "请帮我查询订单 "],
@@ -263,6 +269,7 @@ export function Chat({
               let text = reply;
               for (const op of pub?.previews || [])
                 if (op.display_text) text = text.replace(op.display_text, "").trim();
+              text = customerText(text);
               return (
                 <article key={turn.n}>
                   <div className="time">

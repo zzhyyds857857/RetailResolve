@@ -955,6 +955,7 @@ class RetailService:
             from agents import public_pairing
             if public_pairing.eligible(context, self.language):
                 text = await public_pairing.answer(self.public_client, self.confirmation_model, request.message)
+                context["public_pairing_answer"] = text
                 return AgentResponse(agent_type=AgentType.RETAIL, content=text, success=True, latency_ms=0.0)
             response = await self.agent.handle(request)
         return response
@@ -1125,6 +1126,7 @@ class RetailService:
                     text,
                     list(response.tool_traces or []),
                     pending_after=pending_after,
+                    public_pairing=self.support_v2 and context.get("public_pairing_answer") == text,
                 )
                 if self.support_v2:
                     support_to_publish = updated

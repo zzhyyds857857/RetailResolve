@@ -61,3 +61,17 @@ test("provisional text belongs to one running session and is replaced on publica
   assert.equal(apply(end, { ...delta, seq: 4 }).turns[0].partial, undefined);
   assert.equal(end.turns[0].response, "guarded");
 });
+
+import { customerText, productName } from "../src/customerText.ts";
+
+test("customer labels keep amounts and masked channel, never promise settlement", () => {
+  const raw = "退货申请已提交，订单状态为 return requested（已申请退货）。\n退货商品（item_id × 数量）：5996159312 × 1\n预计申请金额：2895.55 美元\n信用卡尾号 8484（credit_card_8105988）\n到账尚未核实。";
+  const text = customerText(raw);
+  assert.match(text, /我的订单/);
+  assert.match(text, /2895\.55 美元/);
+  assert.match(text, /尾号 8484/);
+  assert.match(text, /到账尚未核实/);
+  assert.doesNotMatch(text, /return requested|item_id|8105988/);
+  assert.equal(productName("Office Chair"), "办公椅");
+  assert.equal(productName("Unknown Model"), "Unknown Model");
+});
