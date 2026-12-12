@@ -78,7 +78,7 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
             assert order_state(read_b, foreign) is None
             assert read_b.get(a + "/db").status_code == 404
             assert read_b.post(a + "/turns", json={"message": request}).status_code == 404
-            assert read_a.post(a + "/turns", json={"message": request}).status_code == 503
+            assert send(read_a, a, "read-only", request).status_code == 503
 
             with web_process(tmp_path, "preview", postgres_dsn=dsn, expected_children=2) as (executor, first_pid):
                 assert first_pid != reader_pid
@@ -97,7 +97,7 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
                         (a.rsplit("/", 1)[1],),
                     ).fetchone()
                     assert row[0] and row[1]
-                    assert connection.execute("SELECT pg_try_advisory_lock(183320710,4)").fetchone() == (False,)
+                    assert connection.execute("SELECT pg_try_advisory_xact_lock(183320710,4)").fetchone() == (True,)
 
             before = connection.execute("SELECT version FROM orders WHERE order_id=%s", (ORDER,)).fetchone()[0]
             with web_process(tmp_path, "confirm", postgres_dsn=dsn) as (executor, second_pid):
@@ -159,13 +159,14 @@ def test_postgres_write_rollback_unknown_and_stale_preview(tmp_path, postgres):
     assert connection.execute("SELECT count(*) FROM retail_events WHERE event_type='cancel_executed'").fetchone() == (0,)
     connection.execute("DROP TRIGGER cancel_fault ON retail_events")
 
-    with web_process(tmp_path, "confirm", postgres_dsn=dsn, expected_children=2) as (base, _pid), closing(
-        login(base, "postgres-a")
-    ) as client:
-        blocked = client.post(interrupted + "/turns", json={"message": confirm})
+    with web_process(tmp_path, "confirm", postgres_dsn=dsn) as (base, pid), \
+            web_process(tmp_path, "confirm", postgres_dsn=dsn) as (other, pid2), \
+            closing(login(base, "postgres-a")) as client, closing(login(other, "postgres-a")) as peer:
+        assert pid != pid2
+        blocked = client.post(interrupted + "/turns", headers={"Idempotency-Key": uuid4().hex}, json={"message": confirm})
         assert (blocked.status_code, blocked.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
         with ThreadPoolExecutor(max_workers=2) as workers:
-            confirmations = [workers.submit(turn, client, url, confirm) for url in (valid, stale)]
+            confirmations = [workers.submit(turn, client, valid, confirm), workers.submit(turn, peer, stale, confirm)]
             for confirmation in confirmations:
                 confirmation.result()
     [(winner,)] = connection.execute("SELECT op_id FROM action_operations").fetchall()
@@ -201,7 +202,7 @@ def test_postgres_recovery_rejects_mismatched_durable_evidence(tmp_path, postgre
             try:
                 assert connection.execute(update + predicate, (value, key)).rowcount == 1
                 for path, body in (("/open", None), ("/turns", {"message": confirm})):
-                    response = client.post(url + path, json=body)
+                    response = client.post(url + path, json=body, headers={"Idempotency-Key": uuid4().hex})
                     assert (response.status_code, response.json()["detail"]) == (409, "SESSION_REVIEW_REQUIRED")
             finally:
                 connection.execute(update + predicate, (previous, key))
@@ -225,3 +226,181 @@ def test_postgres_recovery_rejects_mismatched_durable_evidence(tmp_path, postgre
         assert client.post(url + "/open").status_code == 200
         turn(client, url, confirm)
         assert connection.execute("SELECT op_id FROM action_operations").fetchall() == [(op_id,)]
+
+
+def send(client, url, key, message="hello"):
+    return client.post(url + "/turns", json={"message": message}, headers={"Idempotency-Key": key})
+
+
+def test_two_executors(tmp_path, postgres):
+    import time
+    from api.postgres_storage import PostgresAuth
+    from mcp_tools.postgres_connection import pool_for
+
+    dsn, db = postgres
+    with web_process(tmp_path, "barrier", postgres_dsn=dsn, expected_children=2) as (one, pid1), \
+            web_process(tmp_path, "barrier", postgres_dsn=dsn, expected_children=2) as (two, pid2):
+        assert pid1 != pid2
+        names = ["postgres-a", "postgres-b"]
+        with pool_for(dsn) as pool:
+            auth = PostgresAuth(pool)
+            for i, (customer,) in enumerate(db.execute(
+                    "SELECT user_id FROM users EXCEPT SELECT customer_id FROM auth_customer_grants LIMIT 18")):
+                names.append(f"user-{i}")
+                auth.create_account(names[-1], PASSWORD, "customer", [customer])
+        sessions = []
+        for name in names:
+            with closing(login(one, name)) as client:
+                pair = [create_session(client), create_session(client)]
+                assert {"/sessions/" + row["id"] for row in client.get("/sessions").json()["items"]} == set(pair)
+                if sessions:
+                    assert client.get(sessions[-1] + "/history").status_code == 404
+                sessions.extend(pair)
+        assert len(set(sessions)) == 40
+        assert db.execute("SELECT count(DISTINCT thread_id) FROM web_session_recovery").fetchone() == (40,)
+        assert db.execute("SELECT count(DISTINCT retail_user_id) FROM sessions").fetchone() == (20,)
+        a, b, c, d, e = sessions[:5]
+        with closing(login(one, names[0])) as x, closing(login(two, names[0])) as y, \
+                closing(login(one, names[1])) as z, closing(login(two, names[1])) as w, \
+                closing(login(two, names[2])) as other, ThreadPoolExecutor(24) as pool:
+            assert x.post(a + "/turns", json={"message":"hello"}).status_code == 400
+            futures = [pool.submit(send, x, a, "same")]
+            try:
+                for _ in range(300):
+                    if db.execute("SELECT count(*) FROM web_runs").fetchone()[0]:
+                        break
+                    time.sleep(.05)
+                futures.extend(pool.submit(send, y if i % 2 else x, a, "same") for i in range(19))
+                futures.append(pool.submit(send, y, b, "parallel"))
+                for _ in range(300):
+                    if db.execute("SELECT count(*) FROM web_runs").fetchone()[0] == 2:
+                        break
+                    time.sleep(.05)
+                extra = create_session(x)
+                assert send(y, extra, "account-limit").status_code == 429
+                futures.extend(pool.submit(send, client, url, "parallel") for client, url in [(z, c), (w, d)])
+                for _ in range(1000):
+                    if len(list(tmp_path.glob("model-*"))) == 4:
+                        break
+                    time.sleep(.05)
+                assert {int(f.read_text()) for f in tmp_path.glob("model-*")} == {pid1, pid2}
+                assert db.execute("SELECT count(*) FROM web_runs WHERE status='running'").fetchone() == (4,)
+                assert send(y, a, "different").status_code == 409
+                assert send(x, a, "same", "different").json()["detail"] == "IDEMPOTENCY_CONFLICT"
+                assert send(other, e, "retry").status_code == 429
+                assert db.execute("SELECT count(*) FROM retail_budget.reservations").fetchone() == (4,)
+                assert send(z, a, "same").status_code == 404
+            finally:
+                (tmp_path / "resume").touch()
+            responses = [f.result() for f in futures]
+            assert all(r.status_code == 200 for r in responses)
+            ids = {r.headers["X-Run-Id"] for r in responses[:20]}
+            assert len(ids) == 1
+            assert len([r for r in responses[:20] if "text/event-stream" in r.headers["content-type"]]) == 1
+            assert db.execute("""SELECT count(*) FROM retail_budget.reservations b
+                JOIN web_runs r USING(attempt_id) WHERE b.session_id<>r.session_id""").fetchone() == (0,)
+            path = a + "/runs/" + ids.pop()
+            assert z.get(path).status_code == 404
+            result = y.get(path).json()
+            assert result["status"] == "completed"
+            assert result["published_turn"] == x.get(a + "/history").json()["items"][0]
+            assert send(y, a, "same").json() == result
+            calls = sum(len(f.read_text().splitlines()) for f in tmp_path.glob("model-*"))
+            assert db.execute("SELECT count(*) FROM retail_budget.reservations").fetchone() == (calls,)
+            assert db.execute("SELECT count(*) FROM web_business_turns").fetchone() == (4,)
+            print("barrier", pid1, pid2, "calls", calls)
+    with web_process(tmp_path, "restart", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, names[0])) as client, closing(login(base, names[2])) as other:
+        assert client.get(path).json() == result
+        assert send(other, e, "retry").status_code == 200
+        assert db.execute("SELECT count(*) FROM web_runs").fetchone() == (5,)
+
+
+def test_postgres_return(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, db = postgres
+    first, payment, confirm = SCENARIO_MESSAGES_ZH["return"]
+    with web_process(tmp_path, "return-preview", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        url = create_session(client)
+        [preview] = turn(client, url, first + payment)["previews"]
+    with web_process(tmp_path, "return-confirm", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        turn(client, url, confirm)
+        assert db.execute("SELECT op_id FROM retail_events WHERE event_type='return_requested'").fetchall() == [
+            (preview["op_id"],)]
+        assert db.execute("SELECT status FROM orders WHERE order_id='#W4689314'").fetchone() == ("return requested",)
+
+
+@pytest.mark.parametrize("phase", ["model-timeout", "missing-mcp-result"])
+def test_uncertain_run(tmp_path, postgres, phase):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, db = postgres
+    request, confirm, _ = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "preview", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        [preview] = turn(client, url, request)["previews"]
+    with web_process(tmp_path, phase, postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        response = send(client, url, "fault", confirm)
+        rid = response.headers["X-Run-Id"]
+    count = db.execute("SELECT count(*) FROM retail_budget.requests").fetchone()
+    with web_process(tmp_path, "restart", postgres_dsn=dsn, expected_children=0) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        original = send(client, url, "fault", confirm).json()
+        assert original["run_id"] == rid and original["status"] == "review_required"
+        assert send(client, url, "new", confirm).status_code == 409
+        assert db.execute("SELECT count(*) FROM retail_budget.requests").fetchone() == count
+        ops = db.execute("SELECT op_id FROM action_operations").fetchall()
+        if phase == "model-timeout":
+            assert not ops
+            assert db.execute("SELECT count(*) FROM retail_budget.requests WHERE status='reserved'").fetchone() == (1,)
+        else:
+            assert ops == [(preview["op_id"],)]
+
+
+def test_crash_before_start(tmp_path, postgres):
+    import httpx
+
+    dsn, db = postgres
+    with web_process(tmp_path, "crash", postgres_dsn=dsn, expected_children=0) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        with pytest.raises(httpx.TransportError):
+            send(client, url, "crash")
+    [(rid,)] = db.execute("SELECT run_id FROM web_runs").fetchall()
+    with web_process(tmp_path, "restart", postgres_dsn=dsn, expected_children=0) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        assert send(client, url, "crash").json() == {"run_id": rid, "status": "review_required"}
+        assert send(client, url, "different").json()["detail"] == "SESSION_REVIEW_REQUIRED"
+        assert db.execute("SELECT recovery_state FROM web_session_recovery").fetchone() == ("dirty",)
+        assert db.execute("SELECT count(*) FROM retail_budget.requests").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM web_runs WHERE status='running'").fetchone() == (0,)
+
+
+def test_disconnect_during_run(tmp_path, postgres):
+    import time
+
+    dsn, db = postgres
+    with web_process(tmp_path, "barrier", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        with client.stream("POST", url + "/turns", headers={"Idempotency-Key": "disconnect"},
+                           json={"message": "hello"}) as response:
+            path = url + "/runs/" + response.headers["X-Run-Id"]
+        assert client.get(path).json()["status"] == "running"
+        (tmp_path / "resume").touch()
+        for _ in range(300):
+            result = client.get(path).json()
+            if result["status"] != "running":
+                break
+            time.sleep(.1)
+        assert result["status"] == "completed"
+        assert send(client, url, "disconnect").json() == result
+        assert db.execute("SELECT count(*) FROM web_business_turns").fetchone() == (1,)
+        db.execute("UPDATE auth_sessions SET revoked=1")
+        assert client.get(path).status_code == 401
+        assert send(client, url, "disconnect").status_code == 401

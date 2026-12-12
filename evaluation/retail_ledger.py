@@ -686,6 +686,15 @@ class _BudgetedMessages:
             if dispatch:
                 web.complete(dispatch, "not_executed")
             raise
+        if dispatch and hasattr(web.registry, "before_transport"):
+            try:
+                web.registry.before_transport(web.principal, web.attempt)
+            except Exception:
+                # No call has reached the transport. Never settle a timeout this way.
+                web.closed = True
+                self._ledger.settle_unsent(reservation)
+                web.complete(dispatch, "not_executed")
+                raise
         started = time.monotonic()
         with live_events.span("model", self._stage, **_live_request(kwargs)) as live:
             scope = self._wire_observer.sample() if self._wire_observer else nullcontext(None)

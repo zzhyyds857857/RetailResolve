@@ -206,12 +206,37 @@ export const api = {
 
   /** POST 后读取 SSE 流，逐条回调事件。 */
   async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void): Promise<void> {
-    const res = await fetch(`/api/web/sessions/${id}/turns`, {
-      method: "POST",
-      headers: writeHeaders(),
-      body: JSON.stringify({ message }),
-    });
+    // Only persist the request identity, never the customer message.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message.trim()));
+    const slot = "turn:" + id + ":" + Array.from(new Uint8Array(digest)).join(".");
+    const key = sessionStorage.getItem(slot) || crypto.randomUUID();
+    sessionStorage.setItem(slot, key);
+    const run = sessionStorage.getItem(slot + ":run");
+    const clear = () => {
+      sessionStorage.removeItem(slot);
+      sessionStorage.removeItem(slot + ":run");
+    };
+    const path = `/api/web/sessions/${id}`;
+    const res = run ? await fetch(path + "/runs/" + encodeURIComponent(run), { cache: "no-store" }) :
+      await fetch(path + "/turns", {
+        method: "POST",
+        headers: { ...writeHeaders(), "Idempotency-Key": key },
+        body: JSON.stringify({ message }),
+      });
     if (!res.ok) await json(res);
+    const accepted = res.headers.get("X-Run-Id");
+    if (accepted) sessionStorage.setItem(slot + ":run", accepted);
+    if (res.headers.get("Content-Type")?.includes("application/json")) {
+      const result = await res.json();
+      if (result.status === "running") throw new Error("SESSION_BUSY");
+      const turn: PublishedTurn | undefined = result.published_turn;
+      if (result.status !== "completed" || !turn) throw new Error("SESSION_REVIEW_REQUIRED");
+      const snapshot = await fetch(path + "/db", { cache: "no-store" }).then(json<Snapshot>);
+      onEvent({ type: "turn_end", snapshot, turn: turn.business_turn, response: turn.reply, published_turn: turn,
+        operation_outcomes: turn.operation_states });
+      clear();
+      return;
+    }
     if (!res.body) throw new Error("Missing SSE response body");
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -234,5 +259,6 @@ export const api = {
       }
     }
     if (!finished) throw new Error("SSE stream closed before the turn ended");
+    clear();
   },
 };

@@ -46,3 +46,8 @@ class PostgresLedger(RetailLedger):
         self._run_id = run_id
         self._pricing = {"budget_cny": budget, "input_cny_per_mtok": input_price,
                          "output_cny_per_mtok": output_price}
+
+    def settle_unsent(self, reservation):
+        self._settle(reservation, status="failed", actual_cny=0, input_tokens=None, output_tokens=None,
+                     input_main=None, cache_read=0, cache_write=0, usage_present=False, latency_ms=0,
+                     error="authorization_lost_before_transport", violation=None)
