@@ -1,6 +1,9 @@
 import type { GraphSpec, LiveEvent, PublishedTurn, RuntimeProfile, SessionInfo, Snapshot, Usage } from "./model";
 import type { Lang } from "./i18n";
 
+// Keep unresolved sends across transient failures without storing customer text on disk.
+const pending = new Map<string, { message: string; key: string; run?: string }>();
+
 export interface Scenario {
   id: string;
   kind: string;
@@ -206,12 +209,28 @@ export const api = {
 
   /** POST 后读取 SSE 流，逐条回调事件。 */
   async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void): Promise<void> {
-    const res = await fetch(`/api/web/sessions/${id}/turns`, {
-      method: "POST",
-      headers: writeHeaders(),
-      body: JSON.stringify({ message }),
-    });
+    const previous = pending.get(id);
+    const send = previous?.message === message ? previous : { message, key: crypto.randomUUID(), run: undefined };
+    pending.set(id, send);
+    const path = `/api/web/sessions/${id}`;
+    const res = send.run ? await fetch(path + "/runs/" + send.run, { cache: "no-store" }) :
+      await fetch(path + "/turns", {
+        method: "POST",
+        headers: { ...writeHeaders(), "Idempotency-Key": send.key },
+        body: JSON.stringify({ message }),
+      });
     if (!res.ok) await json(res);
+    send.run = res.headers.get("X-Run-Id") || send.run;
+    if (res.headers.get("Content-Type")?.includes("application/json")) {
+      const result = await res.json();
+      if (result.status === "running") throw new Error("SESSION_BUSY");
+      const turn: PublishedTurn | undefined = result.published_turn;
+      if (result.status !== "completed" || !turn) throw new Error("SESSION_REVIEW_REQUIRED");
+      onEvent({ type: "turn_end", turn: turn.business_turn, response: turn.reply, published_turn: turn,
+        operation_outcomes: turn.operation_states });
+      pending.delete(id);
+      return;
+    }
     if (!res.body) throw new Error("Missing SSE response body");
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -234,5 +253,6 @@ export const api = {
       }
     }
     if (!finished) throw new Error("SSE stream closed before the turn ended");
+    pending.delete(id);
   },
 };

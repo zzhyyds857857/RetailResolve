@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from uuid import uuid4
 from types import SimpleNamespace
 
 import httpx
@@ -41,13 +42,22 @@ def serve(fd, root, phase):
         ("find_user_id_by_name_zip", {"first_name": "Ivan", "last_name": "Santos", "zip_code": "75277"}),
         ("get_order_details", {"order_id": ORDER}), ("load_skill", {"name": cancel[0]}), cancel,
     ]
+    if phase.startswith("return-"):
+        order = json.loads(config.SEED_PATH.read_text())["orders"]["#W4689314"]
+        request = "".join(web_console.SCENARIO_MESSAGES_ZH["return"][:2])
+        cancel = ("return_delivered_order_items", {
+            "order_id": order["order_id"], "item_ids": [order["items"][0]["item_id"]],
+            "payment_method_id": order["payment_history"][0]["payment_method_id"],
+        })
+        preview_tools = [("get_order_details", {"order_id": order["order_id"]}),
+                         ("load_skill", {"name": "return_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
     if phase == "hot-switch":
         scripted_tools = preview_tools + [None] + confirm_tools
-    elif phase == "preview":
+    elif phase in {"preview", "return-preview"}:
         scripted_tools = preview_tools
     else:
-        scripted_tools = confirm_tools if phase == "confirm" or phase in FAULTS else []
+        scripted_tools = confirm_tools if phase in {"confirm", "return-confirm"} or phase in FAULTS else []
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -64,6 +74,19 @@ def serve(fd, root, phase):
 
         async def create(self, **kwargs):
             stage = self.stage
+            if phase == "barrier":
+                import asyncio
+                from core.retail_web_attempt import current_attempt
+
+                sid = current_attempt.get().attempt.session_id
+                with (root / f"model-{sid}").open("a") as log:
+                    log.write(f"{os.getpid()}\n")
+                for _ in range(1200):
+                    if (root / "resume").exists():
+                        break
+                    await asyncio.sleep(0.05)
+                else:
+                    raise TimeoutError("test barrier")
             if phase == "model-timeout" and stage == "roles":
                 raise TimeoutError("Scripted downstream model timeout")
             block = None
@@ -74,6 +97,9 @@ def serve(fd, root, phase):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
+                if phase == "return-preview":
+                    ops["add"] = [{"kind": "return", "order_id": order["order_id"], "quote": request,
+                                   "summary": "Return digital camera"}]
                 block = SimpleNamespace(type="text", text=json.dumps(ops, ensure_ascii=False))
             elif stage == "intent":
                 block = SimpleNamespace(type="text", text='{"intent":"refund","confidence":1}')
@@ -136,7 +162,12 @@ def serve(fd, root, phase):
 
     web_console.asset_paths = lambda: (config.SEED_PATH, config.POLICY_PATH)
     if os.getenv("RETAIL_POSTGRES_DSN"):
-        from api.postgres_web import create_app
+        from api.postgres_web import PostgresSessionManager, create_app
+
+        if phase == "crash":
+            async def crash_after_admission(*args):
+                os._exit(71)
+            PostgresSessionManager.execute = crash_after_admission
 
         app = create_app()
     else:
@@ -243,7 +274,7 @@ def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="m
                 proc.kill()
                 proc.wait(timeout=10)
                 raise
-            assert proc.returncode in {0, -signal.SIGTERM}
+            assert proc.returncode in ({71} if phase == "crash" else {0, -signal.SIGTERM})
     child_path = tmp_path / f"stdio-{proc.pid}"
     children = child_path.read_text().splitlines() if child_path.exists() else []
     assert len(children) == expected_children
@@ -264,7 +295,7 @@ def query(path, sql, args=()):
 
 
 def turn(client, url, message, *, review=False):
-    response = client.post(url + "/turns", json={"message": message})
+    response = client.post(url + "/turns", json={"message": message}, headers={"Idempotency-Key": uuid4().hex})
     assert response.status_code == 200, response.text
     end = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")][-1]
     if review:

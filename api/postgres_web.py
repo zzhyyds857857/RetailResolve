@@ -1,4 +1,4 @@
-"""PostgreSQL Web entry with one executor and independently readable sessions."""
+"""PostgreSQL Web entry with per-instance executors and independently readable sessions."""
 
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from dataclasses import dataclass, field, replace
@@ -20,7 +20,7 @@ from api.auth import build_auth_router
 from api.postgres_recovery import terminal_digest, verify_checkpoint
 from api.postgres_storage import PostgresAuth, PostgresSessions
 from api.web_console import (
-    SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
+    MAX_SESSIONS, run_turn, SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
 )
 from api.web_security import project_business
 from api.web_turn_evidence import EvidenceError
@@ -84,6 +84,51 @@ def read_snapshot(store, actor, session_id, grants):
 class PostgresSessionManager(SessionManager):
     storage: ProductStorage
     executor: AsyncConnection | None = None
+    executor_id = None
+
+    def __init__(self):
+        super().__init__()
+        self.jobs = {}
+        self.eviction = asyncio.Lock()
+
+    def victim(self, sid):
+        return next((key for key, session in self.sessions.items()
+                     if key != sid and key not in self.jobs and not session.lock.locked()), None)
+
+    def full(self, sid):
+        return len((set(self.sessions) | set(self.jobs) | set(self._opening) | set(self._closing)) - {sid}) >= MAX_SESSIONS
+
+    def submit(self, principal, sid, registry, key, message):
+        # Count pending starts too, so two jobs cannot both claim the same idle slot.
+        capacity = len(self.jobs) < MAX_SESSIONS and (not self.full(sid) or self.victim(sid) is not None)
+        rid = registry.submit(principal, sid, key, message, self.executor_id, capacity)
+        if not registry.admitted:
+            return rid, None
+        ready = asyncio.get_running_loop().create_future()
+        self.jobs[sid] = asyncio.create_task(self.execute(principal, sid, registry, message, ready))
+        return rid, ready
+
+    async def execute(self, principal, sid, registry, message, ready):
+        started = False
+        try:
+            session = await self.open(principal, sid, registry)
+            await session.lock.acquire()
+            try:
+                web, before = await self.admit_turn(session, principal, registry)
+                queue = await run_turn(session, message, web, before, finish_turn=self.finish_turn)
+                started = True
+            finally:
+                if not started:
+                    session.lock.release()
+            ready.set_result(queue)
+            await session.task
+        except Exception as exc:
+            logger.exception("Run startup or execution failed")
+            if not ready.done():
+                ready.set_exception(exc)
+        finally:
+            self.jobs.pop(sid, None)
+            registry.close_incomplete(unstarted=not started)
 
     async def create(self, mode, language, *, profile, principal, registry):
         session_id = uuid4().hex
@@ -107,6 +152,15 @@ class PostgresSessionManager(SessionManager):
             registry.require(principal, session_id)
             raise HTTPException(409, "SESSION_RECOVERY_DISABLED")
         await self.require_executor()
+        registration = registry.recovery_registration(principal, session_id)
+        cached = self.sessions.get(session_id)
+        if cached and not cached.lock.locked() and cached.turn != (registration.anchor.business_turn or 0):
+            await self.close(session_id)
+        async with self.eviction:
+            if self.full(session_id):
+                victim = self.victim(session_id)
+                if victim:
+                    await self.close(victim)
         return await super().open(principal, session_id, registry)
 
     async def _verify_anchor(self, runtime, registration, actor, registry):
@@ -189,7 +243,7 @@ class PostgresSessionManager(SessionManager):
         except (EvidenceError, Error, ValueError) as exc:
             raise HTTPException(409, "SESSION_REVIEW_REQUIRED") from exc
         originals = tuple(session.runtime.store.active_pending(session.client_id, session.id))
-        attempt = registry.admit(principal, registration)
+        attempt = registry.admitted[1]
         return WebAttempt(registry, principal, attempt, session.runtime.mcp_client.generation,
                           original_ops=originals), before
 
@@ -243,9 +297,11 @@ def create_app():
             saver = None
             if mode == "1":
                 manager.executor = await stack.enter_async_context(await AsyncConnection.connect(dsn, autocommit=True))
-                lock = await manager.executor.execute("SELECT pg_try_advisory_lock(183320710, 4)")
-                if not (await lock.fetchone())[0]:
-                    raise RuntimeError("A PostgreSQL executor is already active")
+                cursor = await manager.executor.execute("SELECT nextval('retail.executor_ids')")
+                manager.executor_id = (await cursor.fetchone())[0]
+                await manager.executor.execute("SELECT pg_advisory_lock(183320711, %s::integer)",
+                                               (manager.executor_id,))
+                PostgresSessions(app.state.auth).reap()
                 graph_pool = await stack.enter_async_context(AsyncConnectionPool(
                     dsn, kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 0,
                                  "options": "-c search_path=public,pg_catalog"},
@@ -256,6 +312,7 @@ def create_app():
             try:
                 yield
             finally:
+                await asyncio.gather(*manager.jobs.values(), return_exceptions=True)
                 await manager.close_all()
                 manager.executor = None
 

@@ -41,6 +41,8 @@ class PostgresRetailStore(RetailStore):
                WHERE p.id=? AND a.id=? AND c.id=? AND p.closed=0 AND a.disabled=0 AND c.revoked=0
                  AND c.expires_at > extract(epoch from clock_timestamp())
                  AND r.registered_grant_epoch=coalesce(g.epoch,0) AND r.recovery_state='dirty'
+                 AND EXISTS (SELECT FROM web_runs w WHERE w.attempt_id=r.attempt_id
+                     AND w.status='running' AND executor_live(w.executor_id) FOR SHARE)
                  AND r.attempt_id=? AND r.attempt_seq=? FOR SHARE OF p,a,c,r""",
             (web.attempt.session_id, web.principal.account_id, web.principal.auth_session_id,
              web.attempt.attempt_id, web.attempt.attempt_seq),
@@ -60,6 +62,8 @@ class PostgresRetailStore(RetailStore):
                  AND c.expires_at > extract(epoch from clock_timestamp())
                  AND p.grant_hash=d.grant_hash AND r.registered_grant_epoch=coalesce(g.epoch,0)
                  AND d.grant_epoch=r.registered_grant_epoch AND r.recovery_state='dirty'
+                 AND EXISTS (SELECT FROM web_runs w WHERE w.attempt_id=r.attempt_id
+                     AND w.status='running' AND executor_live(w.executor_id) FOR SHARE)
                  AND r.attempt_id=d.attempt_id AND r.attempt_seq=? FOR SHARE OF p,a,c,r,d""",
             (dispatch_id, permit["attempt_seq"]),
         ).fetchone()

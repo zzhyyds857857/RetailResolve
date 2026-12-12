@@ -30,7 +30,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from anyio import CancelScope  # noqa: E402
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
+from fastapi import Request, APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field  # noqa: E402
@@ -1259,12 +1259,28 @@ def build_router(manager: SessionManager, *, postgres=False, registry_factory=We
                                 headers={"Cache-Control": "no-store"})
         return session_response(response, registry, principal, access, archived=False)
 
+    if postgres:
+        def run_result(registry, principal, sid, rid):
+            result = registry.result(principal, sid, rid)
+            response = JSONResponse(result, headers={"Cache-Control": "no-store", "X-Run-Id": rid})
+            return AuthorizedResponse(response, lambda: registry.require(principal, sid, archived=True))
+
+        @router.get("/sessions/{session_id}/runs/{run_id}")
+        async def get_run(session_id: str, run_id: str, principal: Principal, auth: Auth):
+            return run_result(registry_factory(auth), principal, session_id, run_id)
+
     @router.post("/sessions/{session_id}/turns")
-    async def post_turn(session_id: str, body: TurnInput, principal: Principal, auth: Auth):
+    async def post_turn(session_id: str, body: TurnInput, principal: Principal, auth: Auth, request: Request):
         registry = registry_factory(auth)
         registry.require(principal, session_id)
         if postgres:
-            await manager.require_executor()
+            keys = request.headers.getlist("idempotency-key")
+            rid, ready = manager.submit(principal, session_id, registry,
+                                        keys[0] if len(keys) == 1 else None, body.message)
+            if ready is None:
+                return run_result(registry, principal, session_id, rid)
+            queue = await asyncio.shield(ready)
+            return turn_stream(queue, registry, principal, session_id, {"X-Run-Id": rid})
         session = manager.sessions.get(session_id)
         if session is None:
             if not manager.recovery_enabled:
@@ -1278,23 +1294,22 @@ def build_router(manager: SessionManager, *, postgres=False, registry_factory=We
                 raise HTTPException(409, "SESSION_BUSY")
             await session.lock.acquire()
         try:
-            if postgres:
-                web, before = await manager.admit_turn(session, principal, registry)
-                queue = await run_turn(session, body.message, web, before, finish_turn=manager.finish_turn)
-            else:
-                web, before = await admit_turn(session, principal, registry)
-                queue = await run_turn(session, body.message, web, before)
+            web, before = await admit_turn(session, principal, registry)
+            queue = await run_turn(session, body.message, web, before)
         except BaseException:
             session.lock.release()
             raise
 
+        return turn_stream(queue, registry, principal, session_id, {})
+
+    def turn_stream(queue, registry, principal, session_id, headers):
         async def stream():
             while (event := await queue.get()) is not None:
                 yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
         response = StreamingResponse(stream(), media_type="text/event-stream",
-                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-        return AuthorizedResponse(response, lambda: registry.require(principal, session.id))
+                                     headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", **headers})
+        return AuthorizedResponse(response, lambda: registry.require(principal, session_id))
 
     def session_response(response, registry, principal, expected: SessionAccess, *, archived: bool):
         def verify():
