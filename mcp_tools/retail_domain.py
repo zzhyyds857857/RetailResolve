@@ -9,6 +9,8 @@ src/tau2/domains/retail/tools.py（MIT License，Copyright (c) 2025 Sierra Resea
 from __future__ import annotations
 
 import copy
+from decimal import Decimal
+from mcp_tools import retail_market as market
 from typing import Any, Dict, List, Optional, Tuple
 
 WRITE_KINDS = {
@@ -72,7 +74,42 @@ def _price_difference(order, products, item_ids, new_item_ids, same_item_error: 
 
 def apply_write(kind: str, args: Dict[str, Any], order: Optional[Dict[str, Any]],
                 user: Dict[str, Any], products: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
-    """在副本上执行写操作，返回（新订单、新用户、预览信息）；不满足规则时抛 DomainError。"""
+    if not market.CN:
+        return _apply(kind, args, order, user, products)
+    if order and (order.get("currency") != "CNY" or any(
+            row.get("currency") != "CNY" for row in order["payment_history"])):
+        raise DomainError("Order currency mismatch")
+    # The original JSON boundary uses major units. All arithmetic inside _apply
+    # uses integers for cn-v1, including gift card balances and signed deltas.
+    changed, customer, preview = _apply(kind, args, _money_tree(order), _money_tree(user), _money_tree(products))
+    if changed:
+        for payment in changed["payment_history"]:
+            payment["currency"] = "CNY"
+    return tuple(_money_tree(item, export=True) for item in (changed, customer, preview))
+
+
+def _money_tree(data, export=False):
+    if isinstance(data, list):
+        return [_money_tree(value, export) for value in data]
+    if not isinstance(data, dict):
+        return data
+    result = {}
+    for key, value in data.items():
+        if key not in {"price", "amount", "balance", "refund_amount", "price_difference", "exchange_price_difference"}:
+            result[key] = _money_tree(value, export)
+        elif export:
+            if type(value) is not int:
+                raise DomainError("Expected integer fen")
+            result[key] = float(Decimal(value) / 100)
+        else:
+            scaled = Decimal(str(value)) * 100
+            if not scaled.is_finite() or scaled != scaled.to_integral_value():
+                raise DomainError("Invalid fen precision")
+            result[key] = int(scaled)
+    return result
+
+
+def _apply(kind, args, order, user, products):
     order = copy.deepcopy(order) if order is not None else None
     user = copy.deepcopy(user)
     preview: Dict[str, Any] = {}

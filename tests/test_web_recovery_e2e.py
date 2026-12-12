@@ -42,6 +42,9 @@ def serve(fd, root, phase):
         ("find_user_id_by_name_zip", {"first_name": "Ivan", "last_name": "Santos", "zip_code": "75277"}),
         ("get_order_details", {"order_id": ORDER}), ("load_skill", {"name": cancel[0]}), cancel,
     ]
+    cn = os.getenv("RETAIL_DATASET") == "cn-v1"
+    if cn:
+        preview_tools = preview_tools[1:]  # Already bound by the sole grant.
     if phase.startswith("return-"):
         order = json.loads(config.SEED_PATH.read_text())["orders"]["#W4689314"]
         request = "".join(web_console.SCENARIO_MESSAGES_ZH["return"][:2])
@@ -51,6 +54,16 @@ def serve(fd, root, phase):
         })
         preview_tools = [("get_order_details", {"order_id": order["order_id"]}),
                          ("load_skill", {"name": "return_delivered_order"}), cancel]
+    if phase.startswith("exchange-"):
+        index = int(phase[-1])
+        oid = f"#W980000{index}"
+        request = f"请给订单 {oid} 办理换货，换成模拟组合 " + ("A" if index == 1 else "B")
+        cancel = ("exchange_delivered_order_items", {
+            "order_id": oid, "item_ids": [str(9800000200 + index)],
+            "new_item_ids": [str(9800000200 + index * 101)], "payment_method_id": "credit_card_8105988",
+        })
+        preview_tools = [("get_order_details", {"order_id": oid}),
+                         ("load_skill", {"name": "exchange_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
     if phase == "refund-followup":
         # One cancellation only. A refund inquiry has no second cancellation tool.
@@ -61,6 +74,8 @@ def serve(fd, root, phase):
         scripted_tools = preview_tools
     else:
         scripted_tools = confirm_tools if phase in {"confirm", "return-confirm"} or phase in FAULTS else []
+    if phase.startswith("exchange-"):
+        scripted_tools = preview_tools if "preview" in phase else confirm_tools
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -103,6 +118,9 @@ def serve(fd, root, phase):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
+                if phase.startswith("exchange-preview"):
+                    ops["add"] = [{"kind": "exchange", "order_id": oid, "quote": request,
+                                   "summary": "Exchange item"}]
                 if phase == "return-preview":
                     ops["add"] = [{"kind": "return", "order_id": order["order_id"], "quote": request,
                                    "summary": "Return digital camera"}]
@@ -249,6 +267,7 @@ def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="m
         RETAIL_SEMANTIC_ROUTING="false",
     )
     if postgres_dsn:
+        env["RETAIL_DATASET"] = os.getenv("RETAIL_DATASET", "usd-v1")
         env["RETAIL_POSTGRES_DSN"] = postgres_dsn
         env["RETAIL_POSTGRES_EXECUTOR"] = "1" if executor else "0"
     if phase in {"config-rollback", "hot-switch"}:

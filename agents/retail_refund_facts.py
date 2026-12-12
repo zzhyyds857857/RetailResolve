@@ -1,6 +1,7 @@
 """Project recorded refund facts and render them without using the model draft."""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
@@ -90,6 +91,10 @@ def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
     if len(targets) > 1 or _NEW_TARGET.search(text):
         return None
     text = _ORDER.sub(" ", _CONTACT.sub(" ", text))
+    if market.CN:
+        if re.search(r"美元|\$|USD", text, re.I):
+            return None
+        text = re.sub(r"人民币|CNY|RMB|[¥￥]|元", "", text, flags=re.I)
     if _CLAIM_SCOPE.search(text) or _ESTIMATE.search(text):
         return None
     numeric_parts = [part.strip() for part in _CLAIM_PARTS.split(text) if re.search(r"\d", part)]
@@ -182,6 +187,9 @@ class RefundFact:
 
 def refund_facts(result: dict) -> tuple[RefundFact, ...] | None:
     history = result["order"].get("payment_history")
+    if market.CN and (result["order"].get("currency") != "CNY" or not isinstance(history, list)
+                      or any(not isinstance(row, dict) or row.get("currency") != "CNY" for row in history)):
+        return None
     if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
         return None
     methods = result.get("refund_payment_methods") or {}
@@ -231,7 +239,7 @@ def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
     # The sandbox ledger is USD. A single matching charge and cancellation refund
     # establishes the full-order scope without aggregating separate transactions.
     history = order["payment_history"]
-    if order.get("status") != "cancelled" or order.get("currency", "USD") != "USD" or len(history) != 2:
+    if order.get("status") != "cancelled" or order.get("currency", "USD") != market.CURRENCY or len(history) != 2:
         return None
     payment, refund = history
     if (payment.get("transaction_type"), refund.get("transaction_type")) != ("payment", "refund"):
@@ -239,7 +247,7 @@ def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
     method = payment.get("payment_method_id")
     if not isinstance(method, str) or not method or method != refund.get("payment_method_id"):
         return None
-    if any(row.get("currency", "USD") != "USD" for row in history):
+    if any(row.get("currency", "USD") != market.CURRENCY for row in history):
         return None
     if fact.cents and all(_recorded_cents(row.get("amount"), exact=True) == fact.cents for row in history):
         return fact.cents
@@ -281,12 +289,12 @@ def render_refund(
         full_cents = (_full_refund_cents(result["order"], facts[0])
                       if claimed_cents is not None and len(facts) == 1 else None)
         for index, fact in enumerate(facts, 1):
-            amount = f"{Decimal(fact.cents) / 100:.2f} USD" if fact.cents is not None else (
+            amount = f"{Decimal(fact.cents) / 100:.2f} {market.CURRENCY}" if fact.cents is not None else (
                 "amount unverified" if english else "金额无法核实")
             if full_cents is not None and claimed_cents is not None and full_cents != claimed_cents:
                 claimed = f"{Decimal(claimed_cents) / 100:.2f}"
                 amount = (f"Local refund amount: {amount}, which differs from the {claimed} USD you reported"
-                          if english else f"本地退款登记金额为 {amount}，并非 {claimed} 美元")
+                          if english else f"本地退款登记金额为 {amount}，并非 {claimed} {market.CURRENCY if market.CN else '美元'}")
             channel = _method_label(fact, english)
             details.append(f"{index}. {amount}. Refund method: {channel}."
                            if english else f"{index}. {amount}。退款方式：{channel}。")

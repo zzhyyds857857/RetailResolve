@@ -9,3 +9,5 @@ web/replays/07-p5c-s12-multi.jsonl -text
 web/replays/08-p5c-h09-policy.jsonl -text
 evaluation/p3_data/** -text
 evaluation/p31_data/** -text
+
+knowledge/cny/** -text

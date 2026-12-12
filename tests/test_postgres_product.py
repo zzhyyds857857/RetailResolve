@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 
 from test_web_recovery_e2e import ORDER, PASSWORD, login, turn, web_process
+from mcp_tools.retail_market import CN
 
 
 pytestmark = pytest.mark.skipif(
@@ -43,7 +44,7 @@ def postgres():
             with pool_for(dsn) as pool:
                 auth = PostgresAuth(pool)
                 auth.create_account("postgres-a", PASSWORD, "customer", [owner])
-                auth.create_account("postgres-b", PASSWORD, "customer", ["sofia_li_9219"])
+                auth.create_account("postgres-b", PASSWORD, "customer", ["xue_li_9219" if CN else "sofia_li_9219"])
             with connect(dsn, autocommit=True) as connection:
                 connection.execute("SET search_path TO retail,public")
                 yield dsn, connection
@@ -75,8 +76,8 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
             assert a != b
             assert order_state(read_a, a) == order_state(read_a, b)
             item, = order_state(read_a, a)["items"]
-            assert item["name"] == "Office Chair" and item["price"] == 544.29
-            assert item["options"]["color"] == "red" and set(item) == {"name", "options", "price"}
+            assert (item["name"], item["price"]) == (("办公椅", 3810.03) if CN else ("Office Chair", 544.29))
+            assert item["options"]["color"] == ("红色" if CN else "red") and set(item) == {"name", "options", "price"}
             assert order_state(read_b, foreign) is None
             assert read_b.get(a + "/db").status_code == 404
             assert read_b.post(a + "/turns", json={"message": request}).status_code == 404
@@ -90,6 +91,8 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
                 with closing(login(executor, "postgres-a")) as client:
                     original = turn(client, a, request)
                     [preview] = original["previews"]
+                    assert preview["currency"] == ("CNY" if CN else "USD")
+                    assert preview["amount_cents"] == (381003 if CN else 54429)
                     op_id = preview["op_id"]
                     inbox = {item["id"]: item for item in read_a.get("/sessions").json()["items"]}
                     summary = inbox[a.split("/")[-1]]
@@ -427,7 +430,9 @@ def test_refund_followup_after_cancel(tmp_path, postgres):
         url = create_session(client)
         [preview] = turn(client, url, ask)["previews"]
         turn(client, url, confirm)
-        reply = turn(client, url, followup)
+        reply = turn(client, url, f"{ORDER} 退款呢？" if CN else followup)
+        if CN:
+            assert "3810.03 CNY" in reply["reply"] and "PayPal" in reply["reply"]
         assert reply["business_turn"] == 3 and not reply["previews"]
         assert client.get(url + "/history").json()["items"][-1] == reply
         assert db.execute("SELECT op_id FROM action_operations").fetchall() == [(preview["op_id"],)]
@@ -558,3 +563,21 @@ def test_public_support_restart(tmp_path, postgres):
         after = record()
         assert after["feedback"][-1]["kind"] == "unresolved"
         assert {step["step_id"] for step in after["taken_steps"]} == {"PAIR-01", "PAIR-02", "PAIR-03"}
+
+
+@pytest.mark.skipif(not CN, reason="requires independent cn-v1 synthetic seed")
+@pytest.mark.parametrize("index", [1, 2])
+def test_cn_exchange(tmp_path, postgres, index):
+    dsn, db = postgres
+    oid = f"#W980000{index}"
+    request = f"请给订单 {oid} 办理换货，换成模拟组合 " + ("A" if index == 1 else "B")
+    with web_process(tmp_path, f"exchange-preview{index}", postgres_dsn=dsn) as (base, _):
+        with closing(login(base, "postgres-b")) as client:
+            url = create_session(client)
+            preview, = turn(client, url, request)["previews"]
+            assert preview["currency"] == "CNY" and "美元" not in preview["display_text"]
+    with web_process(tmp_path, f"exchange-confirm{index}", postgres_dsn=dsn) as (base, _):
+        with closing(login(base, "postgres-b")) as client:
+            turn(client, url, "确认按上述详情换货。")
+            order = json.loads(db.execute("SELECT payload FROM orders WHERE order_id=%s", (oid,)).fetchone()[0])
+            assert order["exchange_price_difference"] == (30 if index == 1 else -20)

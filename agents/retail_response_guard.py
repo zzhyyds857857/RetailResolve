@@ -1,6 +1,7 @@
 """以本轮业务事实约束有限高风险表述，不执行工具或重试交易。"""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import re
 import time
 import hashlib
@@ -291,6 +292,23 @@ def _repair_currency(text, orders, english, findings):
     """Only re-render a uniquely identified order line item at its observed price."""
     lines = []
     for line in text.splitlines(keepends=True):
+        if market.CN:
+            amounts = list(_NON_USD_AMOUNT.finditer(line))
+            if re.search(r"美元|美金|\$|USD|EUR|€|英镑|日元", line, re.I):
+                findings.append("foreign_currency")
+                lines.append("此沙箱只使用人民币，请以订单记录为准。\n")
+                continue
+            if amounts:
+                scoped = [o for key, o in orders.items() if key in line and o.get("currency") == "CNY"]
+                items = [i for o in scoped for i in o.get("items", []) if str(i["item_id"]) in line]
+                if (len(amounts) != 1 or len(items) != 1 or "价格" not in line
+                        or Decimal((amounts[0]["prefix"] or amounts[0]["suffix"]).replace(",", ""))
+                        != Decimal(str(items[0]["price"]))):
+                    findings.append("unverified_cny_amount")
+                    lines.append("金额请以订单详情或正式预览为准。\n")
+                    continue
+            lines.append(line)
+            continue
         matches = list(_NON_USD_AMOUNT.finditer(line))
         if not matches:
             lines.append(line)

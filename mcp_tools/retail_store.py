@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import ast
 import copy
 import hashlib
@@ -228,7 +229,9 @@ def _fmt_cents(cents: int) -> str:
 
 
 def _fmt_usd(cents: int, *, english: bool = True) -> str:
-    """订单业务金额始终为数据库原始美元，不做汇率换算。"""
+    """Render the original settlement unit, never convert currencies."""
+    if market.CN:
+        return f"{_fmt_cents(cents)} 元"
     sign = "-" if cents < 0 else ""
     cents = abs(int(cents))
     return f"{sign}${cents // 100:,}.{cents % 100:02d}" if english else f"{sign}{cents // 100}.{cents % 100:02d} 美元"
@@ -758,6 +761,8 @@ class RetailStore:
         *,
         existing_database=None,
     ):
+        if market.CN:
+            raise ValueError("cn-v1 requires PostgreSQL")
         self._existing_database = existing_database
         self.db_path = existing_database.path if existing_database else Path(db_path).expanduser().resolve()
         self.seed_path = Path(seed_path).expanduser().resolve()
@@ -1056,7 +1061,8 @@ class RetailStore:
 
         if not isinstance(data, dict):
             raise RetailStoreError("公开种子顶层必须是对象")
-        for key, expected in EXPECTED_SEED_COUNTS.items():
+        counts = {"users": 500, "orders": 1006, "products": 56} if market.CN else EXPECTED_SEED_COUNTS
+        for key, expected in counts.items():
             value = data.get(key)
             if not isinstance(value, dict) or len(value) != expected:
                 raise RetailStoreError(
@@ -1111,6 +1117,7 @@ class RetailStore:
             meta = {
                 "schema_version": SCHEMA_VERSION,
                 "seed_sha256": seed_hash,
+                **market.META,
                 "seed_source": str(self.seed_path),
                 "users_count": str(len(users)),
                 "orders_count": str(len(orders)),
@@ -1871,7 +1878,8 @@ class RetailStore:
         if isinstance(methods, dict):
             user["payment_methods"] = {k: {f: v for f, v in m.items() if f != "balance"} if isinstance(m, dict) else m
                                        for k, m in methods.items()}
-        data = json.dumps([order, user], ensure_ascii=False, sort_keys=True)
+        parts = [market.RECIPE, order, user] if market.CN else [order, user]
+        data = json.dumps(parts, ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
     def _rebase_displayed(self, connection: sqlite3.Connection, client_user_id: str, conv_id: str,

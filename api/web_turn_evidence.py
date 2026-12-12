@@ -1,6 +1,7 @@
 """Verify a terminal Web turn from the original stores before advancing the Auth anchor."""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import base64
 from contextlib import closing
 from dataclasses import dataclass
@@ -252,7 +253,7 @@ def digest(runtime, graph, actor, session_id, attempt_id, seq, thread_id, turn, 
                      runtime.store._EVENT_PREFIX[item["kind"]] + "_displayed", item["displayed_turn"]),
                 ).fetchall()
                 expected = {"op_id": item["op_id"], "kind": item["kind"], "order_id": item["order_id"] or None,
-                            "amount_cents": item["amount_cents"], "currency": "USD",
+                            "amount_cents": item["amount_cents"], "currency": market.CURRENCY,
                             "display_text": clean_customer_text(item["display_text"])}
                 if (origin is None or expected not in origin["previews"] or len(events) != 1
                         or expected["display_text"] not in origin["reply"]):

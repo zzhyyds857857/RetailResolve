@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import asyncio
 import json
 import logging
@@ -202,6 +203,8 @@ class RetailAgent(BaseAgent):
             )
         )
         base_prompt = _RETAIL_SYSTEM_PROMPT_EN if lang == "en" else _RETAIL_SYSTEM_PROMPT
+        if market.CN:
+            base_prompt = base_prompt.replace("100.00 美元", "100.00 元")
         self.system_prompt = base_prompt
         if policy_text.strip():
             if lang == "en":
