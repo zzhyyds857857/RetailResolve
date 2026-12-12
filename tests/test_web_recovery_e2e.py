@@ -45,9 +45,12 @@ def serve(fd, root, phase):
     cn = os.getenv("RETAIL_DATASET") == "cn-v1"
     if cn:
         preview_tools = preview_tools[1:]  # Already bound by the sole grant.
-    if phase.startswith("return-"):
+    if phase.startswith("return-") or phase == "cn-demo":
         order = json.loads(config.SEED_PATH.read_text())["orders"]["#W4689314"]
         request = "".join(web_console.SCENARIO_MESSAGES_ZH["return"][:2])
+        if phase == "cn-demo":
+            order = json.loads(config.SEED_PATH.read_text())["orders"]["#W9800000"]
+            request = "请退回订单 #W9800000 中的 AirPods 4，退回原信用卡。"
         cancel = ("return_delivered_order_items", {
             "order_id": order["order_id"], "item_ids": [order["items"][0]["item_id"]],
             "payment_method_id": order["payment_history"][0]["payment_method_id"],
@@ -65,7 +68,9 @@ def serve(fd, root, phase):
         preview_tools = [("get_order_details", {"order_id": oid}),
                          ("load_skill", {"name": "exchange_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
-    if phase == "refund-followup":
+    if phase == "cn-demo":
+        scripted_tools = preview_tools + [None, cancel, None]
+    elif phase == "refund-followup":
         # One cancellation only. A refund inquiry has no second cancellation tool.
         scripted_tools = preview_tools + [None, cancel, None]
     elif phase == "hot-switch":
@@ -121,9 +126,9 @@ def serve(fd, root, phase):
                 if phase.startswith("exchange-preview"):
                     ops["add"] = [{"kind": "exchange", "order_id": oid, "quote": request,
                                    "summary": "Exchange item"}]
-                if phase == "return-preview":
+                if phase == "return-preview" or (phase == "cn-demo" and latest == request):
                     ops["add"] = [{"kind": "return", "order_id": order["order_id"], "quote": request,
-                                   "summary": "Return digital camera"}]
+                                   "summary": "Return ordered item"}]
                 block = SimpleNamespace(type="text", text=json.dumps(ops, ensure_ascii=False))
             elif stage == "intent":
                 block = SimpleNamespace(type="text", text='{"intent":"refund","confidence":1}')
@@ -139,6 +144,10 @@ def serve(fd, root, phase):
                     block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"n04b-{len(self.plan_tools)}")
             elif stage not in {"roles", "agent", "composer", "memory"}:
                 raise AssertionError(f"Unexpected model stage: {stage}")
+            if phase == "cn-demo" and stage == "roles" and "technical" in str(kwargs["messages"]):
+                (root / "technical-context").touch()
+            if block is None and phase == "cn-demo":
+                block = SimpleNamespace(type="text", text="请核对订单 #W9800000 的退货详情。")
             if block is None:
                 block = SimpleNamespace(type="text", text=f"\u8bf7\u67e5\u770b\u8ba2\u5355 {ORDER} \u7684\u5904\u7406\u7ed3\u679c\u3002")
             return SimpleNamespace(content=[block], stop_reason="tool_use" if block.type == "tool_use" else "end_turn",

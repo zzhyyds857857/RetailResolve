@@ -12,6 +12,11 @@ from agents.public_pairing import TIPS
 async def scripted_stream(kwargs, root, phase):
     from anthropic import AsyncAnthropic
 
+    tips = TIPS
+    if phase == "cn-demo":
+        from mcp_tools.model_knowledge import match
+        tips = [row["content"] for row in match("AirPods 4 连不上")][:2]
+
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
             def event(kind, **data):
@@ -23,7 +28,7 @@ async def scripted_stream(kwargs, root, phase):
                         content=[], model="test", usage=dict(input_tokens=10, output_tokens=0)))
             yield event("content_block_start", index=0, content_block=dict(type="text", text=""))
             yield event("content_block_delta", index=0, delta=dict(type="thinking_delta", thinking="private"))
-            for i, tip in enumerate(TIPS):
+            for i, tip in enumerate(tips):
                 for piece in (("" if not i else "\n") + tip[:4], tip[4:]):
                     yield event("content_block_delta", index=0, delta=dict(type="text_delta", text=piece))
                 if phase == "partial":
@@ -42,6 +47,10 @@ async def scripted_stream(kwargs, root, phase):
     def transport(request):
         payload = json.loads(request.content)
         assert payload["stream"] and set(payload) <= {"model", "max_tokens", "system", "messages", "stream"}
+        if phase == "cn-demo":
+            assert payload["messages"] == [{"role": "user", "content": "AirPods 4 配对"}]
+            assert "#W" not in payload["system"]
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Body())
         assert payload["messages"] in [[{"role": "user", "content": "Wireless Earbuds：" + topic}]
                                        for topic in ("蓝牙无法连接", "重新配对")]
         assert payload["system"].endswith("\n".join(TIPS))

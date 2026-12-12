@@ -293,7 +293,8 @@ def _repair_currency(text, orders, english, findings):
     lines = []
     for line in text.splitlines(keepends=True):
         if market.CN:
-            amounts = list(_NON_USD_AMOUNT.finditer(line))
+            normalized = re.sub(r"(?<=\d)\s*(?:CNY|RMB|块钱?)", "元", line, flags=re.I)
+            amounts = list(_NON_USD_AMOUNT.finditer(normalized))
             if re.search(r"美元|美金|\$|USD|EUR|€|英镑|日元", line, re.I):
                 findings.append("foreign_currency")
                 lines.append("此沙箱只使用人民币，请以订单记录为准。\n")
@@ -302,7 +303,7 @@ def _repair_currency(text, orders, english, findings):
                 scoped = [o for key, o in orders.items() if key in line and o.get("currency") == "CNY"]
                 items = [i for o in scoped for i in o.get("items", []) if str(i["item_id"]) in line]
                 if (len(amounts) != 1 or len(items) != 1 or "价格" not in line
-                        or Decimal((amounts[0]["prefix"] or amounts[0]["suffix"]).replace(",", ""))
+                        or Decimal((amounts[0]["prefix"] or amounts[0]["suffix"]).replace(",", "").replace(" ", ""))
                         != Decimal(str(items[0]["price"]))):
                     findings.append("unverified_cny_amount")
                     lines.append("金额请以订单详情或正式预览为准。\n")

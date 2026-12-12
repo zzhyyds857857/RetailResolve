@@ -344,6 +344,13 @@ class RetailWorkflow:
         unknown = ("unknown_action_result" in result.response_guard.get("findings", []) or
                    (bool(call.get("role_error")) and bool(guard.get("state_op_entered") or guard.get("unknown_result"))))
         extra = {}
+        if call["context"].get("model_advice") and result.success and not unknown and self._uses_roles():
+            from agents.public_pairing import published_case
+            if case := published_case(call["context"], result.response):
+                outcome = role_outcome(call["context"]["request"], call["response"])
+                outcome.update(note=f"{case['topic']} {case['feedback']} 已尝试 {case['taken']}",
+                               evidence_ids=case["suggested"])
+                extra["role_result"] = outcome
         if state.get("handoff"):
             old = state["handoff"]
             extra["handoff"] = build_role_handoff(self.service.store, call["context"]["request"],

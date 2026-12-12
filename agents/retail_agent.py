@@ -883,6 +883,7 @@ class RetailService:
             "withdrawal": withdrawal,
             "closed_confirmation": closed_confirmation,
             "support_record": support_record,
+            "model_support": self.support_v2 and self.support_enabled,
             "support_state_error": support_state_error,
             "support_blocked": support_blocked,
             "analysis": analysis,
@@ -957,6 +958,10 @@ class RetailService:
         else:
             from agents import public_pairing
             if public_pairing.eligible(context, self.language):
+                if selection := public_pairing.model_request(context):
+                    from agents.retail_multi_agent import RetailTechnicalAgent
+                    return await RetailTechnicalAgent.public_support(
+                        self.public_client, self.confirmation_model, context, selection)
                 text = await public_pairing.answer(self.public_client, self.confirmation_model, request.message)
                 context["public_pairing_answer"] = text
                 return AgentResponse(agent_type=AgentType.RETAIL, content=text, success=True, latency_ms=0.0)
@@ -1189,6 +1194,12 @@ class RetailService:
             self.context_engine.calibrate(client_user_id, conv_id, request.spans or [])
             rows = self.context_engine.log_rows(
                 context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
+        if context.get("model_advice") and not support_state_error:
+            from agents.public_pairing import published_case
+            from agents.retail_support import new_support_record
+            if case := published_case(context, text):
+                support_to_publish = dict(support_record or new_support_record(turn), model_case=case,
+                                          v2_pairing_active=False, last_turn=turn)
         if support_to_publish is not None:
             try:
                 display_failed.extend(self.store.publish_turn(

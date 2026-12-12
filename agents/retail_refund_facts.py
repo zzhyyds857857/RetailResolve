@@ -236,7 +236,7 @@ class RefundPublication:
 
 
 def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
-    # The sandbox ledger is USD. A single matching charge and cancellation refund
+    # The order and both payment entries must use the same market. A single matching charge and cancellation refund
     # establishes the full-order scope without aggregating separate transactions.
     history = order["payment_history"]
     if order.get("status") != "cancelled" or order.get("currency", "USD") != market.CURRENCY or len(history) != 2:
@@ -293,7 +293,7 @@ def render_refund(
                 "amount unverified" if english else "金额无法核实")
             if full_cents is not None and claimed_cents is not None and full_cents != claimed_cents:
                 claimed = f"{Decimal(claimed_cents) / 100:.2f}"
-                amount = (f"Local refund amount: {amount}, which differs from the {claimed} USD you reported"
+                amount = (f"Local refund amount: {amount}, which differs from the {claimed} {market.CURRENCY} you reported"
                           if english else f"本地退款登记金额为 {amount}，并非 {claimed} {market.CURRENCY if market.CN else '美元'}")
             channel = _method_label(fact, english)
             details.append(f"{index}. {amount}. Refund method: {channel}."

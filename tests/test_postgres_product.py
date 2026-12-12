@@ -581,3 +581,35 @@ def test_cn_exchange(tmp_path, postgres, index):
             turn(client, url, "确认按上述详情换货。")
             order = json.loads(db.execute("SELECT payload FROM orders WHERE order_id=%s", (oid,)).fetchone()[0])
             assert order["exchange_price_difference"] == (30 if index == 1 else -20)
+
+
+@pytest.mark.skipif(not CN or not os.getenv("RETAIL_CN_FULL_TEST"), reason="requires cn-v1 Full resources")
+def test_cn_full_case(tmp_path, postgres):
+    dsn, db = postgres
+    with web_process(tmp_path, "cn-demo", profile="full", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        session = client.post("/sessions", json={"mode": "multi", "language": "zh", "profile": "full"})
+        assert session.status_code == 200, session.text
+        url = "/sessions/" + session.json()["id"]
+
+        def case():
+            row = db.execute("SELECT payload_json FROM retail_support_state WHERE conv_id=%s",
+                             (url.split("/")[-1],)).fetchone()
+            return json.loads(row[0])["model_case"]
+
+        stream = send(client, url, "pair", "请问我的 AirPods 4 蓝牙连不上怎么办？")
+        assert "text_delta" in stream.text, stream.text[-500:]
+        assert len(case()["suggested"]) == 2 and not case()["taken"]
+        turn(client, url, "都试过了，还是连不上。")
+        assert len(case()["taken"]) == 2 and len(case()["suggested"]) == 3
+        assert case()["feedback"] == "unresolved"
+        preview, = turn(client, url, "请退回订单 #W9800000 中的 AirPods 4，退回原信用卡。")["previews"]
+        assert preview["currency"] == "CNY" and preview["amount_cents"] == 89900
+        assert (tmp_path / "technical-context").exists()
+        turn(client, url, "确认按已展示的详情提交退货。")
+        assert db.execute("SELECT status FROM orders WHERE order_id='#W9800000'").fetchone()[0] == "return requested"
+        saved = case()
+    with web_process(tmp_path, "cn-demo", profile="full", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        assert client.post(url + "/open").status_code == 200
+        assert case() == saved and len(client.get(url + "/history").json()["items"]) == 4
