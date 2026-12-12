@@ -52,7 +52,10 @@ def serve(fd, root, phase):
         preview_tools = [("get_order_details", {"order_id": order["order_id"]}),
                          ("load_skill", {"name": "return_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
-    if phase == "hot-switch":
+    if phase == "refund-followup":
+        # One cancellation only. A refund inquiry has no second cancellation tool.
+        scripted_tools = preview_tools + [None, cancel, None]
+    elif phase == "hot-switch":
         scripted_tools = preview_tools + [None] + confirm_tools
     elif phase in {"preview", "return-preview"}:
         scripted_tools = preview_tools
@@ -93,7 +96,7 @@ def serve(fd, root, phase):
             if stage == "plan":
                 ops = {"add": [], "drop": [], "link": []}
                 latest = json.loads(kwargs["messages"][-1]["content"])["latest_customer_message"]
-                if phase == "preview" or (phase == "hot-switch" and latest == request):
+                if phase == "preview" or (phase in {"hot-switch", "refund-followup"} and latest == request):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
