@@ -17,3 +17,33 @@ test("a recovered result appears once with or without the original SSE start", (
     assert.equal(next.snapshot, snapshot);
   }
 });
+
+test("a lost response reuses the key, then a known run is queried without another POST", async (t) => {
+  const { api } = await import("../src/api.ts");
+  const store = Object.create(null);
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+    getItem: (k) => store[k], setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; },
+  } });
+  t.after(() => { delete globalThis.sessionStorage; });
+  const keys = [];
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path.endsWith("/turns")) {
+      keys.push(options.headers["Idempotency-Key"]);
+      if (keys.length === 1) throw new TypeError("offline");
+      return Response.json({ status: "running" }, { headers: { "X-Run-Id": "run-1" } });
+    }
+    if (path.endsWith("/db")) return Response.json({ state: { pending_actions: {} } });
+    assert.equal(path, "/api/web/sessions/a/runs/run-1");
+    return Response.json({ status: "completed", published_turn: { business_turn: 1, reply: "original" } });
+  });
+  const events = [];
+  const send = () => api.streamTurn("a", "original", e => events.push(e));
+  await assert.rejects(send(), /offline/);
+  await assert.rejects(send(), /SESSION_BUSY/);
+  await send();
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].response, "original");
+  assert.equal(Object.keys(store).length, 0);
+});

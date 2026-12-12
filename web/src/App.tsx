@@ -1,3 +1,4 @@
+import Customer from "./Customer";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ApiError, api, type ReplayItem, type Scenario, type StoredSession } from "./api";
 import { LangContext, type Lang, turnLabel, useT } from "./i18n";
@@ -69,6 +70,16 @@ function useReplay(dispatch: (e: LiveEvent) => void, reset: () => void) {
 }
 
 export default function App() {
+  const [profile, load] = useState<Awaited<ReturnType<typeof api.profiles>> | null>();
+  useEffect(() => { api.profiles().then(load).catch(() => load(null)); }, []);
+  if (profile === undefined) return null;
+  if (!profile) return <button onClick={() => location.reload()}>连接失败，重新加载</button>;
+  if (profile.database === "postgresql" && !new URLSearchParams(location.search).has("workbench"))
+    return <Customer profile={profile} />;
+  return <Workbench />;
+}
+
+function Workbench() {
   const [lang, setLang] = useState<Lang>(() => readPref<string>("ow.lang", "zh") === "en" ? "en" : "zh");
   return (
     <LangContext.Provider value={lang}>

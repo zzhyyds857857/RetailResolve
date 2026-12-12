@@ -71,6 +71,8 @@ export interface PendingAction {
   target_key?: string;
   amount?: number;
   display_text?: string;
+  amount_cents?: number;
+  currency?: string;
 }
 
 export type OperationOutcome = "displayed" | "executed" | "withdrawn" | "not_executed" | "unknown";

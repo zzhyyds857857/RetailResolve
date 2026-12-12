@@ -16,7 +16,20 @@ export function AgentReply({ text }: { text: string }) {
   const body = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (line.trim().startsWith("|") && /^\s*\|[ :|-]+\|\s*$/.test(lines[i + 1] ?? "")) {
+    if (line.startsWith("```")) {
+      const start = i;
+      const code = [];
+      while (++i < lines.length && !lines[i].startsWith("```")) code.push(lines[i]);
+      body.push(<pre key={start}><code>{code.join("\n")}</code></pre>);
+    } else if (/^([-*]|\d+\.) /.test(line)) {
+      const start = i;
+      const List = /^\d/.test(line) ? "ol" : "ul";
+      const pattern = List === "ol" ? /^\d+\. / : /^[-*] /;
+      while (i + 1 < lines.length && pattern.test(lines[i+1])) i++;
+      body.push(<List key={start}>{lines.slice(start, i+1).map((item,j)=><li key={j}>{inline(item.replace(pattern, ""))}</li>)}</List>);
+    } else if (line.startsWith("> ")) {
+      body.push(<blockquote key={i}>{inline(line.slice(2))}</blockquote>);
+    } else if (line.trim().startsWith("|") && /^\s*\|[ :|-]+\|\s*$/.test(lines[i + 1] ?? "")) {
       const start = i;
       const headings = cells(line);
       const rows = [];

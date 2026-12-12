@@ -205,7 +205,16 @@ export const api = {
     fetch(`/api/web/sessions/${id}/db?q=${encodeURIComponent(q)}`).then((r) => json<any>(r)),
 
   /** POST 后读取 SSE 流，逐条回调事件。 */
-  async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void): Promise<void> {
+  run: (id: string, run: string) => fetch("/api/web/sessions/" + encodeURIComponent(id) + "/runs/" + encodeURIComponent(run), { cache: "no-store" }).then(json<{status: string}>),
+  clearRun(id: string, run: string) {
+    for (const slot of Object.keys(sessionStorage)) {
+      if (slot.startsWith("turn:" + id + ":") && slot.endsWith(":run") && sessionStorage.getItem(slot) === run) {
+        sessionStorage.removeItem(slot);
+        sessionStorage.removeItem(slot.slice(0, -4));
+      }
+    }
+  },
+  async streamTurn(id: string, message: string, onEvent: (event: LiveEvent) => void, onRun?: (id:string)=>void): Promise<void> {
     // Only persist the request identity, never the customer message.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message.trim()));
     const slot = "turn:" + id + ":" + Array.from(new Uint8Array(digest)).join(".");
@@ -225,7 +234,10 @@ export const api = {
       });
     if (!res.ok) await json(res);
     const accepted = res.headers.get("X-Run-Id");
-    if (accepted) sessionStorage.setItem(slot + ":run", accepted);
+    if (accepted) {
+      sessionStorage.setItem(slot + ":run", accepted);
+      onRun?.(accepted);
+    }
     if (res.headers.get("Content-Type")?.includes("application/json")) {
       const result = await res.json();
       if (result.status === "running") throw new Error("SESSION_BUSY");

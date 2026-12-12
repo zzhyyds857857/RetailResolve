@@ -404,3 +404,20 @@ def test_disconnect_during_run(tmp_path, postgres):
         db.execute("UPDATE auth_sessions SET revoked=1")
         assert client.get(path).status_code == 401
         assert send(client, url, "disconnect").status_code == 401
+
+
+def test_refund_followup_after_cancel(tmp_path, postgres):
+    from api.web_console import SCENARIO_MESSAGES_ZH
+
+    dsn, db = postgres
+    ask, confirm, followup = SCENARIO_MESSAGES_ZH["cancel"]
+    with web_process(tmp_path, "refund-followup", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-a")) as client:
+        url = create_session(client)
+        [preview] = turn(client, url, ask)["previews"]
+        turn(client, url, confirm)
+        reply = turn(client, url, followup)
+        assert reply["business_turn"] == 3 and not reply["previews"]
+        assert client.get(url + "/history").json()["items"][-1] == reply
+        assert db.execute("SELECT op_id FROM action_operations").fetchall() == [(preview["op_id"],)]
+        assert db.execute("SELECT count(*) FROM web_runs WHERE status='completed'").fetchone() == (3,)
