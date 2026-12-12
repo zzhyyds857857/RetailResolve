@@ -96,7 +96,7 @@ function Preview({ op, room, send }: { op: PendingAction; room: Room; send: (s: 
           <PackageX />
           {name}
         </h3>
-        <span className="tag">{room.review ? "待核对" : entry ? opStatus(entry.status) : "历史预览"}</span>
+        <span className={room.review || entry?.status === "displayed" || entry?.status === "unknown" ? "tag" : entry?.status === "consumed" ? "tag done" : "tag inactive"}>{room.review ? "待核对" : entry ? opStatus(entry.status) : "历史预览"}</span>
       </div>
       <div className="sep" />
       {op.order_id && (
@@ -218,9 +218,21 @@ export function Chat({
         </div>
       ) : !turns.length && !r.busy && !blocked && !r.error ? (
         <div className="welcome">
-          <img src="/logo.svg" alt="" />
+          <svg viewBox="0 0 124 76" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+            <ellipse cx="65" cy="66" rx="55" ry="6" stroke="none" fill="#f5eae2" />
+            <path d="M12 24 44 10l34 13v31L45 68 12 54Z" fill="#f8f7f4" />
+            <path d="m12 24 33 14 33-15M45 38v30" />
+            <path d="m26 18 33 14v12l7-3V29L33 15Z" fill="#f5eae2" stroke="#ad6849" />
+            <path d="m19 46 10 4" />
+            <g transform="translate(66 17) rotate(7 23 24)">
+              <path d="M5 26V20a18 18 0 0 1 36 0v6" strokeWidth="4" stroke="#ad6849" />
+              <rect x="0" y="21" width="14" height="23" rx="6" fill="white" />
+              <rect x="32" y="21" width="14" height="23" rx="6" fill="white" />
+              <path d="M8 25v15m30-15v15" />
+            </g>
+          </svg>
           <h1>你好，今天需要什么帮助？</h1>
-          <p>告诉我遇到的问题，或从下面选择一项服务。</p>
+          <p>耳机连不上、家电使用有疑问，或需要办理售后？</p>
           <div className="grid">
             {[
               [PackageSearch, "查询订单", "请帮我查询订单 "],

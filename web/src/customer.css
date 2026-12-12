@@ -5,16 +5,16 @@
   :scope {
     background: white;
     margin: 0;
-    color: #202c2c;
+    color: #242422;
     font:
       14px/1.6 "Inter Variable",
       "Microsoft YaHei",
       sans-serif;
-    --green: #087568;
-    --mint: #def2eb;
-    --light: #f6f8f7;
-    --line: #e4e9e7;
-    --sub: #677574;
+    --accent: #ad6849;
+    --apricot: #f5eae2;
+    --light: #f8f7f4;
+    --line: #e7e5e0;
+    --sub: #6e6c67;
   }
   button,
   a,
@@ -39,16 +39,16 @@
   }
   button:hover,
   a:hover {
-    background: #88999818;
+    background: #75675512;
   }
   .primary {
-    background: var(--green);
+    background: var(--accent);
     color: white;
     font-weight: 550;
   }
   .primary:hover {
-    filter: brightness(1.1);
-    background: var(--green);
+    filter: brightness(0.91);
+    background: var(--accent);
   }
   svg.lucide {
     width: 18px;
@@ -120,6 +120,8 @@
     justify-content: flex-start;
   }
   .side .primary {
+    background: var(--apricot);
+    color: #763e26;
     margin: 0 5px 15px;
   }
   .side label {
@@ -129,9 +131,9 @@
     margin: 25px 12px 7px;
   }
   .active {
-    background: var(--mint);
+    background: var(--apricot);
     font-weight: 600;
-    color: var(--green);
+    color: #813f24;
   }
   .foot {
     margin-top: auto;
@@ -148,8 +150,8 @@
     width: 34px;
     height: 34px;
     border-radius: 50%;
-    background: var(--mint);
-    color: var(--green);
+    background: var(--apricot);
+    color: var(--accent);
     font-weight: 600;
   }
   .user button {
@@ -212,7 +214,7 @@
   }
   .bubble {
     padding: 13px 18px;
-    background: var(--mint);
+    background: var(--apricot);
     max-width: 84%;
     width: fit-content;
     margin-left: auto;
@@ -239,7 +241,8 @@
     margin: 7px 0 17px;
   }
   .card {
-    border: 1px solid #d9e2df;
+    background: white;
+    border: 1px solid var(--line);
     box-shadow: 0 3px 10px #12292306;
     border-radius: 16px;
     padding: 20px 23px;
@@ -254,6 +257,14 @@
     font-size: 12px;
     border-radius: 20px;
     padding: 4px 10px;
+  }
+  .tag.done {
+    background: #edf5ef;
+    color: #456850;
+  }
+  .tag.inactive {
+    background: var(--light);
+    color: var(--sub);
   }
   .amount {
     font-size: 25px;
@@ -293,6 +304,7 @@
     border-left: 1px solid var(--line);
   }
   .panel .order {
+    border: 1px solid var(--line);
     margin: 25px 0;
     padding: 17px;
     background: var(--light);
@@ -309,7 +321,7 @@
     align-items: flex-start;
   }
   .step svg {
-    color: var(--green);
+    color: var(--accent);
     margin-top: 2px;
   }
   .panel .step small {
@@ -320,7 +332,7 @@
     padding: 15px 0;
   }
   .input {
-    border: 1px solid #ccd6d4;
+    border: 1px solid #d7d3cb;
     border-radius: 18px;
     background: white;
     padding: 13px 13px 11px 18px;
@@ -330,7 +342,7 @@
     outline: none;
   }
   .input:focus-within {
-    border-color: var(--green);
+    border-color: var(--accent);
   }
   textarea {
     width: 100%;
@@ -352,8 +364,9 @@
     margin: auto;
     width: min(600px, 89%);
   }
-  .welcome > img {
-    width: 46px;
+  .welcome > svg {
+    width: 112px;
+    color: #523d30;
     margin-bottom: 20px;
   }
   .welcome p {
@@ -367,11 +380,16 @@
     gap: 12px;
   }
   .grid button {
+    box-shadow: 0 2px 5px #48362105;
     padding: 18px;
     justify-content: flex-start;
   }
+  .grid button:hover {
+    border-color: var(--accent);
+    background: var(--light);
+  }
   .grid svg {
-    color: var(--green);
+    color: var(--accent);
   }
   .login {
     min-height: 100dvh;
@@ -404,7 +422,7 @@
     margin-top: 7px;
   }
   .box input {
-    border: 1px solid #cfd9d7;
+    border: 1px solid #d7d3cb;
   }
   .box .primary {
     margin: 24px 0;
@@ -464,6 +482,7 @@
       display: none;
     }
     .card {
+    background: white;
       padding: 15px;
     }
     .time {
@@ -490,7 +509,15 @@
     .sep {
       margin: 12px 0;
     }
-    .amount {
+    .tag.done {
+    background: #edf5ef;
+    color: #456850;
+  }
+  .tag.inactive {
+    background: var(--light);
+    color: var(--sub);
+  }
+  .amount {
       font-size: 21px;
     }
     footer {
@@ -503,6 +530,7 @@
       height: 30px;
     }
     .grid button {
+    box-shadow: 0 2px 5px #48362105;
       white-space: normal;
       padding: 12px;
     }
@@ -564,17 +592,17 @@
   }
   .original summary {
     cursor: pointer;
-    color: var(--green);
+    color: var(--accent);
   }
   .original {
     white-space: pre-wrap;
     font-size: 13px;
-    color: #475558;
+    color: #57534d;
     line-height: 1.85;
     margin-top: 12px;
   }
   .tools button:hover {
-    color: var(--green);
+    color: var(--accent);
   }
   .action,
   .dev > .row {
@@ -606,7 +634,7 @@
     padding-left: 22px;
   }
   .agent-reply blockquote {
-    border-left: 3px solid var(--green);
+    border-left: 3px solid var(--accent);
   }
   footer {
     position: relative;
@@ -637,7 +665,7 @@
   a:focus-visible,
   input:focus-visible,
   summary:focus-visible {
-    outline: 2px solid var(--green);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   @media (max-width: 760px) {
@@ -648,6 +676,7 @@
       gap: 4px;
     }
     .card {
+    background: white;
       padding: 14px;
     }
     header b {
