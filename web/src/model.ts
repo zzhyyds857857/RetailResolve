@@ -224,6 +224,13 @@ function updateTurn(state: State, n: number, fn: (turn: Turn) => Turn): State {
   return { ...state, turns: state.turns.map((t) => (t.n === n ? fn(t) : t)) };
 }
 
+function publishedTurn(item: PublishedTurn): Turn {
+  return {
+    n: item.business_turn, message: item.user_text, response: item.reply, nodes: {}, roots: [], path: [],
+    running: false, changes: [], operationOutcomes: item.operation_states, startedAt: item.committed_at / 1000,
+  };
+}
+
 export function reducer(state: State, action: Action): State {
   if (action.type === "reset") return emptyState;
   if (action.type === "interrupted") {
@@ -231,10 +238,7 @@ export function reducer(state: State, action: Action): State {
     return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, running: false, interrupted: true, error: action.error })) : state;
   }
   if (action.type === "session") {
-    const turns: Turn[] = (action.history ?? []).map((item) => ({
-      n: item.business_turn, message: item.user_text, response: item.reply, nodes: {}, roots: [], path: [],
-      running: false, changes: [], operationOutcomes: item.operation_states, startedAt: item.committed_at / 1000,
-    }));
+    const turns = (action.history ?? []).map(publishedTurn);
     return { ...emptyState, session: action.session, turns, snapshot: action.snapshot, snapshots: { 0: action.snapshot } };
   }
   const ev = action.event;
@@ -299,8 +303,12 @@ export function reducer(state: State, action: Action): State {
     }
     case "turn_end":
     case "turn_error": {
+      // A retry may recover a publication without ever receiving turn_start.
+      if (ev.published_turn && !state.turns.some((turn) => turn.n === ev.turn)) {
+        state = { ...state, turns: [...state.turns, publishedTurn(ev.published_turn)].sort((a, b) => a.n - b.n) };
+      }
       const next = updateTurn(state, ev.turn!, (turn) => ({
-        ...turn, running: false, message: ev.published_turn?.user_text ?? turn.message,
+        ...turn, running: false, interrupted: false, message: ev.published_turn?.user_text ?? turn.message,
         response: ev.published_turn?.reply ?? ev.response, success: ev.success, replyEvidence: ev.response_guard,
         error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
         primaryAgent: ev.primary_agent, evaluation: ev.evaluation,

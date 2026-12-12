@@ -231,7 +231,8 @@ export const api = {
       if (result.status === "running") throw new Error("SESSION_BUSY");
       const turn: PublishedTurn | undefined = result.published_turn;
       if (result.status !== "completed" || !turn) throw new Error("SESSION_REVIEW_REQUIRED");
-      onEvent({ type: "turn_end", turn: turn.business_turn, response: turn.reply, published_turn: turn,
+      const snapshot = await fetch(path + "/db", { cache: "no-store" }).then(json<Snapshot>);
+      onEvent({ type: "turn_end", snapshot, turn: turn.business_turn, response: turn.reply, published_turn: turn,
         operation_outcomes: turn.operation_states });
       clear();
       return;
