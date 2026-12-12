@@ -843,6 +843,9 @@ def _knowledge_material(config, use_v2):
     corpus_sha = None
     if use_v2:
         knowledge_rows, corpus_sha = load_v2_corpus()
+        if market.CN:
+            from mcp_tools.model_knowledge import corpus
+            knowledge_rows, corpus_sha = corpus(knowledge_rows)
     elif config.enable_knowledge:
         knowledge_sha = _sha256_file(config.knowledge_path)
         if knowledge_sha != EXPECTED_KNOWLEDGE_SHA256:

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 SOURCE = "48c18ecd58b4159ee6e9220e14f19c1f22c387b76acf888f0849cddae29a9933"
-MODELS = ("AirPods 4", "AirPods Pro 2", "HomePod mini", "HomePod 2", "Archer AX55", "Archer AX73")
+from mcp_tools.model_knowledge import MODELS
 
 
 def build(raw):
