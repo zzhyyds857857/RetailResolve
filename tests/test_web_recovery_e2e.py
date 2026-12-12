@@ -135,6 +135,14 @@ def serve(fd, root, phase):
         client.for_stage = for_stage
         return client
 
+    if phase in {"support-public", "early", "partial", "missing"}:
+        # Exercise the actual V2 publication path without starting a retrieval service.
+        service = retail_runtime.RetailService
+
+        def with_support(**kwargs):
+            return service(**{**kwargs, "support_enabled": True, "support_v2": True})
+
+        retail_runtime.RetailService = with_support
     retail_runtime.build_budgeted_client = build_client
     stdio._create_platform_compatible_process = track_stdio
     if phase in {"before-action", "after-action"}:

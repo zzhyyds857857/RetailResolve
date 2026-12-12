@@ -46,6 +46,10 @@ _REFERENCE = re.compile(r"那(?:笔|个|张|一笔)?订单|那(?:单|笔)|这(?:
 _SHORT_FOLLOWUP = re.compile(r"(?:刚才的?)?(?:那(?:笔订单|笔|单)|这(?:笔订单|笔|单))(?:呢|怎么样)?[？?。!]*"
                              r"|(?:and )?(?:that|the same|this) (?:order|refund|one)[?.!]*", re.I)
 _COLLOQUIAL_REFUND_RECEIPT = re.compile(r"(?:那笔退款到了吗|我的钱退回来了吗)[?。.!]*")
+_SHORT_REFUND = re.compile(
+    rf"(?:(?:订单\s*)?{_ORDER.pattern}\s*)?"
+    r"(?:(?:(?:刚才)?[这那]笔)?退款(?:呢|怎么样了|退到哪里了)|钱退回来了吗)[?。.!]*", re.I,
+)
 _NEW_TARGET = re.compile(r"另(?:一|外)|其他订单|\b(?:another|different|other) order\b", re.I)
 _PARTS = re.compile(r"[。！？!?；;，,\n]|\s+\band\b\s+|另外|同时|顺便|并且", re.I)
 _CONTACT = re.compile(r"(?:我的邮箱(?:是|为)?|(?:my )?email(?: is)?\s*:?\s*)?[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}[。.!]?", re.I)
@@ -100,6 +104,11 @@ def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
 def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> RefundQuery | None:
     """Recognize supported lookup requests from customer text and server context only."""
     text = unicodedata.normalize("NFKC", message).strip()
+    if re.fullmatch(r"退款金额(?:应该|应当|应)是\s*\d+(?:\.\d+)?\s*(?:美元|元|USD)?[。!]*", text, re.I):
+        return None
+    if _SHORT_REFUND.fullmatch(text):
+        ids = order_ids(text)
+        return RefundQuery(frozenset(ids), follow_up=not ids)
     if _COLLOQUIAL_REFUND_RECEIPT.fullmatch(text):
         return RefundQuery(frozenset(), follow_up=True)
     prior = bool(previous.get("refund_query_pending") or previous.get("refund_focus"))

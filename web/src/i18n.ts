@@ -69,6 +69,7 @@ const dict = {
     eventHandoff: "Simulated handoff recorded", before: "Before",
     after: "After", added: "Added",
     removed: "Removed", pending: "Pending",
+    returnRequested: "Return requested", exchangeRequested: "Exchange requested", shipped: "Shipped",
     cancelled: "Cancelled", delivered: "Delivered",
     processed: "Processed", approved: "Approved",
     superseded: "Superseded", confirmationDecisions: "Confirmation decisions",
@@ -150,6 +151,7 @@ const dict = {
     eventHandoff: "已记录模拟人工交接", before: "变更前",
     after: "变更后", added: "新增",
     removed: "移除", pending: "待处理",
+    returnRequested: "已申请退货", exchangeRequested: "已申请换货", shipped: "已发货",
     cancelled: "已取消", delivered: "已送达",
     processed: "已处理", approved: "已批准",
     superseded: "已替代", confirmationDecisions: "确认判定",
@@ -189,6 +191,7 @@ const operationKeys: Record<string, Key> = {
 const statusKeys: Record<string, Key> = {
   open: "open", awaiting_confirmation: "awaitingConfirmation", displayed: "awaitingConfirmation",
   prepared: "eventPrepared", dropped: "withdrawn", done: "completed", pending: "pending",
+  "return requested": "returnRequested", "exchange requested": "exchangeRequested", shipped: "shipped",
   cancelled: "cancelled", delivered: "delivered", processed: "processed", approved: "approved",
   superseded: "superseded", consumed: "completed", rejected: "rejected",
 };

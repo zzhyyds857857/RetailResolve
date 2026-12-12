@@ -728,6 +728,14 @@ def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending, poli
                 for step_id in SUPPORT_STEP_IDS:
                     if step_id.casefold() in lower:
                         existing[step_id] = {"step_id": step_id, "source": "user_report", "quote": message[:160]}
+            if active and re.fullmatch(
+                r"(?:我)?(?:刚才|已经)?(?:都|全都|全部)(?:试过了?|试了|照做了)[，,。 ]*(?:还是连不上|仍然连不上|没用|不行)?[。!！]*",
+                message.strip(),
+            ):
+                for suggestion in record.get("suggestions", []):
+                    step_id = suggestion.get("step_id")
+                    if step_id in SUPPORT_STEP_IDS and suggestion.get("turn") == record.get("last_turn", -1):
+                        existing[step_id] = {"step_id": step_id, "source": "user_report", "quote": message[:160]}
             analysis.tried_steps = list(existing.values())
         else:
             analysis.tried_steps = []
@@ -792,6 +800,7 @@ def update_support_record(
     assistant_text: str,
     tool_traces: List[Dict[str, Any]],
     pending_after: Optional[List[Dict[str, Any]]] = None,
+    *, public_pairing: bool = False,
 ) -> Dict[str, Any]:
     """在最终展示文本确定后更新工作记录；检索不等于展示。"""
     updated = _copy_record(record, turn)
@@ -871,6 +880,21 @@ def update_support_record(
                 },
             }
         )
+    # Only a completed public answer identical to the guarded publication qualifies.
+    # Keep direct citations out of the retrieval log.
+    if public_pairing and analysis.pairing_allowed:
+        from agents.public_pairing import TIPS
+
+        tried = {item["step_id"] for item in updated["taken_steps"]}
+        for index, tip in enumerate(TIPS, 1):
+            if tip in assistant_text.splitlines():
+                step_id = f"PAIR-{index:02}"
+                displayed_steps.append(step_id)
+                updated["suggestions"].append({
+                    "turn": int(turn), "step_id": step_id, "evidence_id": f"RRV2.SUP.PAIR{index:02}",
+                    "title": "无线耳机蓝牙配对", "text": tip, "source": "public_pairing",
+                    "previously_tried": step_id in tried,
+                })
     updated["retrieved_evidence"] = _dedupe(
         updated["retrieved_evidence"] + retrieved, ("turn", "evidence_id")
     )
