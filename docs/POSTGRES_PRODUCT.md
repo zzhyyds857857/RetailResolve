@@ -8,9 +8,13 @@
 2. 执行 `uv sync --locked --group postgres`。在应用终端设置 `RETAIL_POSTGRES_DSN`，格式为 `postgresql://retailresolve:<URL 编码密码>@127.0.0.1:55432/retailresolve`。
 3. 对专用空数据库运行 `uv run --locked --group postgres python -m api.postgres_init <固定合成订单 db.json 路径>`。初始化加锁后依次处理版本化 Schema、合成种子和官方 Checkpoint 表。重跑会核对种子标识并保留已有业务数据。可添加 `--account <用户名> --customer <种子中的客户标识>` 来创建账号，密码交互输入。
 4. 配置现有 Web 运行环境的 `HARNESS_SEED_PATH`、`HARNESS_POLICY_PATH`、模型及所用 Profile。将 `RETAIL_POSTGRES_EXECUTOR` 设为 `1`，以 `uv run --locked --group postgres uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000` 启动执行实例。使用同一 DSN，以 `RETAIL_POSTGRES_EXECUTOR=0` 和另一个端口启动第二个实例，验证共享账号、会话、订单和正式历史。
-5. 使用工作台的 Live 模式或 `/api/web/auth/token`。产品端需要 HTTPS Cookie 时应设置相应的 `RETAIL_AUTH_ORIGIN`。旧独立 Chat 和私有诊断入口不属于这个产品部署。
+5. 在 web 目录执行 `npm ci` 和 `npm run build`，启动服务后访问根路径登录消费者界面。也可使用 `/api/web/auth/token`。产品端需要 HTTPS Cookie 时应设置相应的 `RETAIL_AUTH_ORIGIN`。旧独立 Chat 和私有诊断入口不属于这个产品部署。
 
-`RETAIL_POSTGRES_EXECUTOR=1` 的进程持有数据库执行锁。同一数据库的第二个执行实例启动会失败。读取角色可管理登录与会话元数据，回合执行请求返回 503。冷启动只装配注册表中明确干净的会话，等待确认的回合须由新的用户请求续接。
+快速启动使用 `RETAIL_RUNTIME_PROFILE=lite`、`RETAIL_AGENT_MODE=multi`、`RETAIL_LANGUAGE=zh`。Lite 不初始化完整 Knowledge、Support 或 Memory。两句首轮公开配对问答使用固定公开资料，不能当作 Hybrid RAG 验收。
+
+正式展示沿用 PostgreSQL、中文和 Multi，将 `RETAIL_RUNTIME_PROFILE` 设为 `full`，`RETAIL_RETRIEVAL_STRATEGY` 设为 `relevance`。先按 [启动说明](GETTING_STARTED.md) 准备 Redis、HTTP Chroma、离线嵌入缓存及 Qwen，核对 `REDIS_URL`、`CHROMA_HOST`、`CHROMA_PORT`、`CHROMA_EMBEDDING_CACHE`、`RETAIL_QWEN_PYTHON` 和 `RETAIL_QWEN_MODEL_DIR`。资源缺失时先补齐再启动 Full，也可显式选择 Lite。Single 用于消融，adaptive 用于独立检索实验，SQLite 仅作历史兼容。
+
+同一数据库支持多个执行实例，按 [并发运行说明](concurrent-runs.md) 统一限额与版本。读取角色可管理登录与会话元数据，回合执行请求返回 503。冷启动只装配注册表中明确干净的会话，等待确认的回合须由新的用户请求续接。
 
 ## 持久化与事务
 
