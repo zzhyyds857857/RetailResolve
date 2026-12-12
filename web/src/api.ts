@@ -265,6 +265,8 @@ export const api = {
         const line = chunk.split("\n").find((l) => l.startsWith("data: "));
         if (line) {
           const event: LiveEvent = JSON.parse(line.slice(6));
+          if (event.type === "text_delta" &&
+              (!accepted || event.run_id !== accepted || event.session_id !== id)) continue;
           onEvent(event);
           if (event.type === "turn_end" || event.type === "turn_error") finished = true;
         }

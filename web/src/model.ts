@@ -3,8 +3,11 @@
 export type Json = any;
 
 export interface LiveEvent {
-  type: "session" | "turn_start" | "start" | "end" | "point" | "db" | "turn_end" | "turn_error";
+  type: "session" | "text_delta" | "turn_start" | "start" | "end" | "point" | "db" | "turn_end" | "turn_error";
   seq?: number;
+  run_id?: string;
+  session_id?: string;
+  text?: string;
   published_turn?: PublishedTurn;
   review_required?: boolean;
   turn?: number;
@@ -134,6 +137,9 @@ export interface Turn {
   roots: string[];
   path: string[];
   running: boolean;
+  streamRun?: string;
+  lastSeq?: number;
+  partial?: string;
   response?: string;
   success?: boolean;
   interrupted?: boolean;
@@ -237,7 +243,7 @@ export function reducer(state: State, action: Action): State {
   if (action.type === "reset") return emptyState;
   if (action.type === "interrupted") {
     const last = state.turns[state.turns.length - 1];
-    return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, running: false, interrupted: true, error: action.error })) : state;
+    return last?.running ? updateTurn(state, last.n, (turn) => ({ ...turn, partial: undefined, running: false, interrupted: true, error: action.error })) : state;
   }
   if (action.type === "session") {
     const turns = (action.history ?? []).map(publishedTurn);
@@ -252,8 +258,15 @@ export function reducer(state: State, action: Action): State {
         snapshot: ev.snapshot,
         snapshots: { 0: ev.snapshot },
       };
+    case "text_delta":
+      if (!ev.run_id || !ev.text || !ev.seq || ev.session_id !== state.session?.id) return state;
+      return updateTurn(state, ev.turn!, (turn) =>
+        turn.running && turn.streamRun === ev.run_id && ev.seq! > (turn.lastSeq ?? 0)
+          ? { ...turn, lastSeq: ev.seq, partial: (turn.partial ?? "") + ev.text }
+          : turn);
     case "turn_start": {
       const turn: Turn = {
+        streamRun: ev.run_id, lastSeq: ev.seq,
         n: ev.turn!, message: ev.message ?? "", nodes: {}, roots: [], path: [], running: true, changes: [], operationOutcomes: [],
         startedAt: ev.ts ?? 0,
       };
@@ -310,7 +323,7 @@ export function reducer(state: State, action: Action): State {
         state = { ...state, turns: [...state.turns, publishedTurn(ev.published_turn)].sort((a, b) => a.n - b.n) };
       }
       const next = updateTurn(state, ev.turn!, (turn) => ({
-        ...turn, running: false, interrupted: false, message: ev.published_turn?.user_text ?? turn.message,
+        ...turn, partial: undefined, running: false, interrupted: false, message: ev.published_turn?.user_text ?? turn.message,
         response: ev.published_turn?.reply ?? ev.response, success: ev.success, replyEvidence: ev.response_guard,
         error: ev.error, cost: ev.cost_cny, latency: ev.latency_ms,
         primaryAgent: ev.primary_agent, evaluation: ev.evaluation,

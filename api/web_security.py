@@ -30,6 +30,8 @@ def project_event(event: dict[str, Any]) -> dict[str, Any] | None:
     event_type = event["type"]
     base = {key: event[key] for key in ("type", "seq", "turn", "ts")}
     if event_type == "turn_start":
+        if event.get("run_id"):
+            base.update(run_id=event["run_id"], session_id=event["session_id"])
         return base
     if event_type == "turn_error":
         return {**base, "error": "review_required" if event.get("review_required") else "turn_failed"}

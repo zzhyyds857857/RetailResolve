@@ -279,7 +279,12 @@ export function Chat({
                     <div className="reply">
                       <b>RetailResolve</b>
                       {turn.running ? (
-                        <p role="status">{r.progress}</p>
+                        turn.partial ? (
+                          <>
+                            <div style={{ whiteSpace: "pre-wrap" }}>{turn.partial}</div>
+                            <small>正在生成 · 尚未正式发布</small>
+                          </>
+                        ) : <p role="status">{r.progress}</p>
                       ) : turn.error ? (
                         <p>{turn.interrupted ? "接收中断，请核对原请求。" : "本次处理未完成。"}</p>
                       ) : (
@@ -349,7 +354,7 @@ export function Chat({
                   rows={2}
                   maxLength={4000}
                   aria-label="输入消息"
-                  placeholder="输入你的问题…"
+                  placeholder={turns.length ? "输入你的问题…" : "例如：Wireless Earbuds 蓝牙连接失败怎么办？"}
                   value={r.draft}
                   onChange={(e) => draft(e.target.value)}
                   onKeyDown={(e) => {
