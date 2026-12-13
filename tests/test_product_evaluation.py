@@ -1,4 +1,10 @@
 import asyncio
+import multiprocessing as mp
+import os
+import httpx
+from evaluation.harness import product_eval as runner, product_retest as rt
+from evaluation.harness.product_budget import LIMITS, RETEST
+from evaluation.harness.product_fixture import Frames
 from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
@@ -268,3 +274,195 @@ def test_unknown_stream_charges_are_not_settled(tmp_path, change):
     assert '"settled"' not in batch.path.read_text()
     with pytest.raises(Stop):
         Batch(batch.path).check()
+
+
+@pytest.fixture
+def parent(tmp_path, monkeypatch):
+    root = tmp_path/"live-final"
+    root.mkdir()
+    binding = dict(directory=str(root), batch_id=root.name, commit=rt.COMMIT, tree=rt.TREE,
+                   assets={}, terms={})
+    approval = dict(binding=binding)
+    rt.persist(tmp_path, "approval-smoke.json", approval)
+    rt.persist(tmp_path, "wire-smoke.jsonl", {})
+    rt.persist(root, "smoke.sqlite", {})
+    rt.persist(root, "smoke-accounting.json", dict(peak=287400, outstanding=[], requests=2))
+    events = [dict(grant=rt.digest(binding), caps=LIMITS), dict(request="a"),
+              dict(settled="a", sid="smoke", paid=79600, local=39800), dict(request="b"),
+              dict(settled="b", sid="smoke", paid=207800, local=103900), dict(stop="Stop")]
+    (root/"journal").write_text("".join(json.dumps(e)+"\n" for e in events))
+    monkeypatch.setattr(rt, "ORIGINAL", {k: rt.sha(root/k) for k in rt.ORIGINAL})
+    spec = dict(binding=binding, scope=[RETEST], phase=RETEST, authorized=False,
+                reconciled=rt.parent(root, binding))
+    return root, spec
+
+
+def attempt(parent, fault="", caps=None, crash=None):
+    root, spec = parent
+
+    class Response(Frames):
+        async def __aiter__(self):
+            async for chunk in super().__aiter__():
+                if fault == "no-stop" and b"message_stop" in chunk:
+                    return
+                yield chunk.replace(b"end_turn", b"max_tokens") if fault == "limit" else chunk
+
+    async def wire(ticket, req):
+        with (root/"calls").open("a") as f:
+            f.write(ticket.request_id+"\n")
+        if crash == "dispatch":
+            os._exit(44)
+        if fault == "timeout":
+            raise httpx.ReadTimeout("offline")
+        return httpx.Response(200, stream=Response([] if fault == "empty" else ["one", "two"], fault))
+
+    with rt.exclusive(root):
+        rt.parent(root, spec["binding"])
+        batch = rt.claim(root, spec, None, rt.rows(root/"journal")[1:-1])
+        if caps:
+            batch.path.write_text(json.dumps(dict(caps=LIMITS | caps, grant=None))+"\n")
+        if crash == "claimed":
+            os._exit(44)
+        if crash == "reserved":
+            batch.audit = lambda _: os._exit(44)
+        rt.execute(batch, wire)
+
+
+@pytest.mark.parametrize("fault,status", [("", "RETEST_PASS"), ("limit", "FAIL"), ("empty", "FAIL"),
+                                          ("no-stop", "FAIL"), ("drop", "UNKNOWN"), ("timeout", "UNKNOWN"),
+                                          ("partial", "UNKNOWN")])
+def test_protocol(parent, fault, status):
+    root, spec = parent
+    if fault:
+        with pytest.raises((Stop, RuntimeError)):
+            attempt(parent, fault)
+    else:
+        attempt(parent)
+    folder = root/RETEST
+    result = rt.read(folder/"protocol.json")
+    assert result["stream_retest"] == status
+    assert result["combined_smoke_gate"] == ("BLOCKED" if fault else "PASS_AFTER_RETEST")
+    account = rt.read(folder/"accounting.json")
+    assert account["requests"] == 3
+    assert account["peak"] == 287400 + (0 if status == "UNKNOWN" else 9648)
+    assert account["outstanding"] == ([209920000] if status == "UNKNOWN" else [])
+    assert rt.rows(folder/"journal")[1]["upper"] == 209920000
+    with pytest.raises(FileExistsError):
+        attempt(parent)
+    assert len((root/"calls").read_text().splitlines()) == 1
+    assert rt.parent(root, spec["binding"]) == spec["reconciled"]
+    with pytest.raises(Stop):
+        runner.continue_batch(root, {}, None)
+
+
+@pytest.mark.parametrize("cap", ["batch", "session"])
+def test_inherited_peak(parent, cap):
+    with pytest.raises(Stop, match="budget"):
+        attempt(parent, caps={cap: 210207399})
+    assert not (parent[0]/"calls").exists()
+
+
+def worker(parent, crash):
+    try:
+        attempt(parent, crash=crash)
+    except FileExistsError:
+        os._exit(45)
+
+
+@pytest.mark.parametrize("crash", [None, "claimed", "reserved", "dispatch"])
+def test_process_exclusion(parent, crash):
+    ctx = mp.get_context("fork")
+    procs = [ctx.Process(target=worker, args=(parent, crash)) for _ in range(2)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(25)
+    assert sorted(p.exitcode for p in procs) == [44 if crash else 0, 45]
+    with pytest.raises(FileExistsError):
+        attempt(parent)
+    calls = parent[0]/"calls"
+    assert (len(calls.read_text().splitlines()) if calls.exists() else 0) == int(crash in (None, "dispatch"))
+
+
+@pytest.mark.parametrize("field", ["commit", "tree", "journal", "outstanding"])
+def test_bad_parent(parent, field, monkeypatch):
+    root, spec = parent
+    if field == "journal":
+        (root/"journal").write_text("tamper")
+    elif field == "outstanding":
+        p = root/"smoke-accounting.json"
+        p.write_text(json.dumps(rt.read(p) | {"outstanding": [1]}))
+        monkeypatch.setitem(rt.ORIGINAL, p.name, rt.sha(p))
+    else:
+        monkeypatch.setattr(rt, field.upper(), "changed")
+    with pytest.raises(Stop):
+        rt.parent(root, spec["binding"])
+
+
+@pytest.mark.parametrize("field", ["missing", "commit", "content", "max_tokens"])
+def test_invalid_approval(parent, field, monkeypatch):
+    root, spec = parent
+    path = root.parent/"invalid"
+    monkeypatch.setattr(runner, "proposal", lambda *a: spec)
+    expected = spec | {"authorized": True}
+    invalid = json.loads(json.dumps(expected))
+    if field == "commit":
+        invalid["binding"]["commit"] = "changed"
+    elif field != "missing":
+        request_data = invalid["reconciled"]["request"]
+        if field == "content":
+            request_data["messages"][0]["content"] = "changed"
+        else:
+            request_data[field] = 512
+    if field != "missing":
+        rt.persist(path.parent, path.name, invalid)
+        path.chmod(0o600)
+    monkeypatch.setenv("RR_APPROVED_SHA256", rt.digest(expected))
+    if path.exists():
+        with pytest.raises(Stop):
+            runner.check_approval(path, expected)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "offline")
+    with pytest.raises(Stop):
+        runner.approved_provider(root, RETEST, path, {})
+    assert not (root/RETEST).exists()
+
+
+def test_stopped_batch(tmp_path):
+    batch = Batch.start(tmp_path/"journal", "offline")
+    batch.halt("Stop")
+    old = rt.sha(batch.path)
+    with pytest.raises(Stop, match="already stopped"):
+        batch.reserve("smoke", "smoke", {}, lambda: pytest.fail("unexpected admission"))
+    assert rt.sha(batch.path) == old
+
+
+def test_combined_receipt_is_separate(parent):
+    root, spec = parent
+    # Synthetic parent, no credentials or live transport. Exercise read-only gate validation.
+    attempt(parent)
+    folder = root/RETEST
+    signed = spec | {"authorized": True}
+    claim = dict(approval=rt.digest(signed), spec=signed)
+    (folder/"claim.json").write_text(json.dumps(claim))
+    header, *events = rt.rows(folder/"journal")
+    header.update(grant=rt.digest(spec["binding"]), approval=claim["approval"])
+    (folder/"journal").write_text("".join(json.dumps(e)+"\n" for e in [header, *events]))
+    receipt = rt.receipt(root, spec["binding"])
+    assert receipt["parent"]["requests"] == 2
+    assert "protocol.json" in receipt["retest"]
+    (folder/"accounting.json").write_text("{}")
+    with pytest.raises(Stop):
+        rt.receipt(root, spec["binding"])
+
+
+def test_claim_not_reissued(parent, monkeypatch):
+    root, spec = parent
+    attempt(parent)
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *a, **kw: "")
+    with pytest.raises(Stop, match="already claimed"):
+        runner.proposal(root, RETEST, {})
+
+
+def test_exact_budget_edge(parent):
+    attempt(parent, caps=dict(session=210207400, batch=210207400))
+    assert len((parent[0]/"calls").read_text().splitlines()) == 1

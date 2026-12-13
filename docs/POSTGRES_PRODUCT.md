@@ -103,6 +103,21 @@ python -B -m evaluation.harness.product_eval "$HOME/rr-private/rehearsal-01"
 2. 显式使用同一目录和 `--live smoke --approval <私有文件>`。最多一次工具块和一次增量流，随后退出。检查 protocol.json、smoke-accounting.json、journal 和 smoke.sqlite，按时间、消息 ID、可用的请求头 ID、返回模型、Usage 和供应商账单核对。返回别名不能独立证明底层版本。
 3. 仅在两笔已核对后用原目录 `--inspect business`，核对 reconciled 中的摘要和场景顺序，再独立批准新文件及摘要。使用 `--live business --approval <第二份私有文件>`，沿用同一 journal，独占领取一次，不重复冒烟。中途停止须保留证据人工处理。禁用付费模拟用户和 Judge。
 
+### live-final 单次流式补测
+
+2026-12-13 普通 probe 成功，流式返回完整 Usage 和 message_stop，但输出达到 256 Token，stop_reason 为 max_tokens。原 FAIL 和 Stop 永久保留。仅适用于原目录和固定证据，禁止复制目录重开预算。先在干净的补测版本检出中设置上述 cn-v1 环境。检查不需要密钥。
+
+```bash
+BATCH="$HOME/RetailResolve-Evidence/eval82/live-final"
+python -B -m evaluation.harness.product_eval "$BATCH" --inspect stream-retest
+```
+
+核对原审批、journal、SQLite、原始事件、请求 ID、原始和当前 Commit/Tree、资产摘要及请求全文。仅限独立批准后，按照上文私有文件与摘要流程设置 authorized、RR_APPROVED_SHA256 和密钥。执行命令为 `python -B -m evaluation.harness.product_eval "$BATCH" --live stream-retest --approval "$PRIVATE_APPROVAL"`。固定一次 deepseek-flash 文本流，关闭思考，最多 256 Token，限定三条短步骤，不调用工具或自动重试。
+
+原 journal 为累计费用依据，SQLite 仅用于核对。锁定原 journal，独占创建 stream-retest 目录，原两笔峰价 ¥0.002874 加新预留 ¥2.099200 同时计入会话 ¥2.50 和整批 ¥5。claim.json 标记已领取，追加 journal 记录预留与结算，wire.jsonl 记录发送开始和事件。进程崩溃时即使仅有目录也禁止重领。已预留但无结算按 UNKNOWN 保留全额，须人工核账，不删除目录或重放。完整最终 Usage 可结算，协议仍可失败。
+
+检查追加目录的 accounting.json、retest.sqlite 和 protocol.json。只有有效增量、最终 Usage、message_stop、end_turn 和账本一致才记 RETEST_PASS / PASS_AFTER_RETEST。核对供应商账单后才可用原目录检查 business，重新独立审批，使用相同补测执行版本。正式执行独占 business 子目录，累计继承原两笔及补测一笔，不能重复领取。
+
 ## 历史中文产品候选验收和付费前限制
 
 被测代码 15056363ca45b24d20bd4e4d8e52983ee5be1245，Tree 8269feb291f87c5ee73bdd9d07dd7601880d63c8。只允许另行批准后使用本节计划。运行时锁定上表资产、zh、Multi、Full、relevance、关闭思考，单执行器顺序处理。旧 evaluation/harness/session.py 使用 retail.sqlite，不能计入产品成绩。通过 PostgreSQL Web 的授权登录、创建会话、turns、SSE 和 history，用只读数据库连接独立核对业务、发布、Attempt 和 Ledger。每次执行独立初始化，不复用上一轮订单。

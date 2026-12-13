@@ -17,6 +17,8 @@ from uuid import uuid4
 from evaluation.retail_ledger import RetailLedger
 from .product_budget import Batch, MODEL, Provider, SESSION_CNY, Stop, TERMS, client
 from .product_fixture import Fixture
+from . import product_retest as retest
+from .product_budget import RETEST
 from .product_matrix import DEV, SCHEDULE, identity
 
 
@@ -347,24 +349,43 @@ def proposal(root, phase, locks):
         raise Stop("private evidence, private approval and clean checkout required")
     binding = dict(commit=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"),
                    assets=locks, terms=TERMS, directory=str(root), batch_id=root.name)
+    if phase == RETEST or (phase == "business" and (root/RETEST).exists()):
+        if phase == RETEST and (root/RETEST).exists():
+            raise Stop("retest already claimed")
+        return dict(binding=binding, phase=phase, authorized=False,
+                    scope=[RETEST] if phase == RETEST else [c.code for c in SCHEDULE],
+                    reconciled=retest.parent(root, binding) if phase == RETEST else retest.receipt(root, binding))
     return dict(binding=binding, phase=phase, authorized=False,
                 scope=["probe", "stream"] if phase == "smoke" else [c.code for c in SCHEDULE],
                 reconciled=None if phase == "smoke" else smoke_receipt(root))
 
 
 def approved_provider(root=None, phase=None, approval=None, locks=None):
-    if (phase not in ("smoke", "business") or not approval or not approval.is_file()
+    if (phase not in ("smoke", RETEST, "business") or not approval or not approval.is_file()
             or approval.stat().st_mode & 0o077 or approval.resolve().is_relative_to(Path(__file__).resolve().parents[2])):
         raise Stop("explicit private approval required")
     expected = proposal(root, phase, locks) | {"authorized": True}
     key = os.environ.get("ANTHROPIC_API_KEY")
-    if (not key or key == "offline" or digest(json.loads(approval.read_bytes())) != digest(expected)
-            or os.getenv("RR_APPROVED_SHA256") != digest(expected)):
+    check_approval(approval, expected)
+    if not key or key == "offline":
         raise Stop("missing or mismatched approval")
     return Provider(key, digest(expected["binding"]), phase)
 
 
-def continue_batch(root, locks, provider):
+def check_approval(approval, expected):
+    if (approval.stat().st_mode & 0o077 or digest(retest.read(approval)) != digest(expected)
+            or os.getenv("RR_APPROVED_SHA256") != digest(expected)):
+        raise Stop("missing or mismatched approval")
+
+
+def continue_batch(root, locks, provider, spec=None):
+    if (root/RETEST).exists():
+        if (not provider or provider.phase != "business" or not spec or not spec["authorized"]
+                or spec["phase"] != "business" or provider.grant != digest(spec["binding"])
+                or spec["reconciled"] != retest.receipt(root, spec["binding"])):
+            raise Stop("separate business approval required")
+        history = retest.rows(root/"journal")[1:-1] + retest.rows(root/RETEST/"journal")[1:]
+        return retest.claim(root, spec, provider, history, business=True)
     batch = Batch(root/"journal", provider)
     with batch.locked() as (f, caps, events):
         f.seek(0)
@@ -382,8 +403,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--inspect", choices=["smoke", "business"])
-    mode.add_argument("--live", choices=["smoke", "business"])
+    mode.add_argument("--inspect", choices=["smoke", RETEST, "business"])
+    mode.add_argument("--live", choices=["smoke", RETEST, "business"])
     parser.add_argument("--approval", type=Path)
     args = parser.parse_args()
     root = args.output.resolve()
@@ -391,6 +412,7 @@ def main():
     if args.inspect:
         print(json.dumps(proposal(root, args.inspect, locks), indent=2))
         return
+    linked = args.live == RETEST or (args.live == "business" and (root/RETEST).exists())
     provider = approved_provider(root, args.live, args.approval, locks) if args.live else None
     os.umask(0o077)
     os.environ.update(RETAIL_POSTGRES_EXECUTOR="1", RETAIL_AGENT_MODE="multi", RETAIL_LANGUAGE="zh",
@@ -410,7 +432,18 @@ def main():
         raise Stop("knowledge mismatch")
     seed, policy = asset_paths()
     retail_market.verify(retail_market.META, seed, policy)
-    if args.live == "business":
+    if linked:
+        with retest.exclusive(root):
+            spec = proposal(root, args.live, locks) | {"authorized": True}
+            check_approval(args.approval, spec)
+            if provider.grant != digest(spec["binding"]):
+                raise Stop("approval changed")
+            if args.live == RETEST:
+                batch = retest.claim(root, spec, provider, retest.rows(root/"journal")[1:-1])
+                return retest.execute(batch)
+            batch = continue_batch(root, locks, provider, spec)
+            root = batch.path.parent
+    elif args.live == "business":
         batch = continue_batch(root, locks, provider)
     else:
         root.mkdir(mode=0o700)

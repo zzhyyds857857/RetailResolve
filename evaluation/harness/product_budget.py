@@ -24,6 +24,14 @@ TERMS = dict(model=MODEL, version=VERSION, endpoint=ENDPOINT, limits=LIMITS, inf
              thinking="disabled", retries=0)
 
 
+RETEST = "stream-retest"
+
+
+def retest_payload():
+    return dict(model=MODEL, max_tokens=256, stream=True, thinking={"type": "disabled"},
+                messages=[dict(role="user", content="请用最多 3 条简短步骤说明 AirPods 4 与 iPhone 的配对方法，每条不超过 20 个汉字。不要添加背景介绍或额外解释。")])
+
+
 class Stop(BudgetStopExceeded):
     pass
 
@@ -99,7 +107,8 @@ def observe(data, meta):
 
 class ObservedStream(httpx.AsyncByteStream):
     """Inspect the provider's SSE data lines without buffering the answer or re-chunking."""
-    def __init__(self, response, meta):
+    def __init__(self, response, meta, audit=None):
+        self.audit = audit
         self.response, self.meta = response, meta
 
     async def __aiter__(self):
@@ -108,7 +117,12 @@ class ObservedStream(httpx.AsyncByteStream):
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 if line.startswith(b"data:"):
-                    observe(json.loads(line[5:]), self.meta)
+                    data = json.loads(line[5:])
+                    if self.audit:
+                        self.audit(data)
+                    observe(data, self.meta)
+                    if self.audit and data.get("type") == "message_delta":
+                        self.meta["validated"] = True
             yield chunk
 
     async def aclose(self):
@@ -119,6 +133,12 @@ class Batch:
     def __init__(self, path, provider=None):
         self.path = Path(path)
         self.provider = provider
+        self.history = ()
+        self.retest = False
+
+    def audit(self, data):
+        with (self.path.parent/"wire.jsonl").open("a") as f:
+            self._append(f, dict(data=data, monotonic_ns=time.monotonic_ns()))
 
     @classmethod
     def start(cls, path, identity, *, provider=None, **limits):
@@ -150,7 +170,7 @@ class Batch:
                 raise Stop("budget changed")
             if config["grant"] != (self.provider.grant if self.provider else None):
                 raise Stop("unverified supplier bound")
-            yield f, config["caps"], events
+            yield f, config["caps"], [*self.history, *events]
 
     def halt(self, reason):
         with self.locked() as (f, _, events):
@@ -177,7 +197,13 @@ class Batch:
             if kwargs.get("model") != MODEL or type(maximum) is not int or maximum <= 0:
                 deny("unverified model or output limit")
             bound = INPUT_CAP
-            if self.provider:
+            if self.provider and self.provider.phase == RETEST and not self.retest:
+                deny("missing retest claim")
+            if self.retest:
+                if (len(events) != 4 or sid != "smoke" or stage != RETEST or maximum != 256
+                        or kwargs.get("stream") is not True):
+                    deny("outside retest grant")
+            elif self.provider:
                 slots = [("smoke", False), ("stream-smoke", True)]
                 index = len(events) // 2
                 if self.provider.phase == "smoke":
@@ -250,6 +276,10 @@ class ScopedLedger:
                                  lambda: self.inner.settle_success(reservation, usage, latency_ms), self.meta)
 
     def settle_failure(self, reservation, *args):
+        if self.batch.retest and self.meta.get("final") and self.meta.pop("validated", False):
+            # A truncated SSE envelope can still have a complete final bill.
+            from types import SimpleNamespace
+            return self.settle_success(reservation, SimpleNamespace(**self.meta["usage"]), args[-1])
         self.batch.halt("unknown transport result")
         raise Stop("unknown transport result")
 
@@ -284,6 +314,11 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
                 or request.headers.get("host") != request.url.host or "anthropic-beta" in request.headers or "content-encoding" in request.headers):
             raise Stop("wire identity mismatch")
         check_wire(json.loads(request.content), ticket.max_tokens, events[-1]["stream"])
+        if batch.retest:
+            payload = json.loads(request.content)
+            if payload != retest_payload():
+                raise Stop("unexpected retest payload")
+            batch.audit(dict(state="DISPATCH_STARTED", request=ticket.request_id, payload=payload))
         response = await inner.handle_async_request(request) if live else await handler(ticket, request)
         scoped.meta = {"request_id": response.headers.get("request-id") or response.headers.get("x-request-id")}
         if response.status_code != 200:
@@ -291,7 +326,7 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
             raise Stop("provider protocol error")
         if events[-1]["stream"]:
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
-                                  stream=ObservedStream(response, scoped.meta))
+                                  stream=ObservedStream(response, scoped.meta, batch.audit if batch.retest else None))
         observe(json.loads(await response.aread()), scoped.meta)
         return response
 
