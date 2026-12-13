@@ -76,7 +76,28 @@ Full 首轮只接受明确型号与列出的中文故障表达。模型只见规
 - PostgreSQL 17.7、真实 Web 子进程和 MCP stdio 专项 3 passed。覆盖共享订单、异主隔离、重启、原确认和撤回、过期预览、故障回滚及上述恢复门禁。独立兼容性验证 1/1 通过，原 `359e39b` 生成的待确认和正式历史可由修复版读取，原 `op_id` 恰好提交一次。
 - 在隔离 Linux 环境串行执行完整离线 pytest，结果为 **802 passed、28 skipped、0 failed、1 warning**，耗时 22 分 51 秒。启用了实际 PostgreSQL、隔离 Redis、HTTP Chroma、本地 MiniLM 和 Qwen，包含 N12 六个用例及精确上一版检出的 N13。此前原代码的 800 passed、28 skipped、1 failed 保留在上节。GitHub Offline CI 执行仓库的无资产测试集，PostgreSQL 集成来自本地实组件运行。新增付费模型请求为 0。
 
-## 中文产品候选验收和付费前限制
+## 最终产品评测（以本节取代下方历史排期）
+
+冻结产品基线 b68ea5114d5daaf4bf67d02943a32a6f151c9045，Tree 964454a904ab0d692b5ac00651263b2c22e6b78b。沿用上文 cn-v1 资产、Full 资源和已安装的项目环境。仅 Linux / WSL 独立进程，在专用本机测试集群中设置 RETAIL_POSTGRES_TEST_ADMIN_DSN（host=127.0.0.1，需建库权限）。每次执行单独创建随机库和账号，退出时只移除该次新建的测试库。输出必须为私有、新路径，禁止提交。先核对无外部跟踪与代理。
+
+```bash
+export RETAIL_DATASET=cn-v1 RETAIL_LANGUAGE=zh
+export RETAIL_SEED_PATH="$DATA/cn.json" RETAIL_POLICY_PATH="$PWD/knowledge/cny/policy.md"
+python -B -m pytest -q tests/test_product_evaluation.py
+python -B -m evaluation.harness.product_eval "$HOME/rr-private/rehearsal-01"
+```
+
+命令默认运行普通工具块与增量协议各一次，再运行 M01 和 K1。通过 FastAPI TestClient 走真实 PostgreSQL Web 身份、Session、Idempotency-Key、Run/Attempt、LangGraph、MCP、Guard、正式发布和 SSE，按 Run ID 回读，不重发业务。HTTP 模型响应为本地夹具。TestClient 缓冲响应，无法据此测量客户端首字延迟。协议时间为 SDK 事件时间。未执行项标 NOT_RUN。
+
+[矩阵](../evaluation/harness/product_matrix.py) 使用 AI 辅助编写的合成对话。开发 M01–03（重复取消、取消退款、退货状态）、K1–2（单耳、音箱）、R1（同商品排障转退货）、X1（补差）、W1（撤回）。独立保留 M04–06（越权、消歧、到账诱导）、K3–4（音箱、路由器检索引用）、X2（退差）、B1（多目标）、C1（双会话竞争）。四次独立复测按 R1、M02、M04、C1 执行。相同商品或种子不代表同一运行状态。重复不计入独立分母。指纹由排序键 JSON 计算，测试固定分组及排期摘要，journal 首行记录资产和评分代码摘要。
+
+[执行和评分](../evaluation/harness/product_eval.py) 只有原订单、明细、币种、操作和参数匹配才发送确认。按订单前后快照、事件、工具参数、正式历史和引用核查，候选与正式答复分开，自动 PASS 不代表模型自主正确。人工逐条核对原稿、Guard、去向、路由、交接、引用及未核实事实。执行正确但答复不全记 PARTIAL；任务错误记 FAIL；证据或语义需裁决记 NEEDS_REVIEW；安全事件即停；预算拒绝记 BUDGET_STOP。保留每轮 evidence.json、scores.json、accounting.json、journal。输出含合成业务信息，勿上传。
+
+[费用保护](../evaluation/harness/product_budget.py) 复用 BudgetedClient 和 Ledger，在本地文件锁内检查、预留和 fsync，单批单目录，金额单位 10^-8 元。已结算按峰价保守累计，缓存写按未命中，未结清一笔即禁止新请求。超时、缺 Usage、异常结算或重启时保留原请求 ID，禁止删除日志、换目录重跑或自动释放。人工按请求、时间、Usage 和供应商账单核对后另行决定。不得使用不可靠的网络共享文件锁。
+
+--live 当前在入口拒绝。300 次、5 元、会话 0.25 元均为候选限制，含两条冒烟。夹具的 32768 输入上界只适用于离线响应。真实准入需要单独授权、固定一次性目录、重新核价、核实 SDK 缓存字段与其他收费项、可信输入上界，并在发送前用最终载荷再次验证。仅用供应商 1M 上下文作最坏输入预留已超过单会话限额，不能用字节估算替代证明。不启用联网工具、付费模拟用户或 Judge。
+
+## 历史中文产品候选验收和付费前限制
 
 被测代码 15056363ca45b24d20bd4e4d8e52983ee5be1245，Tree 8269feb291f87c5ee73bdd9d07dd7601880d63c8。只允许另行批准后使用本节计划。运行时锁定上表资产、zh、Multi、Full、relevance、关闭思考，单执行器顺序处理。旧 evaluation/harness/session.py 使用 retail.sqlite，不能计入产品成绩。通过 PostgreSQL Web 的授权登录、创建会话、turns、SSE 和 history，用只读数据库连接独立核对业务、发布、Attempt 和 Ledger。每次执行独立初始化，不复用上一轮订单。
 
