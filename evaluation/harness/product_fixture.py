@@ -4,7 +4,7 @@ import httpx
 
 from .product_budget import MODEL
 
-USAGE = dict(input_tokens=32, output_tokens=4, cache_read_input_tokens=12, cache_creation_input_tokens=2)
+USAGE = dict(input_tokens=32, output_tokens=4, cache_read_input_tokens=12, cache_creation_input_tokens=0)
 
 
 class Frames(httpx.AsyncByteStream):
@@ -24,7 +24,7 @@ class Frames(httpx.AsyncByteStream):
                 raise httpx.ReadTimeout("offline")
         yield frame("content_block_stop", index=0)
         yield frame("message_delta", delta=dict(stop_reason="end_turn", stop_sequence=None),
-                    usage={} if self.fault == "drop" else dict(output_tokens=4))
+                    usage={} if self.fault == "drop" else dict(USAGE))
         yield frame("message_stop")
 
 

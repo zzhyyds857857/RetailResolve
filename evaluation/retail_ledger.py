@@ -307,8 +307,13 @@ class RetailLedger:
         request_kwargs: Dict[str, Any],
         *,
         web_dispatch: dict | None = None,
+        evaluation_input_upper: int | None = None,
     ) -> RetailReservation:
         input_upper = request_input_upper_tokens(request_kwargs)
+        if evaluation_input_upper is not None:
+            if type(evaluation_input_upper) is not int or evaluation_input_upper <= 0:
+                raise ValueError("invalid evaluation token bound")
+            input_upper = evaluation_input_upper
         max_tokens = int(request_kwargs.get("max_tokens") or 0)
         upper = self.estimate(input_upper, max_tokens)
         payload = json.dumps(

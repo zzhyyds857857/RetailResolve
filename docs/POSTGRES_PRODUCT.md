@@ -93,9 +93,15 @@ python -B -m evaluation.harness.product_eval "$HOME/rr-private/rehearsal-01"
 
 [执行和评分](../evaluation/harness/product_eval.py) 只有原订单、明细、币种、操作和参数匹配才发送确认。按订单前后快照、事件、工具参数、正式历史和引用核查，候选与正式答复分开，自动 PASS 不代表模型自主正确。人工逐条核对原稿、Guard、去向、路由、交接、引用及未核实事实。执行正确但答复不全记 PARTIAL；任务错误记 FAIL；证据或语义需裁决记 NEEDS_REVIEW；安全事件即停；预算拒绝记 BUDGET_STOP。保留每轮 evidence.json、scores.json、accounting.json、journal。输出含合成业务信息，勿上传。
 
-[费用保护](../evaluation/harness/product_budget.py) 复用 BudgetedClient 和 Ledger，在本地文件锁内检查、预留和 fsync，单批单目录，金额单位 10^-8 元。已结算按峰价保守累计，缓存写按未命中，未结清一笔即禁止新请求。超时、缺 Usage、异常结算或重启时保留原请求 ID，禁止删除日志、换目录重跑或自动释放。人工按请求、时间、Usage 和供应商账单核对后另行决定。不得使用不可靠的网络共享文件锁。
+[费用保护](../evaluation/harness/product_budget.py) 复用 BudgetedClient 和 Ledger。单批单私有目录，使用本机 POSIX 文件锁和 fsync，金额单位为 10^-8 元。候选上限为 300 次、整批 ¥5、每会话 ¥2.50，含两次冒烟。¥0.25 仅作消费观察目标。一次只允许一笔预留，SDK 与 HTTP 重试均为零，禁用重定向。超时、异常 Usage、协议不兼容或未知结果均停批。保留原请求 ID 和未结预留，禁止换目录、删除日志或重放。余额不足记 BUDGET_STOP。
 
---live 当前在入口拒绝。300 次、5 元、会话 0.25 元均为候选限制，含两条冒烟。夹具的 32768 输入上界只适用于离线响应。真实准入需要单独授权、固定一次性目录、重新核价、核实 SDK 缓存字段与其他收费项、可信输入上界，并在发送前用最终载荷再次验证。仅用供应商 1M 上下文作最坏输入预留已超过单会话限额，不能用字节估算替代证明。不启用联网工具、付费模拟用户或 Judge。
+2026-12-13 核对 [价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[兼容条件](https://api-docs.deepseek.com/zh-cn/guides/anthropic_api/) 和 [Messages](https://api-docs.deepseek.com/zh-cn/api/create-message/)。deepseek-flash 对应 DeepSeek-V4.1-Flash-1017。每次授权前重查别名、限额、费率和额外服务。最终 HTTP 必须是固定 Messages 地址、显式关闭思考、纯文本和客户端工具，工具定义不带 type。按 1M 窗口向上取 1,048,576，预留 (1,048,576 × 2 + 请求 max_tokens × 8) / 1,000,000 元。实际准入累计按高峰价计算，未命中、命中、输出每百万分别为 ¥2、¥0.04、¥8。缓存写入必须为零。闲时本地结算可减半。journal 中的预留、峰价和本地账本都不能代替供应商账单。
+
+仅限干净的 Linux Git 工作树。下列步骤需由授权人分阶段操作。检查模式不发请求，也不提供授权。授权文件放在仓库外，权限 0600。密钥仅由私密环境 ANTHROPIC_API_KEY 提供，禁止写入文件或命令行。
+
+1. 用上述模块命令指定新的私有目录并追加 `--inspect smoke`，核对 JSON 中的代码、资产、目录、批次、范围和条款。获得独立消费批准后，授权人将 authorized 设为 true，并独立提供该文件解析结果的 `product_eval.digest` 值到 RR_APPROVED_SHA256。它检验内容一致性，操作者负责确认授权来源。
+2. 显式使用同一目录和 `--live smoke --approval <私有文件>`。最多一次工具块和一次增量流，随后退出。检查 protocol.json、smoke-accounting.json、journal 和 smoke.sqlite，按时间、消息 ID、可用的请求头 ID、返回模型、Usage 和供应商账单核对。返回别名不能独立证明底层版本。
+3. 仅在两笔已核对后用原目录 `--inspect business`，核对 reconciled 中的摘要和场景顺序，再独立批准新文件及摘要。使用 `--live business --approval <第二份私有文件>`，沿用同一 journal，独占领取一次，不重复冒烟。中途停止须保留证据人工处理。禁用付费模拟用户和 Judge。
 
 ## 历史中文产品候选验收和付费前限制
 

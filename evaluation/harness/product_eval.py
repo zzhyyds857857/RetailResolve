@@ -1,5 +1,7 @@
-"""Isolated PostgreSQL Web evaluation. Only offline rehearsal is admitted."""
+"""Isolated PostgreSQL Web evaluation. Offline by default."""
 import argparse
+import hashlib
+import subprocess
 import asyncio
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -13,7 +15,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from evaluation.retail_ledger import RetailLedger
-from .product_budget import Batch, MODEL, Stop, client
+from .product_budget import Batch, MODEL, Provider, SESSION_CNY, Stop, TERMS, client
 from .product_fixture import Fixture
 from .product_matrix import DEV, SCHEDULE, identity
 
@@ -24,12 +26,12 @@ def save(path, data):
 
 
 async def smoke(batch, root, wire):
-    ledger = RetailLedger(root/"smoke.sqlite", .25, 2, 8, model=MODEL,
+    ledger = RetailLedger(root/"smoke.sqlite", SESSION_CNY, 2, 8, model=MODEL,
                           settlement_policy="deepseek_flash_cache_20261024")
     sdk = client(batch, ledger, "smoke", wire, "smoke")
     try:
         args = dict(model=MODEL, max_tokens=256, messages=[dict(role="user", content="Call probe with value ok")])
-        reply = await sdk.messages.create(**args, tools=[dict(name="probe", description="Protocol check",
+        reply = await sdk.messages.create(**args, tool_choice={"type": "tool", "name": "probe"}, tools=[dict(name="probe", description="Protocol check",
             input_schema=dict(type="object", properties={"value": {"type": "string"}}, required=["value"]))])
         block, = reply.content
         if reply.stop_reason != "tool_use" or block.name != "probe" or block.input != {"value": "ok"}:
@@ -326,29 +328,79 @@ def execute(case, batch, root, wire):
         return result
 
 
-def approved_provider():
-    # No CLI number or local token estimate is proof of the supplier input cap.
-    raise Stop("live authorization and proven pricing bounds unavailable")
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def smoke_receipt(root):
+    return {name: hashlib.sha256((root/name).read_bytes()).hexdigest()
+            for name in ("journal", "protocol.json", "smoke-accounting.json")}
+
+
+def proposal(root, phase, locks):
+    repo = Path(__file__).resolve().parents[2]
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    if root.is_relative_to(repo) or git("status", "--porcelain"):
+        raise Stop("private evidence, private approval and clean checkout required")
+    binding = dict(commit=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"),
+                   assets=locks, terms=TERMS, directory=str(root), batch_id=root.name)
+    return dict(binding=binding, phase=phase, authorized=False,
+                scope=["probe", "stream"] if phase == "smoke" else [c.code for c in SCHEDULE],
+                reconciled=None if phase == "smoke" else smoke_receipt(root))
+
+
+def approved_provider(root=None, phase=None, approval=None, locks=None):
+    if (phase not in ("smoke", "business") or not approval or not approval.is_file()
+            or approval.stat().st_mode & 0o077 or approval.resolve().is_relative_to(Path(__file__).resolve().parents[2])):
+        raise Stop("explicit private approval required")
+    expected = proposal(root, phase, locks) | {"authorized": True}
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if (not key or key == "offline" or digest(json.loads(approval.read_bytes())) != digest(expected)
+            or os.getenv("RR_APPROVED_SHA256") != digest(expected)):
+        raise Stop("missing or mismatched approval")
+    return Provider(key, digest(expected["binding"]), phase)
+
+
+def continue_batch(root, locks, provider):
+    batch = Batch(root/"journal", provider)
+    with batch.locked() as (f, caps, events):
+        f.seek(0)
+        if (caps != TERMS["limits"] or json.loads(f.readline())["identity"] != locks
+                or len(events) != 4 or [r.get("stage") for r in events[::2]] != ["smoke", "stream-smoke"]
+                or any("paid" not in end or start["request"] != end["settled"]
+                       for start, end in zip(events[::2], events[1::2]))):
+            raise Stop("unreconciled smoke")
+        # Exclusive claim, including crashes before the first business request.
+        save(root/"business-claim.json", smoke_receipt(root))
+    return batch
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--live", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--inspect", choices=["smoke", "business"])
+    mode.add_argument("--live", choices=["smoke", "business"])
+    parser.add_argument("--approval", type=Path)
     args = parser.parse_args()
-    provider = approved_provider() if args.live else None
+    root = args.output.resolve()
+    locks = identity()
+    if args.inspect:
+        print(json.dumps(proposal(root, args.inspect, locks), indent=2))
+        return
+    provider = approved_provider(root, args.live, args.approval, locks) if args.live else None
     os.umask(0o077)
     os.environ.update(RETAIL_POSTGRES_EXECUTOR="1", RETAIL_AGENT_MODE="multi", RETAIL_LANGUAGE="zh",
                       RETAIL_RUNTIME_PROFILE="full", RETAIL_RETRIEVAL_STRATEGY="relevance",
-                      ORDERWEAVE_WEB_SESSION_BUDGET_CNY="0.25", ANTHROPIC_API_KEY="offline",
+                      RETAIL_MODEL_THINKING="disabled", ORDERWEAVE_WEB_SESSION_BUDGET_CNY=str(SESSION_CNY), ANTHROPIC_API_KEY="offline",
                       ANTHROPIC_BASE_URL="https://offline.invalid", LLM_MODEL=MODEL,
                       LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false")
     from mcp_tools import retail_market
     if not retail_market.CN:
         raise Stop("cn-v1 required")
-    root = args.output.resolve()
-    root.mkdir(mode=0o700)
-    locks = identity()
     if locks["schedule"] != "53ba7380a00ae434d8a26311c335705acfc504c9bd4381aefb3b517f2a8fc816":
         raise Stop("unreviewed schedule")
     from api.web_console import asset_paths
@@ -358,13 +410,26 @@ def main():
         raise Stop("knowledge mismatch")
     seed, policy = asset_paths()
     retail_market.verify(retail_market.META, seed, policy)
-    if provider and Path(provider.grant).resolve() != root:
-        raise Stop("approval bound to a different single-use batch directory")
-    batch = Batch.start(root/"journal", locks, provider=provider)
+    if args.live == "business":
+        batch = continue_batch(root, locks, provider)
+    else:
+        root.mkdir(mode=0o700)
+        batch = Batch.start(root/"journal", locks, provider=provider)
+    run(batch, root, args.live)
+
+
+def run(batch, root, phase):
+    provider = batch.provider
+    if provider and provider.phase != phase:
+        raise Stop("phase mismatch")
     results = [dict(index=i, case=c.code, split="dev" if c.code in DEV else "holdout",
                     status="NOT_RUN") for i, c in enumerate(SCHEDULE)]
     try:
-        asyncio.run(smoke(batch, root, None if provider else Fixture()))
+        if phase != "business":
+            asyncio.run(smoke(batch, root, None if provider else Fixture()))
+            batch.check()
+            if phase == "smoke":
+                return
         for i, case in enumerate(SCHEDULE):
             if not provider and i not in (0, 3):
                 continue
@@ -374,7 +439,9 @@ def main():
                 results[i].update(execute(case, batch, folder, None if provider else Fixture()))
                 batch.check()
             except BaseException as exc:
-                results[i]["status"] = "BUDGET_STOP" if "budget" in str(exc).lower() else "FAIL"
+                with batch.locked() as (_, _, events):
+                    exhausted = any(e.get("stop") == "budget exhausted" for e in events)
+                results[i]["status"] = "BUDGET_STOP" if exhausted or "budget" in str(exc).lower() else "FAIL"
                 raise
         print([(r["case"], r["status"]) for r in results if r["status"] != "NOT_RUN"])
         if not provider and any(results[i]["status"] != "PASS" for i in (0, 3)):
@@ -385,11 +452,12 @@ def main():
     finally:
         with batch.locked() as (_, _, rows):
             settled = {r["settled"] for r in rows if "settled" in r}
-            save(root/"accounting.json", dict(requests=sum("request" in r for r in rows),
+            prefix = "smoke-" if phase == "smoke" else ""
+            save(root/(prefix+"accounting.json"), dict(requests=sum("request" in r for r in rows),
                  units_per_yuan=100_000_000, local=sum(r.get("local", 0) for r in rows),
                  peak=sum(r.get("paid", 0) for r in rows),
                  outstanding=[r for r in rows if "request" in r and r["request"] not in settled]))
-        save(root/"scores.json", results)
+        save(root/(prefix+"scores.json"), results)
 
 
 if __name__ == "__main__":

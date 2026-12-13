@@ -1,11 +1,11 @@
 """Exclusive, local POSIX batch journal for the standalone evaluation process."""
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
-from typing import Callable
+import re
 import time
 
 import httpx
@@ -13,9 +13,15 @@ import httpx
 from evaluation.retail_ledger import BudgetStopExceeded, build_budgeted_client
 
 MODEL = "deepseek-flash"
-# Offline test contract only. No assumption about the supplier's tokenizer.
-FIXTURE_INPUT_LIMIT = 32768
-LIMITS = dict(requests=300, batch=500_000_000, session=25_000_000)  # 1e-8 yuan
+ENDPOINT = "https://api.deepseek.com/anthropic"
+VERSION = "DeepSeek-V4.1-Flash-1017"
+INPUT_CAP = 1 << 20  # Round the published 1M up, even for short requests.
+LIMITS = dict(requests=300, batch=500_000_000, session=250_000_000)  # 1e-8 yuan
+SESSION_CNY = LIMITS["session"] / 100_000_000
+TERMS = dict(model=MODEL, version=VERSION, endpoint=ENDPOINT, limits=LIMITS, inflight=1,
+             tariff="2026-12-13", units_per_yuan=100_000_000, input_cap=INPUT_CAP,
+             hit=4, miss=200, output=800, creation=0, formula="input_cap*miss+max_tokens*output",
+             thinking="disabled", retries=0)
 
 
 class Stop(BudgetStopExceeded):
@@ -24,13 +30,89 @@ class Stop(BudgetStopExceeded):
 
 @dataclass(frozen=True)
 class Provider:
-    """Only the trusted evaluation launcher can supply a verified bound function.
-
-    No live grant or provider token bound is bundled with this candidate.
-    """
-    key: str
+    key: str = field(repr=False)
     grant: str
-    input_bound: Callable[[dict], int]
+    phase: str
+
+
+def check_wire(data, maximum, stream):
+    allowed = {"model", "max_tokens", "messages", "system", "stream", "tools", "temperature",
+               "thinking", "tool_choice"}
+    if (set(data) - allowed or data.get("model") != MODEL or type(data.get("max_tokens")) is not int
+            or data["max_tokens"] != maximum or data.get("stream", False) is not stream
+            or data.get("thinking") != {"type": "disabled"} or not data.get("messages")):
+        raise Stop("wire mismatch")
+    for tool in data.get("tools", []):
+        if (set(tool) - {"name", "description", "input_schema"}
+                or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", tool.get("name", ""))
+                or tool.get("input_schema", {}).get("type") != "object"):
+            raise Stop("client tools only")
+    choice = data.get("tool_choice", {"type": "auto"})
+    if set(choice) - {"type", "name"} or choice.get("type") not in ("auto", "tool", "any", "none"):
+        raise Stop("tool choice")
+
+    def content(value, text_only=False):
+        if isinstance(value, str):
+            return
+        for part in value:
+            kind = part.get("type")
+            if kind == "text" and set(part) == {"type", "text"} and isinstance(part["text"], str):
+                continue
+            if not text_only and kind == "tool_use" and set(part) == {"type", "name", "id", "input"}:
+                continue
+            if not text_only and kind == "tool_result" and not set(part) - {
+                    "type", "tool_use_id", "content", "is_error"}:
+                content(part["content"], True)
+                continue
+            raise Stop("unsupported content")
+    content(data.get("system", ""), True)
+    for msg in data["messages"]:
+        if set(msg) != {"role", "content"} or msg["role"] not in ("user", "assistant"):
+            raise Stop("unexpected message")
+        content(msg["content"])
+
+
+FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def observe(data, meta):
+    if data.get("type") in ("message", "message_start"):
+        msg = data.get("message", data)
+        if not msg.get("id") or msg.get("model") not in (MODEL, VERSION) or "message_id" in meta:
+            raise Stop("unexpected provider response")
+        meta.update(message_id=msg["id"], model=msg["model"])
+        usage = msg.get("usage") or {}
+    elif data.get("type") == "message_delta":
+        usage = data.get("usage") or {}
+        if not set(FIELDS) <= usage.keys() or "usage" not in meta or meta.get("final"):
+            raise Stop("missing final usage")
+        if any(k in usage and usage[k] != meta["usage"][k] for k in FIELDS if k != "output_tokens"):
+            raise Stop("stream accounting changed")
+        meta["final"] = True
+    else:
+        return
+    if (any(type(usage.get(k)) is not int or usage[k] < 0 for k in FIELDS)
+            or usage["cache_creation_input_tokens"] or any((usage.get("server_tool_use") or {}).values())):
+        raise Stop("unexpected usage")
+    meta["usage"] = {k: usage[k] for k in FIELDS}
+
+
+class ObservedStream(httpx.AsyncByteStream):
+    """Inspect the provider's SSE data lines without buffering the answer or re-chunking."""
+    def __init__(self, response, meta):
+        self.response, self.meta = response, meta
+
+    async def __aiter__(self):
+        pending = b""
+        async for chunk in self.response.aiter_bytes():
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                if line.startswith(b"data:"):
+                    observe(json.loads(line[5:]), self.meta)
+            yield chunk
+
+    async def aclose(self):
+        await self.response.aclose()
 
 
 class Batch:
@@ -40,7 +122,7 @@ class Batch:
 
     @classmethod
     def start(cls, path, identity, *, provider=None, **limits):
-        if provider and (not provider.key or not provider.grant or not callable(provider.input_bound)):
+        if provider and (not provider.key or not provider.grant or provider.phase != "smoke"):
             raise Stop("missing provider grant or certified bound")
         batch = cls(path, provider)
         caps = LIMITS | limits
@@ -64,6 +146,8 @@ class Batch:
         with self.path.open("r+") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             config, *events = map(json.loads, f)
+            if self.provider and config["caps"] != LIMITS:
+                raise Stop("budget changed")
             if config["grant"] != (self.provider.grant if self.provider else None):
                 raise Stop("unverified supplier bound")
             yield f, config["caps"], events
@@ -92,17 +176,16 @@ class Batch:
             maximum = kwargs.get("max_tokens")
             if kwargs.get("model") != MODEL or type(maximum) is not int or maximum <= 0:
                 deny("unverified model or output limit")
-            bound = FIXTURE_INPUT_LIMIT
+            bound = INPUT_CAP
             if self.provider:
-                if any(t.get("type", "custom") != "custom" for t in kwargs.get("tools", [])):
-                    deny("unsupported billable tool")
-                try:
-                    bound = self.provider.input_bound(kwargs)
-                except Exception:
-                    deny("cannot prove input bound")
-                if type(bound) is not int or bound <= 0:
-                    deny("cannot prove input bound")
-            upper = bound * 200 + maximum * 800
+                slots = [("smoke", False), ("stream-smoke", True)]
+                index = len(events) // 2
+                if self.provider.phase == "smoke":
+                    if index >= 2 or sid != "smoke" or (stage, bool(kwargs.get("stream"))) != slots[index]:
+                        deny("outside smoke grant")
+                elif self.provider.phase != "business" or index < 2 or sid == "smoke":
+                    deny("outside business grant")
+            upper = bound * TERMS["miss"] + maximum * TERMS["output"]
             paid = [e for e in events if "paid" in e]
             if (len(paid) >= caps["requests"] or sum(e["paid"] for e in paid) + upper > caps["batch"]
                     or sum(e["paid"] for e in paid if e["sid"] == sid) + upper > caps["session"]):
@@ -112,11 +195,15 @@ class Batch:
             except Exception:
                 self._append(f, dict(stop="local reservation rejected"))
                 raise
+            if (r.input_tokens_upper != bound or r.max_tokens != maximum or r.model != MODEL
+                    or round(r.reserved_cny * TERMS["units_per_yuan"]) != upper
+                    or any(e.get("request") == r.request_id for e in events)):
+                deny("reservation mismatch")
             self._append(f, dict(sid=sid, request=r.request_id, stage=stage, upper=upper,
                                  input_cap=bound, stream=bool(kwargs.get("stream")), ledger=asdict(r)))
             return r
 
-    def finish(self, sid, r, usage, settle):
+    def finish(self, sid, r, usage, settle, meta):
         with self.locked() as (f, _, events):
             last = events[-1]
             if last.get("request") != r.request_id or last.get("sid") != sid:
@@ -126,8 +213,10 @@ class Batch:
             if not all(type(t) is int and t >= 0 for t in tokens):
                 raise Stop("usage incomplete")
             main, out, hit, write = tokens
-            peak = (main + write) * 200 + hit * 4 + out * 800
-            if (main + hit + write > min(last["input_cap"], r.input_tokens_upper)
+            peak = (main + write) * TERMS["miss"] + hit * TERMS["hit"] + out * TERMS["output"]
+            if ((last["stream"] and not meta.get("final")) or r.input_tokens_upper != last["input_cap"]
+                    or main + hit + write > last["input_cap"]
+                    or tokens != [meta["usage"][k] for k in FIELDS]
                     or out > r.max_tokens or peak > last["upper"]):
                 raise Stop("usage exceeds bound")
             actual = settle()
@@ -135,7 +224,7 @@ class Batch:
             if units not in (peak, peak // 2):
                 raise Stop("unexpected settlement")
             # Retain peak prices for admission even if the local ledger applied a discount.
-            self._append(f, dict(sid=sid, settled=r.request_id, paid=peak, local=units, tokens=tokens))
+            self._append(f, dict(sid=sid, settled=r.request_id, paid=peak, local=units, tokens=tokens, provider=meta))
             return actual
 
 
@@ -145,19 +234,20 @@ class ScopedLedger:
     def __init__(self, ledger, batch, sid):
         self.inner, self.batch, self.sid = ledger, batch, sid
         self.ticket = None
+        self.meta = {}
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
     def reserve(self, stage, kwargs, **options):
         r = self.batch.reserve(self.sid, stage, kwargs,
-                               lambda: self.inner.reserve(stage, kwargs, **options))
+                               lambda: self.inner.reserve(stage, kwargs, evaluation_input_upper=INPUT_CAP, **options))
         self.ticket = r
         return r
 
     def settle_success(self, reservation, usage, latency_ms):
         return self.batch.finish(self.sid, reservation, usage,
-                                 lambda: self.inner.settle_success(reservation, usage, latency_ms))
+                                 lambda: self.inner.settle_success(reservation, usage, latency_ms), self.meta)
 
     def settle_failure(self, reservation, *args):
         self.batch.halt("unknown transport result")
@@ -170,7 +260,7 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
         raise Stop("no approved live configuration or proven provider bound")
     scoped = ScopedLedger(ledger, batch, sid)
 
-    target = "https://api.deepseek.com/anthropic" if live else "https://offline.invalid"
+    target = ENDPOINT if live else "https://offline.invalid"
     inner = httpx.AsyncHTTPTransport(retries=0) if live else None
 
     class Transport(httpx.AsyncBaseTransport):
@@ -189,18 +279,24 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
         with batch.locked() as (_, _, events):
             if events[-1].get("request") != ticket.request_id:
                 raise Stop("request no longer admitted")
-        if live:
-            payload = json.loads(request.content)
-            if (payload.get("model") != MODEL or payload.get("max_tokens") != ticket.max_tokens
-                    or bool(payload.get("stream")) != events[-1]["stream"]
-                    or any(t.get("type", "custom") != "custom" for t in payload.get("tools", []))):
-                raise Stop("wire mismatch")
-            bound = live.input_bound(payload)
-            if type(bound) is not int or not 0 < bound <= events[-1]["input_cap"]:
-                raise Stop("unverified wire bound")
-            return await inner.handle_async_request(request)
-        return await handler(ticket, request)
+        if (events[-1]["sid"] != sid or events[-1]["ledger"] != asdict(ticket)
+                or request.headers.get("content-type") != "application/json"
+                or request.headers.get("host") != request.url.host or "anthropic-beta" in request.headers or "content-encoding" in request.headers):
+            raise Stop("wire identity mismatch")
+        check_wire(json.loads(request.content), ticket.max_tokens, events[-1]["stream"])
+        response = await inner.handle_async_request(request) if live else await handler(ticket, request)
+        scoped.meta = {"request_id": response.headers.get("request-id") or response.headers.get("x-request-id")}
+        if response.status_code != 200:
+            await response.aclose()
+            raise Stop("provider protocol error")
+        if events[-1]["stream"]:
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  stream=ObservedStream(response, scoped.meta))
+        observe(json.loads(await response.aread()), scoped.meta)
+        return response
 
+    if options.get("thinking") is None:
+        options["thinking"] = {"type": "disabled"}
     http = httpx.AsyncClient(transport=Transport(), trust_env=False, follow_redirects=False)
     return build_budgeted_client(live.key if live else "offline", target, scoped, stage,
                                  http_client=http, **options)
