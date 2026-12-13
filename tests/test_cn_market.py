@@ -55,3 +55,16 @@ def test_closed_public_turn(monkeypatch):
         assert not public.eligible(dict(ctx, turn=3), "zh")
     finally:
         public.delivery.reset(token)
+
+
+def test_cn_language_is_server_bound(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    pytest.importorskip("psycopg")
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    from api.postgres_web import PostgresSessionManager
+
+    monkeypatch.setattr(market, "CN", True)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(PostgresSessionManager.create(None, "multi", "en", profile="lite", principal=None, registry=None))
+    assert error.value.status_code == 422

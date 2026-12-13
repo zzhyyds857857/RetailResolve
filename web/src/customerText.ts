@@ -14,6 +14,7 @@ export function customerText(raw: string) {
     .replace(/状态：pending/g, "状态：待处理")
     .replace(/（(?:credit_card|gift_card|paypal)_\d+）/gi, "")
     .replace(/item_id: \d+，/g, "")
+    .replace(/brand: /g, "品牌 ").replace(/model: /g, "型号 ").replace(/bundle: /g, "组合 ")
     .replace(/resolution: /g, "分辨率 ").replace(/storage: /g, "存储 ").replace(/zoom: /g, "变焦 ")
     .replace(/Digital Camera|Wireless Earbuds|Office Chair/g, productName)
     .replace(/（操作号 OP-[\w-]+）/g, "")

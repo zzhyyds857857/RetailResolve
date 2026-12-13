@@ -116,7 +116,7 @@ def read_snapshot(store, actor, session_id, grants):
                      "options": {key: value for key, value in line.get("options", {}).items()
                                  if key in {"color", "size", "material", "storage", "resolution",
                                             "zoom", "capacity", "connectivity", "model", "screen size",
-                                            "battery life", "type", "RAM", "ram", "brand"}
+                                            "battery life", "type", "RAM", "ram", "brand", "bundle"}
                                  and isinstance(value, str)}}
                     for line in json.loads(item["payload"])["items"]
                 ]
@@ -175,6 +175,8 @@ class PostgresSessionManager(SessionManager):
             registry.close_incomplete(unstarted=not started)
 
     async def create(self, mode, language, *, profile, principal, registry):
+        if market.CN and language != "zh":
+            raise HTTPException(422, "cn-v1 仅支持中文会话")
         session_id = uuid4().hex
         # This value is only the registry's logical identity. There are no per-session files.
         registry.register(principal, session_id, UUID(hex=session_id), profile=profile, mode=mode,
