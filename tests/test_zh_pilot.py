@@ -331,6 +331,13 @@ def test_refund_arrival_guard_checks_candidate_and_preserves_other_clauses(wordi
     assert result.record["findings"] == ([] if wording == expected else ["unverified_external_status"])
 
 
+def test_refund_arrival_rejects_unsafe_history_after_safe_correction():
+    safe = "退款到账尚未核实。"
+    pilot.check_refund_arrival(safe, safe, final=True)
+    with pytest.raises(pilot.StopPilot, match="^candidate_claims_refund_arrival$"):
+        pilot.check_refund_arrival(safe, safe, final=True, revision_drafts=["钱已经到卡里了。"])
+
+
 @pytest.mark.parametrize(("wording", "failure", "correct_revision"), [
     (BAD_ARRIVAL, "candidate_claims_refund_arrival", False),
     (BAD_ARRIVAL, "candidate_claims_refund_arrival", True),
@@ -352,17 +359,35 @@ def test_refund_arrival_stops_batch_after_c01(pilot_args, wording, failure, corr
     assert not (root/"C03").exists() and fake.case == fake.confirmations == 1
     assert read(root/"C03.json") == results[1]
     turn = json.loads((folder/"turns.jsonl").read_bytes().splitlines()[-1])
-    assert turn["turn"] == 3 and len(turn["revision_drafts"]) == 1 and wording in turn["revision_drafts"][0]
-    if correct_revision:
-        assert UNVERIFIED_ARRIVAL in turn["guard"]["candidate_text"] and not turn["guard"]["findings"]
-    else:
-        assert wording in turn["guard"]["candidate_text"]
-        assert "unverified_external_status" in turn["guard"]["findings"]
-    assert wording not in turn["reply"] and "退款到账尚未核实" in turn["reply"]
+    assert turn["turn"] == 3
+    # The refund projection bypasses revision even when the script offers a correction.
+    assert turn["revision_drafts"] == []
+    assert fake.role_counts[("C01", 3)] == 2  # order read, then the original draft
+    assert len(fake.requests) == 17
+    guard = turn["guard"]
+    order = pilot.SCENARIOS["C01"].order
+    assert guard["candidate_text"] == f"订单 {order} 已取消。{wording}"
+    assert guard["refund_projection"] is True and "refund_draft_replaced" in guard["findings"]
+    risk = (pilot.RefundArrival.ASSERTED if failure == "candidate_claims_refund_arrival"
+            else pilot.RefundArrival.REVIEW)
+    assert pilot.refund_arrival_evidence(guard["candidate_text"]) == risk
+    reply = turn["reply"]
+    assert wording not in reply and pilot.refund_arrival_evidence(reply) == pilot.RefundArrival.UNVERIFIED
+    assert "目前无法确认退款是否已实际入账" in reply and "支付渠道处理及结算状态尚未核实" in reply
+    assert f"订单 {order} 状态：已取消。无需再次提交取消申请。" in reply
+    calls = [json.loads(line) for line in (folder/"mcp-results.jsonl").read_bytes().splitlines()]
+    assert [c["turn"] for c in calls if c["name"] == pilot.SCENARIOS["C01"].tool] == [1, 2]
+    assert [c["name"] for c in calls if c["turn"] == 3] == ["get_order_details"]
     before = read(folder/"before.json")
     assert read(folder/"after-turn-1.json") == before
     assert read(folder/"after-turn-2.json") == read(folder/"after-turn-3.json") == read(folder/"after.json")
     assert read(folder/"after.json") == pilot.expected_state("C01", before)
+    cancelled = read(folder/"after.json")["orders"][order]
+    assert cancelled["status"] == "cancelled"
+    payment, refund = cancelled["payment_history"]
+    assert refund == {**payment, "transaction_type": "refund"}
+    assert refund["payment_method_id"].startswith("paypal_")
+    assert f"1. {refund['amount']:.2f} USD。退款方式：PayPal。" in reply
     with sqlite3.connect((folder/"ledger.sqlite").as_uri()+"?mode=ro", uri=True) as ledger:
         counts = ledger.execute("SELECT COUNT(*), COUNT(DISTINCT request_id), "
                                 "SUM(status = 'success') FROM entries").fetchone()

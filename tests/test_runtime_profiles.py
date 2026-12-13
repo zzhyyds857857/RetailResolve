@@ -326,7 +326,19 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert lite_response.status_code == 200, lite_response.text
         lite = time.monotonic() - started
         assert not manager.resources._workers and not warmups
-        assert client.delete("/api/web/sessions/" + lite_response.json()["id"]).status_code == 200
+        def archive_active(session_id):
+            url = "/api/web/sessions/" + session_id
+            current = manager.get(session_id)
+            retired = client.delete(url)
+            assert retired.status_code == 409
+            assert retired.json()["detail"] == "SESSION_DELETE_RETIRED"
+            assert manager.get(session_id) is current
+            archived = client.post(url + "/archive")
+            assert archived.status_code == 200
+            assert archived.json()["closed"] == session_id
+            assert session_id not in manager.sessions and current.owner.done()
+
+        archive_active(lite_response.json()["id"])
         started = time.monotonic()
         first_response = client.post("/api/web/sessions", json={})
         assert first_response.status_code == 200, first_response.text
@@ -424,7 +436,14 @@ def test_full_web_real_local_resources_and_scripted_return(tmp_path, monkeypatch
         assert client.get(f"/api/web/sessions/{a.id}/db").status_code == 401
         assert client.get(f"/api/web/replays/recorded/{a.id}").status_code == 401
         client.headers["Authorization"] = token
-        assert client.delete(f"/api/web/sessions/{a.id}").status_code == 200
+        history_url = f"/api/web/sessions/{a.id}/history"
+        history = client.get(history_url).json()["items"]
+        assert len(history) == len(messages)
+        archive_active(a.id)
+        restored = client.get(history_url)
+        assert restored.status_code == 200
+        assert restored.json()["items"] == history and restored.json()["state"] == "readonly"
+        assert a.id not in manager.sessions
         assert all(proc.poll() is None for proc in processes)
         scripted_b.begin(1)
         assert "knowledge" in send(client, b.id, messages[0])[0]["capabilities_used"]

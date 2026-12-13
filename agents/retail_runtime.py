@@ -6,6 +6,7 @@ Chroma 集合、仅含冻结证据的知识集合、受预算账本约束的客�
 """
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import asyncio
 import hashlib
 import json
@@ -842,6 +843,9 @@ def _knowledge_material(config, use_v2):
     corpus_sha = None
     if use_v2:
         knowledge_rows, corpus_sha = load_v2_corpus()
+        if market.CN:
+            from mcp_tools.model_knowledge import corpus
+            knowledge_rows, corpus_sha = corpus(knowledge_rows)
     elif config.enable_knowledge:
         knowledge_sha = _sha256_file(config.knowledge_path)
         if knowledge_sha != EXPECTED_KNOWLEDGE_SHA256:
@@ -963,9 +967,10 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             raise RuntimeError(f"{label}文件不存在: {path}")
 
     policy_sha = _sha256_file(config.policy_path)
-    if policy_sha != EXPECTED_POLICY_SHA256:
+    expected_policy = market.POLICY if market.CN else EXPECTED_POLICY_SHA256
+    if policy_sha != expected_policy:
         raise RuntimeError(
-            f"固定政策哈希不一致: {policy_sha} != {EXPECTED_POLICY_SHA256}"
+            f"固定政策哈希不一致: {policy_sha} != {expected_policy}"
         )
     material = _knowledge_material(config, use_v2) if public_knowledge is None else None
 
@@ -1157,7 +1162,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             policy_text=policy_text,
             policy_source=(
                 f"{config.policy_path} "
-                f"sha256={EXPECTED_POLICY_SHA256}"
+                f"sha256={expected_policy}"
             ),
             max_tokens=config.max_tokens,
             language=language,

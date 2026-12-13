@@ -363,6 +363,12 @@ class RetailGeneralAgent(RetailRoleMixin, BaseAgent):
 class RetailTechnicalAgent(RetailRoleMixin, BaseAgent):
     """商品资料角色：只读商品目录与计算，不接触账户和退货写入。"""
 
+    @staticmethod
+    async def public_support(client, model, context, selection):
+        from agents.public_pairing import model_answer
+        text = await model_answer(client, model, context, *selection)
+        return AgentResponse(agent_type=AgentType.TECHNICAL, content=text, success=True, latency_ms=0.0)
+
     agent_type = AgentType.TECHNICAL
     retail_allowed_tools = RETAIL_PUBLIC_PRODUCT_TOOLS
     profile = AgentProfile(

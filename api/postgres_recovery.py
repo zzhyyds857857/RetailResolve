@@ -1,5 +1,6 @@
 """Validate the PostgreSQL checkpoint against its durable turn and publication."""
 
+from mcp_tools import retail_market as market
 from contextlib import closing
 import json
 
@@ -53,7 +54,7 @@ def _verify_pending(connection, store, actor, session_id, pending):
             origin = _publication(connection, actor, session_id, item["displayed_turn"])
             expected = {
                 "op_id": item["op_id"], "kind": item["kind"], "order_id": item["order_id"] or None,
-                "amount_cents": item["amount_cents"], "currency": "USD",
+                "amount_cents": item["amount_cents"], "currency": market.CURRENCY,
                 "display_text": clean_customer_text(item["display_text"]),
             }
             if expected not in origin["previews"] or expected["display_text"] not in origin["reply"]:

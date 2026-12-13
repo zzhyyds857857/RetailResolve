@@ -1,6 +1,7 @@
 """Web publication records stored in the original RetailStore transaction."""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import json
 import sqlite3
 import time
@@ -70,7 +71,7 @@ def _publication_payload(row: sqlite3.Row) -> dict:
     for preview in payload["previews"]:
         if (not isinstance(preview, dict) or set(preview) != _PREVIEW_FIELDS
                 or any(not isinstance(preview[key], str) for key in ("op_id", "kind", "display_text"))
-                or preview["currency"] != "USD"
+                or preview["currency"] != market.CURRENCY
                 or (preview["order_id"] is not None and not isinstance(preview["order_id"], str))
                 or (preview["amount_cents"] is not None and type(preview["amount_cents"]) is not int)):
             raise DomainError("Invalid customer preview")
@@ -109,7 +110,7 @@ def record_publication(conn: sqlite3.Connection, actor: str, session_id: str, tu
         if row is None or row["display_text"] not in reply:
             raise DomainError("The customer reply lacks its original displayed preview")
         selected.append({"op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
-                         "amount_cents": row["amount_cents"], "currency": "USD",
+                         "amount_cents": row["amount_cents"], "currency": market.CURRENCY,
                          "display_text": clean_customer_text(row["display_text"])})
 
     unknown = "unknown_action_result" in guard.get("findings", ())

@@ -1,6 +1,7 @@
 """以本轮业务事实约束有限高风险表述，不执行工具或重试交易。"""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import re
 import time
 import hashlib
@@ -287,10 +288,57 @@ _NON_USD_AMOUNT = re.compile(
 )
 
 
+_FOREIGN_CURRENCY = re.compile(
+    r"美元|美金|美刀|欧元|港元|港币|英镑|日元|日币|韩元|加元|澳元|新加坡元|[$＄€£₩]"
+    r"|(?<![a-z])(?:USD|EUR|GBP|HKD|JPY|KRW|CAD|AUD|SGD)(?![a-z])", re.I,
+)
+_QUOTE_NUMBER = r"[\d零〇一二两三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾佰仟]"
+_PRICE_LABEL = r"(?:订单价|价格|单价|售价|报价|成交价|定价|价钱|卖价|price)"
+_PRICE_CLAIM = re.compile(
+    rf"{_PRICE_LABEL}.*?{_QUOTE_NUMBER}|{_QUOTE_NUMBER}\s*(?:元(?!素)|块钱?|人民币|CNY|RMB)"
+    rf"|(?:人民币|CNY|RMB|[¥￥])\s*[+-]?\s*{_QUOTE_NUMBER}", re.I,
+)
+# Accept a single order/item pair and one explicit CNY amount. Reject extra
+# claims instead of trusting a coincidental ID or another item's matching price.
+_PRICE_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+_CNY_ITEM_PRICE = re.compile(
+    r"(?:订单号?\s*[:：]?\s*)?(?P<order>#?W\d+)[\s,，、]+"
+    r"(?:(?:商品(?:编号|ID)?|item_id)\s*[:：]?\s*)?(?P<item>\d+)[\s,，、]+"
+    rf"{_PRICE_LABEL}\s*(?:是|为|[:：])?\s*"
+    rf"(?:(?:[¥￥]|人民币|CNY|RMB)\s*(?P<prefix>{_PRICE_NUMBER})"
+    rf"|(?P<suffix>{_PRICE_NUMBER})\s*(?:元|人民币|CNY|RMB))[。.]?", re.I,
+)
+
+
+def _verified_cny_price(line, orders):
+    match = _CNY_ITEM_PRICE.fullmatch(line.strip())
+    if not match:
+        return False
+    order = orders.get(_order_id(match["order"])) or {}
+    if order.get("currency") != "CNY":
+        return False
+    items = [item for item in order.get("items", []) if str(item.get("item_id")) == match["item"]]
+    if len(items) != 1 or type(items[0].get("price")) not in (int, float, Decimal):
+        return False
+    price = Decimal(str(items[0]["price"]))
+    claimed = Decimal((match["prefix"] or match["suffix"]).replace(",", ""))
+    return price.is_finite() and price == claimed
+
+
 def _repair_currency(text, orders, english, findings):
     """Only re-render a uniquely identified order line item at its observed price."""
     lines = []
     for line in text.splitlines(keepends=True):
+        if market.CN:
+            if _FOREIGN_CURRENCY.search(line):
+                findings.append("foreign_currency")
+                lines.append("此沙箱只使用人民币，请以订单记录为准。\n")
+            elif _PRICE_CLAIM.search(line) and not _verified_cny_price(line, orders):
+                findings.append("unverified_cny_amount")
+                lines.append("金额请以订单详情或正式预览为准。\n")
+            else:
+                lines.append(line)
+            continue
         matches = list(_NON_USD_AMOUNT.finditer(line))
         if not matches:
             lines.append(line)

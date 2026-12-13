@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import asyncio
 import json
 import logging
@@ -107,6 +108,7 @@ class RetailMCPClient:
                        RETAIL_EXISTING_WEB_SESSION=self._existing_database.session_id,
                        RETAIL_EXISTING_WEB_STORAGE=self._existing_database.storage_id)
         if self._postgres_dsn is not None:
+            env["RETAIL_DATASET"] = market.DATASET
             env["RETAIL_POSTGRES_MCP_DSN"] = self._postgres_dsn
         return env
 

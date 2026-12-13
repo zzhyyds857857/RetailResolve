@@ -1,5 +1,6 @@
 """Apply product migrations and seed an empty database explicitly before Web startup."""
 
+from mcp_tools import retail_market as market
 import argparse
 import asyncio
 from getpass import getpass
@@ -19,8 +20,9 @@ from mcp_tools.retail_store import EXPECTED_SEED_SHA256, SCHEMA_VERSION, _sha256
 async def initialize(dsn, seed_path):
     seed_path = Path(seed_path)
     seed_hash = _sha256_file(seed_path)
-    if seed_hash != EXPECTED_SEED_SHA256:
+    if seed_hash != (market.SEED if market.CN else EXPECTED_SEED_SHA256):
         raise ValueError("PostgreSQL initialization requires the pinned synthetic retail seed")
+    market.verify({**market.META, "seed_sha256": seed_hash}, seed_path)
     migrations = Path(__file__).resolve().parents[1] / "mcp_tools" / "postgres_migrations"
     # A dedicated connection serializes migrations, the seed and the official Saver setup.
     with connect(dsn, autocommit=True) as lock:
@@ -41,6 +43,8 @@ async def initialize(dsn, seed_path):
                         lock.execute("INSERT INTO retail.schema_migrations VALUES (%s)", (version,))
             with pool_for(dsn) as pool, transaction(pool) as connection:
                 current = dict(connection.execute("SELECT key,value FROM meta"))
+                if current:
+                    market.verify(current, seed_path)
                 if not current:
                     if connection.execute(
                         "SELECT EXISTS(SELECT 1 FROM users UNION ALL SELECT 1 FROM orders UNION ALL SELECT 1 FROM products)"

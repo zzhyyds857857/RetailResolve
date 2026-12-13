@@ -168,7 +168,13 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                     plan = replace(plan, required=requirements(req.retail_policy_topic, pairing=pairing),
                                    action="retrieve" if plan.action == "business_tool" else plan.action)
 
+            from mcp_tools import retail_market
+            from mcp_tools.model_knowledge import match
+            allowed = {r["evidence_id"] for r in match(req.message)} if retail_market.CN else set()
+
             def applicable(_req, item):
+                if allowed or item.get("scope") == "model_support":
+                    return item.get("evidence_id") in allowed and not item.get("degraded")
                 if not retail_v2_evidence_applicable(item, pairing, products_only):
                     return False
                 if plan is None:

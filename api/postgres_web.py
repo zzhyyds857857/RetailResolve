@@ -1,5 +1,6 @@
 """PostgreSQL Web entry with per-instance executors and independently readable sessions."""
 
+from mcp_tools import retail_market as market
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 from dataclasses import dataclass, field, replace
 import asyncio
@@ -109,12 +110,13 @@ def read_snapshot(store, actor, session_id, grants):
             for item in connection.execute("SELECT order_id,status,payload FROM orders WHERE user_id=? ORDER BY order_id",
                                            (customer,)):
                 order = project_business("orders", dict(item))
+                order["currency"] = market.CURRENCY
                 order["items"] = [
                     {"name": line["name"], "price": line["price"],
                      "options": {key: value for key, value in line.get("options", {}).items()
                                  if key in {"color", "size", "material", "storage", "resolution",
                                             "zoom", "capacity", "connectivity", "model", "screen size",
-                                            "battery life", "type", "RAM", "ram", "brand"}
+                                            "battery life", "type", "RAM", "ram", "brand", "bundle"}
                                  and isinstance(value, str)}}
                     for line in json.loads(item["payload"])["items"]
                 ]
@@ -173,10 +175,12 @@ class PostgresSessionManager(SessionManager):
             registry.close_incomplete(unstarted=not started)
 
     async def create(self, mode, language, *, profile, principal, registry):
+        if market.CN and language != "zh":
+            raise HTTPException(422, "cn-v1 仅支持中文会话")
         session_id = uuid4().hex
         # This value is only the registry's logical identity. There are no per-session files.
         registry.register(principal, session_id, UUID(hex=session_id), profile=profile, mode=mode,
-                          language=language, fingerprint="postgres-product-v1", thread_id=uuid4().hex)
+                          language=language, fingerprint=market.RECIPE, thread_id=uuid4().hex)
         return WebSession(session_id, mode, language, self.root, None, principal.business_actor, session_id,
                           snapshot={"bound_user": None, "business": {"users": {}, "orders": {}, "products": {}},
                                     "state": {"pending_actions": {}}})
@@ -224,13 +228,13 @@ class PostgresSessionManager(SessionManager):
         runtime = None
         session = None
         try:
-            if registration.recipe_fingerprint != "postgres-product-v1":
+            if registration.recipe_fingerprint != market.RECIPE:
                 raise EvidenceError("Unknown PostgreSQL product session recipe")
             config = web_runtime_config(self.root, access.agent_mode, access.language, profile=access.runtime_profile,
                                         session_id=session_id)
             config = replace(config, postgres=replace(self.storage, session_id=session_id, thread_id=registration.thread_id),
-                             memory_key_prefix=f"retail:pg:{principal.account_id}:{session_id}:",
-                             memory_collection_suffix="_pg", mcp_stderr_log=None)
+                             memory_key_prefix=f"retail:{market.DATASET if market.CN else 'pg'}:{principal.account_id}:{session_id}:",
+                             memory_collection_suffix="_cn_v1" if market.CN else "_pg", mcp_stderr_log=None)
             runtime = await start_product_runtime(config, self.resources)
             snapshot = await self._verify_anchor(runtime, registration, principal.business_actor, registry)
             candidate = ProductSession(
@@ -357,6 +361,12 @@ def create_app():
         async with AsyncExitStack() as stack:
             business = stack.enter_context(pool_for(dsn))
             budget = stack.enter_context(pool_for(dsn, ledger=True))
+            from api.web_console import asset_paths
+            seed, policy = asset_paths()
+            with closing(RetailPostgresConnection(business)) as conn:
+                market.verify(dict(conn.execute("SELECT key,value FROM meta")), seed, policy)
+            if market.CN and os.getenv("RETAIL_LANGUAGE", "zh") != "zh":
+                raise ValueError("cn-v1 requires zh")
             app.state.auth = PostgresAuth(business)
             await asyncio.to_thread(app.state.auth.initialize)
             saver = None

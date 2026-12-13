@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 import inspect
 import json
 import logging
@@ -86,6 +87,9 @@ def _build_server() -> Tuple[
         from mcp_tools.postgres_retail_store import PostgresRetailStore
 
         store = PostgresRetailStore(pool_for(postgres_dsn, size=3), seed_path, language=language)
+        from contextlib import closing
+        with closing(store._connect()) as conn:
+            market.verify(dict(conn.execute("SELECT key,value FROM meta")), seed_path)
     else:
         store = RetailStore(db_path, seed_path, language=language, existing_database=existing_database)
     specs = retail_tools(store, None, language=language)

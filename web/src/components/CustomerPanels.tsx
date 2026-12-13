@@ -45,11 +45,12 @@ export function Order({
         </div>
         <p>{statusLabel(orders[current].status, t)}</p>
       </div>
+      {orders[current].currency === "CNY" && <small>人民币沙箱 · 支付与退款均为模拟记录</small>}
       {orders[current].items?.map((item: {name: string; price: number; options: Record<string,string>}, i: number) => (
         <div className="product-line" key={i}>
           <b>{productName(item.name)} × 1</b>
           <p className="sub">{Object.values(item.options).join(" · ")}</p>
-          {typeof item.price === "number" && <span>{item.price.toFixed(2)} USD</span>}
+          {typeof item.price === "number" && <span>{item.price.toFixed(2)} {orders[current].currency}</span>}
         </div>
       ))}
       <b>售后进度</b>

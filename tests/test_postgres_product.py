@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 
 from test_web_recovery_e2e import ORDER, PASSWORD, login, turn, web_process
+from mcp_tools.retail_market import CN
 
 
 pytestmark = pytest.mark.skipif(
@@ -43,7 +44,9 @@ def postgres():
             with pool_for(dsn) as pool:
                 auth = PostgresAuth(pool)
                 auth.create_account("postgres-a", PASSWORD, "customer", [owner])
-                auth.create_account("postgres-b", PASSWORD, "customer", ["sofia_li_9219"])
+                return_owner = json.loads(SEED_PATH.read_text(encoding="utf-8"))["orders"]["#W1341845"]["user_id"]
+                auth.create_account("postgres-return", PASSWORD, "customer", [return_owner])
+                auth.create_account("postgres-b", PASSWORD, "customer", ["xue_li_9219" if CN else "sofia_li_9219"])
             with connect(dsn, autocommit=True) as connection:
                 connection.execute("SET search_path TO retail,public")
                 yield dsn, connection
@@ -75,8 +78,8 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
             assert a != b
             assert order_state(read_a, a) == order_state(read_a, b)
             item, = order_state(read_a, a)["items"]
-            assert item["name"] == "Office Chair" and item["price"] == 544.29
-            assert item["options"]["color"] == "red" and set(item) == {"name", "options", "price"}
+            assert (item["name"], item["price"]) == (("办公椅", 3810.03) if CN else ("Office Chair", 544.29))
+            assert item["options"]["color"] == ("红色" if CN else "red") and set(item) == {"name", "options", "price"}
             assert order_state(read_b, foreign) is None
             assert read_b.get(a + "/db").status_code == 404
             assert read_b.post(a + "/turns", json={"message": request}).status_code == 404
@@ -90,6 +93,8 @@ def test_postgres_product_shared_orders_and_restart(tmp_path, postgres):
                 with closing(login(executor, "postgres-a")) as client:
                     original = turn(client, a, request)
                     [preview] = original["previews"]
+                    assert preview["currency"] == ("CNY" if CN else "USD")
+                    assert preview["amount_cents"] == (381003 if CN else 54429)
                     op_id = preview["op_id"]
                     inbox = {item["id"]: item for item in read_a.get("/sessions").json()["items"]}
                     summary = inbox[a.split("/")[-1]]
@@ -427,7 +432,9 @@ def test_refund_followup_after_cancel(tmp_path, postgres):
         url = create_session(client)
         [preview] = turn(client, url, ask)["previews"]
         turn(client, url, confirm)
-        reply = turn(client, url, followup)
+        reply = turn(client, url, f"{ORDER} 退款呢？" if CN else followup)
+        if CN:
+            assert "3810.03 CNY" in reply["reply"] and "PayPal" in reply["reply"]
         assert reply["business_turn"] == 3 and not reply["previews"]
         assert client.get(url + "/history").json()["items"][-1] == reply
         assert db.execute("SELECT op_id FROM action_operations").fetchall() == [(preview["op_id"],)]
@@ -558,3 +565,93 @@ def test_public_support_restart(tmp_path, postgres):
         after = record()
         assert after["feedback"][-1]["kind"] == "unresolved"
         assert {step["step_id"] for step in after["taken_steps"]} == {"PAIR-01", "PAIR-02", "PAIR-03"}
+
+
+@pytest.mark.skipif(not CN, reason="requires independent cn-v1 synthetic seed")
+@pytest.mark.parametrize("index", [1, 2])
+def test_cn_exchange(tmp_path, postgres, index):
+    dsn, db = postgres
+    oid = f"#W980000{index}"
+    request = f"请给订单 {oid} 办理换货，换成模拟组合 " + ("A" if index == 1 else "B")
+    with web_process(tmp_path, f"exchange-preview{index}", postgres_dsn=dsn) as (base, _):
+        with closing(login(base, "postgres-b")) as client:
+            url = create_session(client)
+            preview, = turn(client, url, request)["previews"]
+            assert preview["currency"] == "CNY" and "美元" not in preview["display_text"]
+    with web_process(tmp_path, f"exchange-confirm{index}", postgres_dsn=dsn) as (base, _):
+        with closing(login(base, "postgres-b")) as client:
+            turn(client, url, "确认按上述详情换货。")
+            order = json.loads(db.execute("SELECT payload FROM orders WHERE order_id=%s", (oid,)).fetchone()[0])
+            assert order["exchange_price_difference"] == (30 if index == 1 else -20)
+
+
+@pytest.mark.skipif(not CN or not os.getenv("RETAIL_CN_FULL_TEST"), reason="requires cn-v1 Full resources")
+def test_cn_full_case(tmp_path, postgres):
+    dsn, db = postgres
+    with web_process(tmp_path, "cn-demo", profile="full", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        session = client.post("/sessions", json={"mode": "multi", "language": "zh", "profile": "full"})
+        assert session.status_code == 200, session.text
+        url = "/sessions/" + session.json()["id"]
+
+        def case():
+            row = db.execute("SELECT payload_json FROM retail_support_state WHERE conv_id=%s",
+                             (url.split("/")[-1],)).fetchone()
+            return json.loads(row[0])["model_case"]
+
+        stream = send(client, url, "pair", "请问我的 AirPods 4 蓝牙连不上怎么办？")
+        assert "text_delta" in stream.text, stream.text[-500:]
+        assert len(case()["suggested"]) == 2 and not case()["taken"]
+        turn(client, url, "都试过了，还是连不上。")
+        assert len(case()["taken"]) == 2 and len(case()["suggested"]) == 3
+        assert case()["feedback"] == "unresolved"
+        preview, = turn(client, url, "请退回订单 #W9800000 中的 AirPods 4，退回原信用卡。")["previews"]
+        assert preview["currency"] == "CNY" and preview["amount_cents"] == 89900
+        assert (tmp_path / "technical-context").exists()
+        turn(client, url, "确认按已展示的详情提交退货。")
+        assert db.execute("SELECT status FROM orders WHERE order_id='#W9800000'").fetchone()[0] == "return requested"
+        saved = case()
+    with web_process(tmp_path, "cn-demo", profile="full", postgres_dsn=dsn) as (base, _), \
+            closing(login(base, "postgres-b")) as client:
+        assert client.post(url + "/open").status_code == 200
+        assert case() == saved and len(client.get(url + "/history").json()["items"]) == 4
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+@pytest.mark.parametrize("variant", [False, True])
+def test_business_followup_postgres(tmp_path, postgres, cancel, variant):
+    from test_web_recovery_e2e import FOLLOW_CANCEL, FOLLOW_RETURN
+
+    dsn, db = postgres
+    account = "postgres-a" if cancel else "postgres-return"
+    phase = "follow-cancel" if cancel else "follow-return"
+    oid = ORDER if cancel else "#W1341845"
+    confirm = "确认取消订单 #W8770097。" if cancel else "确认提交订单 #W1341845 的灯泡退货申请，退回原卡。"
+    message = "刚才的取消还要再执行一次吗？请查最终状态和退款情况。" if cancel else "请查申请状态，钱到账了吗？"
+    if variant:
+        message = "刚才取消成功了吗？退款到账了吗？" if cancel else "退货申请状态如何？钱到账了吗？"
+    with web_process(tmp_path, phase, postgres_dsn=dsn) as (base, _), closing(login(base, account)) as client:
+        url = create_session(client)
+        first = turn(client, url, FOLLOW_CANCEL if cancel else FOLLOW_RETURN)
+        assert len(first["previews"]) == 1, first["reply"]
+        turn(client, url, confirm)
+        result = turn(client, url, message)
+        reply = result["reply"]
+        assert not result["previews"] and oid in reply, reply
+        assert "无法确认退款是否已实际入账" in reply
+        status, = db.execute("SELECT status FROM orders WHERE order_id=%s", (oid,)).fetchone()
+        if cancel:
+            assert status == "cancelled" and "已取消" in reply
+            assert ("无需再次" in reply) == (not variant)
+            assert ("3810.03 CNY" if CN else "544.29 USD") in reply and "PayPal" in reply
+            amount = "30元" if CN else "30美元"
+            correction = turn(client, url, f"{oid} 退款金额是{amount}，请查退款记录。")
+            assert "并非 30.00" in correction["reply"], correction
+            for question in ("退款呢？", "钱退回来了吗？", "刚才那笔退款怎么样了？", "退款退到哪里了？",
+                             "#W8770097 退款呢？"):
+                assert oid in turn(client, url, question)["reply"]
+            assert oid not in turn(client, url, "#W1341845 和 #W8770097 的退款状态？")["reply"]
+            assert "PayPal" not in turn(client, url, "#W1341845 退款呢？")["reply"]
+        else:
+            assert status == "return requested" and "已申请退货" in reply and "未查到" in reply
+        assert db.execute("SELECT count(*) FROM action_operations").fetchone() == (1,)

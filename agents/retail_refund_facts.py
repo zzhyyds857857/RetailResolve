@@ -1,6 +1,7 @@
 """Project recorded refund facts and render them without using the model draft."""
 from __future__ import annotations
 
+from mcp_tools import retail_market as market
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
@@ -26,6 +27,19 @@ _ESTIMATE = re.compile(
     r"\b(?:estimate(?:d)?|preview|if|would)\b", re.I,
 )
 _RECORDED_LOOKUP = re.compile(r"已登记|已记录|退款记录|已到账|实际到账|\brecord(?:ed|s)?\b", re.I)
+_REPEAT_CANCEL = re.compile(
+    r"(?:刚才的?)?取消(?:申请)?(?:还)?(?:要|需要)再(?:执行|提交)一次吗"
+    r"|(?:是否)?(?:还)?需要(?:重新|再次)提交取消(?:申请)?(?:吗)?"
+)
+_BUSINESS_STATUS = re.compile(
+    r"(?:请)?(?:查|查询|核实)?(?:一下)?(?:退货申请状态|申请状态|最终状态)"
+    r"(?:如何|怎么样了?)?"
+    r"|(?:订单|刚才)(?:现在)?取消(?:成功)?了吗"
+)
+_RECEIPT_QUERY = re.compile(
+    r"(?:请)?(?:查|查询|核实)?(?:一下)?"
+    r"(?:(?:钱|退款)(?:已经|已)?(?:到账|入账)了吗|退款(?:情况|进度|状态))"
+)
 _ORDER_STATUS_LOOKUP = re.compile(
     r"(?:订单|#W\d+).{0,20}(?:最终状态|当前状态|订单状态|的状态|是否已取消)"
     r"|订单状态|\border status\b"
@@ -84,19 +98,29 @@ class RefundQuery:
     follow_up: bool
     include_order_status: bool = False
     claimed_cents: int | None = None
+    repeat_cancel: bool = False
+    status_only: bool = False
 
 
 def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
     if len(targets) > 1 or _NEW_TARGET.search(text):
         return None
     text = _ORDER.sub(" ", _CONTACT.sub(" ", text))
+    if market.CN:
+        if re.search(r"美元|美金|\$|USD|日元|欧元|加元|澳元", text, re.I):
+            return None
+        # Keep an explicit unit for the one-unit check below. Never infer currency from a bare number.
+        unit = r"(?:人民币|CNY|RMB|[¥￥])(?=\s*\d)|(?<=\d)\s*(?:人民币|CNY|RMB|元)"
+        if len(re.findall(unit, text, re.I)) != 1:
+            return None
+        text = re.sub(unit, "", text, flags=re.I)
     if _CLAIM_SCOPE.search(text) or _ESTIMATE.search(text):
         return None
     numeric_parts = [part.strip() for part in _CLAIM_PARTS.split(text) if re.search(r"\d", part)]
     if len(numeric_parts) != 1:
         return None
     match = _AMOUNT_CLAIM.fullmatch(numeric_parts[0])
-    if not match or bool(match["prefix"]) == bool(match["suffix"]):
+    if not match or (not market.CN and bool(match["prefix"]) == bool(match["suffix"])):
         return None
     return _recorded_cents(match["amount"].replace(",", ""), exact=True)
 
@@ -106,11 +130,24 @@ def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> 
     text = unicodedata.normalize("NFKC", message).strip()
     if re.fullmatch(r"退款金额(?:应该|应当|应)是\s*\d+(?:\.\d+)?\s*(?:美元|元|USD)?[。!]*", text, re.I):
         return None
+    # Only inherit an implicit target when every clause is a read-only question.
+    # The service still resolves ownership, competing goals and pending actions.
+    clauses = [part.strip() for part in re.split(r"[,。?!;和]+", text) if part.strip()]
+    if clauses and all(_REPEAT_CANCEL.fullmatch(part) or _BUSINESS_STATUS.fullmatch(part)
+                       or _RECEIPT_QUERY.fullmatch(part) for part in clauses):
+        repeat = any(_REPEAT_CANCEL.fullmatch(part) for part in clauses)
+        status = repeat or any(_BUSINESS_STATUS.fullmatch(part) for part in clauses)
+        receipt = any(_RECEIPT_QUERY.fullmatch(part) for part in clauses)
+        return RefundQuery(frozenset(), follow_up=True, include_order_status=status,
+                           repeat_cancel=repeat, status_only=not receipt)
     if _SHORT_REFUND.fullmatch(text):
         ids = order_ids(text)
         return RefundQuery(frozenset(ids), follow_up=not ids)
     if _COLLOQUIAL_REFUND_RECEIPT.fullmatch(text):
         return RefundQuery(frozenset(), follow_up=True)
+    # Free-form clauses can include unrelated work. A focus can establish that
+    # this is an inquiry, but only an explicit reference or a prior refund
+    # exchange can carry it across those clauses.
     prior = bool(previous.get("refund_query_pending") or previous.get("refund_focus"))
     parts = _PARTS.split(text)
     inquiries = [part for part in parts if (
@@ -182,6 +219,9 @@ class RefundFact:
 
 def refund_facts(result: dict) -> tuple[RefundFact, ...] | None:
     history = result["order"].get("payment_history")
+    if market.CN and (result["order"].get("currency") != "CNY" or not isinstance(history, list)
+                      or any(not isinstance(row, dict) or row.get("currency") != "CNY" for row in history)):
+        return None
     if not isinstance(history, list) or any(not isinstance(row, dict) for row in history):
         return None
     methods = result.get("refund_payment_methods") or {}
@@ -228,10 +268,10 @@ class RefundPublication:
 
 
 def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
-    # The sandbox ledger is USD. A single matching charge and cancellation refund
+    # The order and both payment entries must use the same market. A single matching charge and cancellation refund
     # establishes the full-order scope without aggregating separate transactions.
     history = order["payment_history"]
-    if order.get("status") != "cancelled" or order.get("currency", "USD") != "USD" or len(history) != 2:
+    if order.get("status") != "cancelled" or order.get("currency", "USD") != market.CURRENCY or len(history) != 2:
         return None
     payment, refund = history
     if (payment.get("transaction_type"), refund.get("transaction_type")) != ("payment", "refund"):
@@ -239,7 +279,7 @@ def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
     method = payment.get("payment_method_id")
     if not isinstance(method, str) or not method or method != refund.get("payment_method_id"):
         return None
-    if any(row.get("currency", "USD") != "USD" for row in history):
+    if any(row.get("currency", "USD") != market.CURRENCY for row in history):
         return None
     if fact.cents and all(_recorded_cents(row.get("amount"), exact=True) == fact.cents for row in history):
         return fact.cents
@@ -248,7 +288,7 @@ def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
 
 def render_refund(
     *, bound: bool, target: str | None, result: dict | None, english: bool, include_order_status: bool = False,
-    claimed_cents: int | None = None,
+    claimed_cents: int | None = None, repeat_cancel: bool = False, status_only: bool = False,
 ) -> RefundPublication:
     if not bound or not target:
         details = []
@@ -266,6 +306,15 @@ def render_refund(
             "I could not verify that order under your account. Please check the order ID."
             if english else "目前无法核实该订单。请核对订单号。", needs_details=True,
         )
+    status = result["order"].get("status")
+    label = _ORDER_STATUS_LABELS.get(status)
+    summary = ""
+    if include_order_status and label:
+        summary = f"Order {target} status: {status}." if english else f"订单 {target} 状态：{label}。"
+        if repeat_cancel and status == "cancelled":
+            summary += " No need to cancel again." if english else "无需再次提交取消申请。"
+    if status_only:
+        return RefundPublication(summary or "暂时无法核实订单状态。", target)
     facts = refund_facts(result)
     unknown = ("We cannot confirm whether the refund has actually been credited."
                if english else "目前无法确认退款是否已实际入账。")
@@ -281,19 +330,17 @@ def render_refund(
         full_cents = (_full_refund_cents(result["order"], facts[0])
                       if claimed_cents is not None and len(facts) == 1 else None)
         for index, fact in enumerate(facts, 1):
-            amount = f"{Decimal(fact.cents) / 100:.2f} USD" if fact.cents is not None else (
+            amount = f"{Decimal(fact.cents) / 100:.2f} {market.CURRENCY}" if fact.cents is not None else (
                 "amount unverified" if english else "金额无法核实")
             if full_cents is not None and claimed_cents is not None and full_cents != claimed_cents:
                 claimed = f"{Decimal(claimed_cents) / 100:.2f}"
-                amount = (f"Local refund amount: {amount}, which differs from the {claimed} USD you reported"
-                          if english else f"本地退款登记金额为 {amount}，并非 {claimed} 美元")
+                amount = (f"Local refund amount: {amount}, which differs from the {claimed} {market.CURRENCY} you reported"
+                          if english else f"本地退款登记金额为 {amount}，并非 {claimed} {market.CURRENCY if market.CN else '美元'}")
             channel = _method_label(fact, english)
             details.append(f"{index}. {amount}. Refund method: {channel}."
                            if english else f"{index}. {amount}。退款方式：{channel}。")
         details.append("Payment channel processing and settlement are unverified."
                        if english else "支付渠道处理及结算状态尚未核实。")
-    status = result["order"].get("status")
-    if include_order_status and isinstance(status, str) and status in _ORDER_STATUS_LABELS:
-        details.insert(0, f"Order {target} status: {status}." if english
-                       else f"订单 {target} 状态：{_ORDER_STATUS_LABELS[status]}。")
+    if summary:
+        details.insert(0, summary)
     return RefundPublication("\n".join([unknown, *details]), target)

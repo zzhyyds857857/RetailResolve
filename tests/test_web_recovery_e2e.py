@@ -19,6 +19,11 @@ import httpx
 import pytest
 
 ORDER = "#W8770097"
+FOLLOW_CANCEL = "我是 ivan.santos3158@example.com。下错单了，请取消订单 #W8770097，先给我看详情。"
+FOLLOW_RETURN = "我是 yara.lee9368@example.com。订单 #W1341845 只退灯泡 6206533187，退到原卡，先看详情。"
+if os.getenv("RETAIL_DATASET") == "cn-v1":
+    FOLLOW_CANCEL = "你好。下错单了，请取消订单 #W8770097，先给我看详情。"
+    FOLLOW_RETURN = "你好。订单 #W1341845 只退灯泡 6206533187，退到原卡，先看详情。"
 PASSWORD = "offline-n04b-password"
 FAULTS = ("before-action", "after-action", "missing-mcp-result", "model-timeout")
 
@@ -42,17 +47,41 @@ def serve(fd, root, phase):
         ("find_user_id_by_name_zip", {"first_name": "Ivan", "last_name": "Santos", "zip_code": "75277"}),
         ("get_order_details", {"order_id": ORDER}), ("load_skill", {"name": cancel[0]}), cancel,
     ]
-    if phase.startswith("return-"):
+    cn = os.getenv("RETAIL_DATASET") == "cn-v1"
+    if cn:
+        preview_tools = preview_tools[1:]  # Already bound by the sole grant.
+    if phase == "follow-cancel":
+        request = FOLLOW_CANCEL
+        preview_tools = preview_tools[-3:]
+    if phase.startswith("return-") or phase in ("cn-demo", "follow-return"):
         order = json.loads(config.SEED_PATH.read_text())["orders"]["#W4689314"]
         request = "".join(web_console.SCENARIO_MESSAGES_ZH["return"][:2])
+        if phase == "follow-return":
+            order = json.loads(config.SEED_PATH.read_text())["orders"]["#W1341845"]
+            request = FOLLOW_RETURN
+        if phase == "cn-demo":
+            order = json.loads(config.SEED_PATH.read_text())["orders"]["#W9800000"]
+            request = "请退回订单 #W9800000 中的 AirPods 4，退回原信用卡。"
         cancel = ("return_delivered_order_items", {
             "order_id": order["order_id"], "item_ids": [order["items"][0]["item_id"]],
             "payment_method_id": order["payment_history"][0]["payment_method_id"],
         })
         preview_tools = [("get_order_details", {"order_id": order["order_id"]}),
                          ("load_skill", {"name": "return_delivered_order"}), cancel]
+    if phase.startswith("exchange-"):
+        index = int(phase[-1])
+        oid = f"#W980000{index}"
+        request = f"请给订单 {oid} 办理换货，换成模拟组合 " + ("A" if index == 1 else "B")
+        cancel = ("exchange_delivered_order_items", {
+            "order_id": oid, "item_ids": [str(9800000200 + index)],
+            "new_item_ids": [str(9800000200 + index * 101)], "payment_method_id": "credit_card_8105988",
+        })
+        preview_tools = [("get_order_details", {"order_id": oid}),
+                         ("load_skill", {"name": "exchange_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
-    if phase == "refund-followup":
+    if phase in ("cn-demo", "follow-cancel", "follow-return"):
+        scripted_tools = preview_tools + [None, cancel, None]
+    elif phase == "refund-followup":
         # One cancellation only. A refund inquiry has no second cancellation tool.
         scripted_tools = preview_tools + [None, cancel, None]
     elif phase == "hot-switch":
@@ -61,6 +90,8 @@ def serve(fd, root, phase):
         scripted_tools = preview_tools
     else:
         scripted_tools = confirm_tools if phase in {"confirm", "return-confirm"} or phase in FAULTS else []
+    if phase.startswith("exchange-"):
+        scripted_tools = preview_tools if "preview" in phase else confirm_tools
     start_stdio = stdio._create_platform_compatible_process
 
     async def track_stdio(*args, **kwargs):
@@ -99,13 +130,16 @@ def serve(fd, root, phase):
             if stage == "plan":
                 ops = {"add": [], "drop": [], "link": []}
                 latest = json.loads(kwargs["messages"][-1]["content"])["latest_customer_message"]
-                if phase == "preview" or (phase in {"hot-switch", "refund-followup"} and latest == request):
+                if phase == "preview" or (phase in {"hot-switch", "refund-followup", "follow-cancel"} and latest == request):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
-                if phase == "return-preview":
+                if phase.startswith("exchange-preview"):
+                    ops["add"] = [{"kind": "exchange", "order_id": oid, "quote": request,
+                                   "summary": "Exchange item"}]
+                if phase == "return-preview" or (phase in ("cn-demo", "follow-return") and latest == request):
                     ops["add"] = [{"kind": "return", "order_id": order["order_id"], "quote": request,
-                                   "summary": "Return digital camera"}]
+                                   "summary": "Return ordered item"}]
                 block = SimpleNamespace(type="text", text=json.dumps(ops, ensure_ascii=False))
             elif stage == "intent":
                 block = SimpleNamespace(type="text", text='{"intent":"refund","confidence":1}')
@@ -121,6 +155,12 @@ def serve(fd, root, phase):
                     block = SimpleNamespace(type="tool_use", name=name, input=inputs, id=f"n04b-{len(self.plan_tools)}")
             elif stage not in {"roles", "agent", "composer", "memory"}:
                 raise AssertionError(f"Unexpected model stage: {stage}")
+            if phase == "cn-demo" and stage == "roles" and "technical" in str(kwargs["messages"]):
+                (root / "technical-context").touch()
+            if block is None and phase == "follow-return":
+                block = SimpleNamespace(type="text", text="请核对订单 #W1341845 的退货详情。")
+            if block is None and phase == "cn-demo":
+                block = SimpleNamespace(type="text", text="请核对订单 #W9800000 的退货详情。")
             if block is None:
                 block = SimpleNamespace(type="text", text=f"\u8bf7\u67e5\u770b\u8ba2\u5355 {ORDER} \u7684\u5904\u7406\u7ed3\u679c\u3002")
             return SimpleNamespace(content=[block], stop_reason="tool_use" if block.type == "tool_use" else "end_turn",
@@ -249,6 +289,7 @@ def web_process(tmp_path, phase, *, expected_children=1, profile="lite", mode="m
         RETAIL_SEMANTIC_ROUTING="false",
     )
     if postgres_dsn:
+        env["RETAIL_DATASET"] = os.getenv("RETAIL_DATASET", "usd-v1")
         env["RETAIL_POSTGRES_DSN"] = postgres_dsn
         env["RETAIL_POSTGRES_EXECUTOR"] = "1" if executor else "0"
     if phase in {"config-rollback", "hot-switch"}:

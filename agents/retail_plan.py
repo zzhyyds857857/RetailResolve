@@ -182,6 +182,10 @@ def _quoted_order(quote: str, kind: str) -> str:
     )) or (
         kind == "return" and _ORDER_FIRST_RETURN.search(quote) and not _NEGATED_SCOPE.search(quote)
     )
+    if kind == "exchange" and re.fullmatch(
+        r"(?:请)?给订单\s*[#＃]?W\d+\s*办理换货(?:[，,]换成[\u4e00-\u9fffA-Za-z0-9 -]{1,24})?[。.]?", quote.strip(), re.I
+    ) and not _NEGATED_SCOPE.search(quote):
+        order_first = True
     if (order_first and len(orders) == 1
             and not (_COMPARISON.search(quote) or _ORDER_HISTORY.search(quote)
                      or _PLURAL_ORDERS.search(quote) or re.search(r"[?？]|[吗么呢]\s*(?:[。.!！]|$)", quote))):
