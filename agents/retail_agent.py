@@ -1036,6 +1036,10 @@ class RetailService:
             refund_reply = render_refund(bound=bool(current_bound_user), target=target,
                                          result=result, english=self.language == "en",
                                          include_order_status=query.include_order_status,
+                                         status_only=query.status_only,
+                                         repeat_cancel=query.repeat_cancel and not pending_after and not any(
+                                             g.get("status") in ("open", "awaiting_confirmation")
+                                             for g in (plan or {}).get("goals", [])),
                                          claimed_cents=query.claimed_cents)
         citation_reason = ""
         if request.retail_citation_guard is not None and refund_reply is None:

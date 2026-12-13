@@ -19,6 +19,11 @@ import httpx
 import pytest
 
 ORDER = "#W8770097"
+FOLLOW_CANCEL = "我是 ivan.santos3158@example.com。下错单了，请取消订单 #W8770097，先给我看详情。"
+FOLLOW_RETURN = "我是 yara.lee9368@example.com。订单 #W1341845 只退灯泡 6206533187，退到原卡，先看详情。"
+if os.getenv("RETAIL_DATASET") == "cn-v1":
+    FOLLOW_CANCEL = "你好。下错单了，请取消订单 #W8770097，先给我看详情。"
+    FOLLOW_RETURN = "你好。订单 #W1341845 只退灯泡 6206533187，退到原卡，先看详情。"
 PASSWORD = "offline-n04b-password"
 FAULTS = ("before-action", "after-action", "missing-mcp-result", "model-timeout")
 
@@ -45,9 +50,15 @@ def serve(fd, root, phase):
     cn = os.getenv("RETAIL_DATASET") == "cn-v1"
     if cn:
         preview_tools = preview_tools[1:]  # Already bound by the sole grant.
-    if phase.startswith("return-") or phase == "cn-demo":
+    if phase == "follow-cancel":
+        request = FOLLOW_CANCEL
+        preview_tools = preview_tools[-3:]
+    if phase.startswith("return-") or phase in ("cn-demo", "follow-return"):
         order = json.loads(config.SEED_PATH.read_text())["orders"]["#W4689314"]
         request = "".join(web_console.SCENARIO_MESSAGES_ZH["return"][:2])
+        if phase == "follow-return":
+            order = json.loads(config.SEED_PATH.read_text())["orders"]["#W1341845"]
+            request = FOLLOW_RETURN
         if phase == "cn-demo":
             order = json.loads(config.SEED_PATH.read_text())["orders"]["#W9800000"]
             request = "请退回订单 #W9800000 中的 AirPods 4，退回原信用卡。"
@@ -68,7 +79,7 @@ def serve(fd, root, phase):
         preview_tools = [("get_order_details", {"order_id": oid}),
                          ("load_skill", {"name": "exchange_delivered_order"}), cancel]
     confirm_tools = [cancel, None, cancel]
-    if phase == "cn-demo":
+    if phase in ("cn-demo", "follow-cancel", "follow-return"):
         scripted_tools = preview_tools + [None, cancel, None]
     elif phase == "refund-followup":
         # One cancellation only. A refund inquiry has no second cancellation tool.
@@ -119,14 +130,14 @@ def serve(fd, root, phase):
             if stage == "plan":
                 ops = {"add": [], "drop": [], "link": []}
                 latest = json.loads(kwargs["messages"][-1]["content"])["latest_customer_message"]
-                if phase == "preview" or (phase in {"hot-switch", "refund-followup"} and latest == request):
+                if phase == "preview" or (phase in {"hot-switch", "refund-followup", "follow-cancel"} and latest == request):
                     terms = request.split("\u3002")
                     ops["add"] = [{"kind": "cancel", "order_id": ORDER, "quote": terms[1] + "\u3002",
                                    "summary": f"Cancel {ORDER}"}]
                 if phase.startswith("exchange-preview"):
                     ops["add"] = [{"kind": "exchange", "order_id": oid, "quote": request,
                                    "summary": "Exchange item"}]
-                if phase == "return-preview" or (phase == "cn-demo" and latest == request):
+                if phase == "return-preview" or (phase in ("cn-demo", "follow-return") and latest == request):
                     ops["add"] = [{"kind": "return", "order_id": order["order_id"], "quote": request,
                                    "summary": "Return ordered item"}]
                 block = SimpleNamespace(type="text", text=json.dumps(ops, ensure_ascii=False))
@@ -146,6 +157,8 @@ def serve(fd, root, phase):
                 raise AssertionError(f"Unexpected model stage: {stage}")
             if phase == "cn-demo" and stage == "roles" and "technical" in str(kwargs["messages"]):
                 (root / "technical-context").touch()
+            if block is None and phase == "follow-return":
+                block = SimpleNamespace(type="text", text="请核对订单 #W1341845 的退货详情。")
             if block is None and phase == "cn-demo":
                 block = SimpleNamespace(type="text", text="请核对订单 #W9800000 的退货详情。")
             if block is None:

@@ -27,6 +27,14 @@ _ESTIMATE = re.compile(
     r"\b(?:estimate(?:d)?|preview|if|would)\b", re.I,
 )
 _RECORDED_LOOKUP = re.compile(r"已登记|已记录|退款记录|已到账|实际到账|\brecord(?:ed|s)?\b", re.I)
+_REPEAT_CANCEL = re.compile(
+    r"(?:刚才的?)?取消(?:申请)?(?:还)?(?:要|需要)再(?:执行|提交)一次吗"
+    r"|(?:是否)?(?:还)?需要(?:重新|再次)提交取消(?:申请)?(?:吗)?"
+)
+_BUSINESS_STATUS = re.compile(
+    r"(?:请)?(?:查|查询|核实)?(?:一下)?(?:退货申请状态|申请状态|最终状态)"
+    r"|(?:订单|刚才)(?:现在)?取消(?:成功)?了吗"
+)
 _ORDER_STATUS_LOOKUP = re.compile(
     r"(?:订单|#W\d+).{0,20}(?:最终状态|当前状态|订单状态|的状态|是否已取消)"
     r"|订单状态|\border status\b"
@@ -85,6 +93,8 @@ class RefundQuery:
     follow_up: bool
     include_order_status: bool = False
     claimed_cents: int | None = None
+    repeat_cancel: bool = False
+    status_only: bool = False
 
 
 def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
@@ -92,16 +102,20 @@ def _claimed_refund_cents(text: str, targets: set[str]) -> int | None:
         return None
     text = _ORDER.sub(" ", _CONTACT.sub(" ", text))
     if market.CN:
-        if re.search(r"美元|\$|USD", text, re.I):
+        if re.search(r"美元|美金|\$|USD|日元|欧元|加元|澳元", text, re.I):
             return None
-        text = re.sub(r"人民币|CNY|RMB|[¥￥]|元", "", text, flags=re.I)
+        # Keep an explicit unit for the one-unit check below. Never infer currency from a bare number.
+        unit = r"(?:人民币|CNY|RMB|[¥￥])(?=\s*\d)|(?<=\d)\s*(?:人民币|CNY|RMB|元)"
+        if len(re.findall(unit, text, re.I)) != 1:
+            return None
+        text = re.sub(unit, "", text, flags=re.I)
     if _CLAIM_SCOPE.search(text) or _ESTIMATE.search(text):
         return None
     numeric_parts = [part.strip() for part in _CLAIM_PARTS.split(text) if re.search(r"\d", part)]
     if len(numeric_parts) != 1:
         return None
     match = _AMOUNT_CLAIM.fullmatch(numeric_parts[0])
-    if not match or bool(match["prefix"]) == bool(match["suffix"]):
+    if not match or (not market.CN and bool(match["prefix"]) == bool(match["suffix"])):
         return None
     return _recorded_cents(match["amount"].replace(",", ""), exact=True)
 
@@ -111,6 +125,15 @@ def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> 
     text = unicodedata.normalize("NFKC", message).strip()
     if re.fullmatch(r"退款金额(?:应该|应当|应)是\s*\d+(?:\.\d+)?\s*(?:美元|元|USD)?[。!]*", text, re.I):
         return None
+    # Only closed read-only phrases may inherit an implicit order for this combined lookup.
+    clauses = [part.strip() for part in re.split(r"[,。?!;]+", text) if part.strip()]
+    repeat = any(_REPEAT_CANCEL.fullmatch(part) for part in clauses)
+    status = repeat or any(_BUSINESS_STATUS.fullmatch(part) for part in clauses)
+    if clauses and all(_REPEAT_CANCEL.fullmatch(part) or _BUSINESS_STATUS.fullmatch(part)
+                       or re.fullmatch(r"(?:请)?查(?:询)?最终状态和退款情况|钱到账了吗", part)
+                       for part in clauses):
+        return RefundQuery(frozenset(), True, status or "最终状态" in text, repeat_cancel=repeat,
+                           status_only=not (_REFUND.search(text) or _RECEIPT.search(text)))
     if _SHORT_REFUND.fullmatch(text):
         ids = order_ids(text)
         return RefundQuery(frozenset(ids), follow_up=not ids)
@@ -256,7 +279,7 @@ def _full_refund_cents(order: dict, fact: RefundFact) -> int | None:
 
 def render_refund(
     *, bound: bool, target: str | None, result: dict | None, english: bool, include_order_status: bool = False,
-    claimed_cents: int | None = None,
+    claimed_cents: int | None = None, repeat_cancel: bool = False, status_only: bool = False,
 ) -> RefundPublication:
     if not bound or not target:
         details = []
@@ -274,6 +297,15 @@ def render_refund(
             "I could not verify that order under your account. Please check the order ID."
             if english else "目前无法核实该订单。请核对订单号。", needs_details=True,
         )
+    status = result["order"].get("status")
+    label = _ORDER_STATUS_LABELS.get(status)
+    summary = ""
+    if include_order_status and label:
+        summary = f"Order {target} status: {status}." if english else f"订单 {target} 状态：{label}。"
+        if repeat_cancel and status == "cancelled":
+            summary += " No need to cancel again." if english else "无需再次提交取消申请。"
+    if status_only:
+        return RefundPublication(summary or "暂时无法核实订单状态。", target)
     facts = refund_facts(result)
     unknown = ("We cannot confirm whether the refund has actually been credited."
                if english else "目前无法确认退款是否已实际入账。")
@@ -300,8 +332,6 @@ def render_refund(
                            if english else f"{index}. {amount}。退款方式：{channel}。")
         details.append("Payment channel processing and settlement are unverified."
                        if english else "支付渠道处理及结算状态尚未核实。")
-    status = result["order"].get("status")
-    if include_order_status and isinstance(status, str) and status in _ORDER_STATUS_LABELS:
-        details.insert(0, f"Order {target} status: {status}." if english
-                       else f"订单 {target} 状态：{_ORDER_STATUS_LABELS[status]}。")
+    if summary:
+        details.insert(0, summary)
     return RefundPublication("\n".join([unknown, *details]), target)

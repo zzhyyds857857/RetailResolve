@@ -686,3 +686,49 @@ def test_short_refund_followups_keep_the_original_authorization_boundary():
     assert refund_query("#W8770097 退款呢？", previous=previous).targets == {"#W8770097"}
     for message in ("请申请退款", "退款金额应该是30美元", "请退款", "取消 #W123 并申请退款"):
         assert refund_query(message, previous=previous) is None
+
+
+@pytest.mark.parametrize("message", [
+    "刚才的取消还要再执行一次吗？请查最终状态和退款情况。", "请查最终状态和退款情况。",
+    "刚才的取消还要再执行一次吗？", "订单现在取消了吗？", "刚才取消成功了吗？",
+    "是否还需要重新提交取消？", "请查申请状态，钱到账了吗？", "请查申请状态。", "钱到账了吗？",
+])
+def test_business_followup(message):
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import refund_query
+
+    previous = {"refund_focus": "#W123", "refund_focus_owner": "a"}
+    query = refund_query(message, previous=previous)
+    assert query and query.include_order_status == (message != "钱到账了吗？")
+    target = RetailService._refund_target
+    assert target(query, previous, "a", [], None) == "#W123"
+    for owner in ("b", None):
+        assert target(query, previous, owner, [], None) is None
+    assert target(query, {}, "a", [], None) is None
+    assert target(query, previous, "a", [{"order_id": "#W456"}], None) is None
+    assert target(query, previous, "a", [], {"goals": [{"status": "open", "order_id": "#W456"}]}) is None
+
+
+def test_business_followup_cny_claim(monkeypatch):
+    from agents.retail_refund_facts import refund_query, market
+    monkeypatch.setattr(market, "CN", True)
+    for amount, cents in (("30元", 3000), ("CNY 30", 3000), ("30", None), ("30美元", None), ("30日元", None)):
+        assert refund_query(f"#W123 退款金额是{amount}，请查退款记录。", previous={}).claimed_cents == cents
+
+
+def test_business_followup_scope():
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import refund_query, render_refund
+
+    prev = {"refund_focus": "#W123", "refund_focus_owner": "a"}
+    for text in ("退款状态怎么样？", "支付到账状态呢？"):
+        assert not refund_query(text, previous=prev).include_order_status
+    for text, expected in (("#W456 退款呢？", "#W456"), ("#W456 和 #W123 的退款状态？", None)):
+        q = refund_query(text, previous=prev)
+        assert RetailService._refund_target(q, prev, "a", [], None) == expected
+    for status in ("pending", "cancelled", "return requested"):
+        result = {"order": {"order_id": "#W123", "status": status, "payment_history": []}}
+        reply = render_refund(bound=True, target="#W123", result=result, english=False,
+                              include_order_status=True, repeat_cancel=True).text
+        assert ("无需再次" in reply) == (status == "cancelled")
+        assert "未查到" in reply and "无法确认" in reply
