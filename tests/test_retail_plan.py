@@ -732,3 +732,37 @@ def test_business_followup_scope():
                               include_order_status=True, repeat_cancel=True).text
         assert ("无需再次" in reply) == (status == "cancelled")
         assert "未查到" in reply and "无法确认" in reply
+
+
+@pytest.mark.parametrize("text,status", [
+    ("刚才取消成功了吗？退款到账了吗？", True),
+    ("退货申请状态如何？钱到账了吗？", True),
+    ("申请状态怎么样了，退款入账了吗？", True),
+    ("请查最终状态和退款进度。", True),
+    ("退款到账了吗？", False),
+    ("退款已经入账了吗？", False),
+])
+def test_readonly_receipt_context(text, status):
+    from agents.retail_agent import RetailService
+    from agents.retail_refund_facts import refund_query
+
+    prev = {"refund_focus": "#W123", "refund_focus_owner": "a"}
+    q = refund_query(text, previous=prev)
+    assert q and q.include_order_status is status and not q.status_only
+    resolve = RetailService._refund_target
+    assert resolve(q, prev, "a", [], None) == "#W123"
+    for owner in (None, "b"):
+        assert resolve(q, prev, owner, [], None) is None
+    assert resolve(q, {}, "a", [], None) is None
+    assert resolve(q, prev, "a", [{"order_id": "#W456"}], None) is None
+    assert resolve(q, prev, "a", [], {"goals": [{"order_id": "#W456", "status": "open"}]}) is None
+
+
+def test_readonly_receipt_exclusions():
+    from agents.retail_refund_facts import refund_query
+
+    prev = {"refund_focus": "#W123", "refund_focus_owner": "a"}
+    for text in ("退款金额应该是30元", "退款通常多久到账？", "如果退货预计退款多少？", "请帮我申请退款"):
+        assert refund_query(text, previous=prev) is None
+    mixed = refund_query("请取消 #W456，同时查 #W123 的退款记录", previous=prev)
+    assert mixed.targets == {"#W123"} and not mixed.repeat_cancel

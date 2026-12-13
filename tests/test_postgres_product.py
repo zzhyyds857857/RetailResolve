@@ -618,7 +618,8 @@ def test_cn_full_case(tmp_path, postgres):
 
 
 @pytest.mark.parametrize("cancel", [True, False])
-def test_business_followup_postgres(tmp_path, postgres, cancel):
+@pytest.mark.parametrize("variant", [False, True])
+def test_business_followup_postgres(tmp_path, postgres, cancel, variant):
     from test_web_recovery_e2e import FOLLOW_CANCEL, FOLLOW_RETURN
 
     dsn, db = postgres
@@ -627,6 +628,8 @@ def test_business_followup_postgres(tmp_path, postgres, cancel):
     oid = ORDER if cancel else "#W1341845"
     confirm = "确认取消订单 #W8770097。" if cancel else "确认提交订单 #W1341845 的灯泡退货申请，退回原卡。"
     message = "刚才的取消还要再执行一次吗？请查最终状态和退款情况。" if cancel else "请查申请状态，钱到账了吗？"
+    if variant:
+        message = "刚才取消成功了吗？退款到账了吗？" if cancel else "退货申请状态如何？钱到账了吗？"
     with web_process(tmp_path, phase, postgres_dsn=dsn) as (base, _), closing(login(base, account)) as client:
         url = create_session(client)
         first = turn(client, url, FOLLOW_CANCEL if cancel else FOLLOW_RETURN)
@@ -638,7 +641,8 @@ def test_business_followup_postgres(tmp_path, postgres, cancel):
         assert "无法确认退款是否已实际入账" in reply
         status, = db.execute("SELECT status FROM orders WHERE order_id=%s", (oid,)).fetchone()
         if cancel:
-            assert status == "cancelled" and "已取消" in reply and "无需再次" in reply
+            assert status == "cancelled" and "已取消" in reply
+            assert ("无需再次" in reply) == (not variant)
             assert ("3810.03 CNY" if CN else "544.29 USD") in reply and "PayPal" in reply
             amount = "30元" if CN else "30美元"
             correction = turn(client, url, f"{oid} 退款金额是{amount}，请查退款记录。")

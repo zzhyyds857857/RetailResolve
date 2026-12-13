@@ -33,7 +33,12 @@ _REPEAT_CANCEL = re.compile(
 )
 _BUSINESS_STATUS = re.compile(
     r"(?:请)?(?:查|查询|核实)?(?:一下)?(?:退货申请状态|申请状态|最终状态)"
+    r"(?:如何|怎么样了?)?"
     r"|(?:订单|刚才)(?:现在)?取消(?:成功)?了吗"
+)
+_RECEIPT_QUERY = re.compile(
+    r"(?:请)?(?:查|查询|核实)?(?:一下)?"
+    r"(?:(?:钱|退款)(?:已经|已)?(?:到账|入账)了吗|退款(?:情况|进度|状态))"
 )
 _ORDER_STATUS_LOOKUP = re.compile(
     r"(?:订单|#W\d+).{0,20}(?:最终状态|当前状态|订单状态|的状态|是否已取消)"
@@ -125,20 +130,24 @@ def refund_query(message: str, *, previous: dict, has_pending: bool = False) -> 
     text = unicodedata.normalize("NFKC", message).strip()
     if re.fullmatch(r"退款金额(?:应该|应当|应)是\s*\d+(?:\.\d+)?\s*(?:美元|元|USD)?[。!]*", text, re.I):
         return None
-    # Only closed read-only phrases may inherit an implicit order for this combined lookup.
-    clauses = [part.strip() for part in re.split(r"[,。?!;]+", text) if part.strip()]
-    repeat = any(_REPEAT_CANCEL.fullmatch(part) for part in clauses)
-    status = repeat or any(_BUSINESS_STATUS.fullmatch(part) for part in clauses)
+    # Only inherit an implicit target when every clause is a read-only question.
+    # The service still resolves ownership, competing goals and pending actions.
+    clauses = [part.strip() for part in re.split(r"[,。?!;和]+", text) if part.strip()]
     if clauses and all(_REPEAT_CANCEL.fullmatch(part) or _BUSINESS_STATUS.fullmatch(part)
-                       or re.fullmatch(r"(?:请)?查(?:询)?最终状态和退款情况|钱到账了吗", part)
-                       for part in clauses):
-        return RefundQuery(frozenset(), True, status or "最终状态" in text, repeat_cancel=repeat,
-                           status_only=not (_REFUND.search(text) or _RECEIPT.search(text)))
+                       or _RECEIPT_QUERY.fullmatch(part) for part in clauses):
+        repeat = any(_REPEAT_CANCEL.fullmatch(part) for part in clauses)
+        status = repeat or any(_BUSINESS_STATUS.fullmatch(part) for part in clauses)
+        receipt = any(_RECEIPT_QUERY.fullmatch(part) for part in clauses)
+        return RefundQuery(frozenset(), follow_up=True, include_order_status=status,
+                           repeat_cancel=repeat, status_only=not receipt)
     if _SHORT_REFUND.fullmatch(text):
         ids = order_ids(text)
         return RefundQuery(frozenset(ids), follow_up=not ids)
     if _COLLOQUIAL_REFUND_RECEIPT.fullmatch(text):
         return RefundQuery(frozenset(), follow_up=True)
+    # Free-form clauses can include unrelated work. A focus can establish that
+    # this is an inquiry, but only an explicit reference or a prior refund
+    # exchange can carry it across those clauses.
     prior = bool(previous.get("refund_query_pending") or previous.get("refund_focus"))
     parts = _PARTS.split(text)
     inquiries = [part for part in parts if (
