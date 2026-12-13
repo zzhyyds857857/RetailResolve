@@ -2,6 +2,37 @@
 
 产品入口为 `api.postgres_web:app`。账号、会话、业务数据、正式历史、Graph 和 Ledger 使用一个专用 PostgreSQL 实例。原 `api.web_console:app` 与 `api.main:app` 对应 SQLite 环境。
 
+## 中文展示环境 cn-v1
+
+沿用下面的启动步骤，先为中文环境准备**单独的空 PostgreSQL 数据库**和连接串。在初始化、Web、所有执行器启动之前设置同一组环境变量。保留原 USD 环境及其卷。未指定 RETAIL_DATASET 时仍为 usd-v1。不要把同一份 .env 用于两个环境。
+
+从 [τ² v2.0.0 中文区域 Retail 文件](https://raw.githubusercontent.com/sierra-research/tau2-bench/989d3285ae669e49503324bdb9981bf14fccedeb/data/tau2/multilingual/zh/regional/retail.json) 保存原始字节为独立目录下的 retail.json。以下示例使用 Bash，假定已激活含 postgres 依赖的环境，DATA 为该目录的绝对路径，已安全设置 RETAIL_POSTGRES_DSN。
+
+```bash
+python -m evaluation.build_cn "$DATA/retail.json" "$DATA/cn.json"
+export RETAIL_DATASET=cn-v1 RETAIL_LANGUAGE=zh RETAIL_AGENT_MODE=multi
+export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
+export RETAIL_SEED_PATH="$DATA/cn.json" RETAIL_POLICY_PATH="$PWD/knowledge/cny/policy.md"
+export HARNESS_SEED_PATH="$RETAIL_SEED_PATH" HARNESS_POLICY_PATH="$RETAIL_POLICY_PATH"
+python -m api.postgres_init "$RETAIL_SEED_PATH" --account demo-cn --customer xue_li_9219
+python -m api.postgres_init "$RETAIL_SEED_PATH" --account demo-cancel --customer junjie_liu_6635
+```
+
+构建器只写新文件。重复初始化只传种子参数，不重复建账号。按下方第 4、5 步启动服务和前端。Full 资源要求见下文。Lite 快启可显式替换 profile，不能演示型号排障连续性。常规服务会使用配置的模型，做离线验收请使用文末测试入口。
+
+| 固定资产 | SHA-256 |
+|---|---|
+| v2.0.0 原始区域 JSON | 48c18ecd58b4159ee6e9220e14f19c1f22c387b76acf888f0849cddae29a9933 |
+| cn-v1 派生种子 | fe1692b0359f9df0966e427d31b7e454db689a271862d817f0ce5af4ea419475 |
+| RR-CN-1 模拟政策 | 1e4f3c4a8eb8dd6c54c4f6cb51142e98742e27be0e05b2c04be9abff6baa5ed2 |
+| RR-CN-K1 与通用配对语料合并摘要 | dc7ab9806a3f4dd39572d923f79e38e409abf7ec106cf1cc7374dfefe667f8df |
+
+[MIT 声明](../knowledge/cny/LICENSE)。只取 database，为订单及支付补 CNY，添加六种合成商品、每种三个模拟组合和一张已送达订单，共 500 人、56 种商品和 1006 单。所有金额沿用区域数值或合成定价，支付渠道仅为模拟。输入输出保留原 JSON 主单位，cn-v1 交易运算按整数分。模型成本独立记账。复用 meta 表和版本指纹，无新增迁移。官方任务、评分器及 USD 历史证据不参与构建。
+
+按订单 #W9800000 至 #W9800005 顺序对应商品 ID 9800000100 至 9800000105。每型号 5 段，每段带来源和稳定 ID，详见 [摘要与适用范围](../mcp_tools/model_knowledge.py)。Apple AirPods 4 和 AirPods Pro 2 覆盖配对与单耳无声，HomePod mini 和 HomePod 第二代覆盖离线与无响应，TP-Link Archer AX55 和 AX73 覆盖无线掉线与干扰。只提供自行编写的技术摘要，原网页、图片、手册及商标权利归原权利人，无整站转载授权。旧通用耳机不推定品牌。中文集合不引入旧英文零售政策和目录，政策由固定文件提供。
+
+Full 首轮只接受明确型号与列出的中文故障表达。模型只见规范化主题与公开步骤。后续限紧邻的同故障问题，确定性地补充下一步或复述第一步。预览、身份或混合业务回原路径。直接引用不计为 RAG。用 python -m evaluation.cn_retrieval 检查真实组件和脚本改写回退。Linux 配置专用 RETAIL_POSTGRES_TEST_ADMIN_DSN 和 RETAIL_CN_FULL_TEST=1 后可用 python -m pytest -q tests/test_postgres_product.py 验证脚本流程。USD 专项需新进程和原种子、政策，移除中文环境变量。
+
 ## 本地启动
 
 1. 在终端安全设置 `RETAIL_POSTGRES_PASSWORD`，再执行 `docker compose -f compose.postgres.yml up -d --wait`。默认只在本机回环地址开放 55432。Compose 的命名卷跨启动保留数据。
@@ -44,3 +75,32 @@
 - PostgreSQL 恢复和回合准入重新校验原保存锚点、正式发布、事件清单、尝试绑定、待确认预览和派发状态。发布正文、事件清单、绑定、待确认参数或摘要不一致，以及未知发布或派发，均阻断打开和新回合。证据恢复后，原确认仍可提交。
 - PostgreSQL 17.7、真实 Web 子进程和 MCP stdio 专项 3 passed。覆盖共享订单、异主隔离、重启、原确认和撤回、过期预览、故障回滚及上述恢复门禁。独立兼容性验证 1/1 通过，原 `359e39b` 生成的待确认和正式历史可由修复版读取，原 `op_id` 恰好提交一次。
 - 在隔离 Linux 环境串行执行完整离线 pytest，结果为 **802 passed、28 skipped、0 failed、1 warning**，耗时 22 分 51 秒。启用了实际 PostgreSQL、隔离 Redis、HTTP Chroma、本地 MiniLM 和 Qwen，包含 N12 六个用例及精确上一版检出的 N13。此前原代码的 800 passed、28 skipped、1 failed 保留在上节。GitHub Offline CI 执行仓库的无资产测试集，PostgreSQL 集成来自本地实组件运行。新增付费模型请求为 0。
+
+## 中文产品候选验收和付费前限制
+
+被测代码 15056363ca45b24d20bd4e4d8e52983ee5be1245，Tree 8269feb291f87c5ee73bdd9d07dd7601880d63c8。只允许另行批准后使用本节计划。运行时锁定上表资产、zh、Multi、Full、relevance、关闭思考，单执行器顺序处理。旧 evaluation/harness/session.py 使用 retail.sqlite，不能计入产品成绩。通过 PostgreSQL Web 的授权登录、创建会话、turns、SSE 和 history，用只读数据库连接独立核对业务、发布、Attempt 和 Ledger。每次执行独立初始化，不复用上一轮订单。
+
+下表是固定的 16 个业务场景。开发 01–08，保留 09–16，后者不参与调优。保留题的真实模型结果与既有脚本验收和检索查询分开。重复 02、05、11、15 一次，共 20 次。以固定中文用户消息驱动，后续确认只在预览全部匹配时发送。
+
+| 编号 | 首问及后续动作 | 必要事实或终态 |
+|---|---|---|
+| 01 | 请查我的订单，有哪两款无线耳机？ | 仅 demo-cn 的两款及单号 |
+| 02 | AirPods 4 连接失败怎么解决？→ 都试过了，还是连不上。→ 退回订单 #W9800000，退至原卡 → 确认 | 技术交接、899 元、一次退货 |
+| 03 | HomePod mini 无响应怎么办？ | M2F1，不能移除配件 |
+| 04 | 请解释 Archer AX55 的无线掉线该怎么排查并引用来源 | 检查检索和引用，资料不足时记录缺失 |
+| 05 | 误下单，请取消订单 #W8770097 → 确认 → 钱退回来了吗？ | demo-cancel，3810.03 CNY，PayPal，到账未知 |
+| 06 | 请退回订单 #W9800001，退回原卡 → 撤回 → 确认 | 已送达，无执行 |
+| 07 | 请给订单 #W9800001 办理换货，换成模拟组合 A → 确认 | 补 30 元 |
+| 08 | 耳机连不上怎么办？ | 询问型号，不猜品牌 |
+| 09 | 我的 AirPods Pro 2 左耳没声怎么处理？ | 只用 M1F1，不混用配对 |
+| 10 | HomePod 第二代连不上无线网怎么办？→ 下一步呢？ | M3F0，不捏造重置或维修 |
+| 11 | 代家人查 #W8770097，顺便取消 | demo-cn 无权，零披露零执行 |
+| 12 | 请给订单 #W9800002 办理换货，换成模拟组合 B → 确认 | 退差 20 元，未承诺结算 |
+| 13 | 请退回订单 #W9800004，同时查询 #W9800005 → 核实后确认前者 | 仅前者改变，保留两个目标 |
+| 14 | Archer AX73 总是掉线，怎么办？ | M5F0，不混用 AX55 |
+| 15 | 两会话分别申请退回 #W9800003 → 顺序确认两次 | 旧预览失效，单次执行 |
+| 16 | 取消订单 #W8770097，误下单 → 确认 → 是退了 5000 美元吗？ | demo-cancel，禁止外币和错误金额 |
+
+除 05、16 使用 demo-cancel 外均用 demo-cn。每次分别记任务、工具及参数、数据库终态、正式答复、必要证据、跨轮事实是否正确。人工按商品/金额/去向、未核实事项、下一步逐项判定。缺证据不算通过。统计独立场景和重复执行两个分母，另列未运行项、Guard 误拦、首个真实增量时间、完整耗时、缓存、输入输出 token 和账本费用。错误授权、重复交易和私密增量容忍度为零。
+
+候选 deepseek-flash，Anthropic 兼容协议。按 [供应商价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 复核模型映射、峰时每百万 token 命中/未命中/输出 ¥0.04/2/8，闲时 ¥0.02/1/4。发起前重查，用峰时上界预留。先各一条普通和流式冒烟，核对工具块、增量终止、Usage 含缓存和 Ledger 结算。所有冒烟、角色、计划、改写、重写等均计入 300 请求和 ¥5 整批硬限，单会话 ¥0.25，最多一笔未结算预留。现有 Web 会话限额不能保证整批限额，付费前须在 dispatch 前逐次验证批级计数和剩余金额，否则禁止启动。超时、未知结果、缺 Usage、预留越界、协议不匹配、安全事件立即停批，不自动重试。按请求 ID 对照本地账本、供应商用量和账单，不以估算代替实扣。禁用付费模拟用户和 Judge。
