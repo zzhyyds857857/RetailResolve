@@ -1,6 +1,6 @@
 # PostgreSQL 多实例回合与 HTTP 幂等
 
-适用于 [PostgreSQL Web](POSTGRES_PRODUCT.md)。执行资格与幂等已有组件级验证，跨会话旧预览竞争不代表生产压力测试。Docker Compose 双实例与负载均衡尚未验收。
+适用于 [PostgreSQL Web](POSTGRES_PRODUCT.md)。组件级验证与单机 Docker Compose Lite 双实例（Nginx 轮询负载均衡 + 2×FastAPI Lite + 共享 PostgreSQL，离线夹具）均已完成验收，详见 [Docker 部署指南](DEPLOYMENT.md#5-c--lite-双实例启动与负载均衡)。Full 双实例（受单机内存限制）、生产高可用与大规模压力测试仍不在当前验收范围内。
 
 ## 目标与边界
 
@@ -27,5 +27,7 @@ POST /api/web/sessions/{id}/turns 只接受 message，要求一个 Idempotency-K
 每个执行进程用独立序列号持有专属连接锁。启动、提交和查询 Run 时检查锁，丢锁后释放活动配额并保留 dirty。仅在本进程明确确认尚未交给回合任务时，启动失败可恢复原锚点对应的准入状态。原 Key 仍指向待核对 Run。已经发出的请求可能完成，未知费用保留，禁止自动接管、重放或按时间清理。数据库未判定旧连接消失前保守占用配额。
 
 ## 复现
+
+Docker Compose Lite 双实例零费用复现命令见 [部署指南](DEPLOYMENT.md#6-零费用双实例复现验收命令)（使用独立测试夹具与 [`deploy/acceptance/verify_multi.py`](../deploy/acceptance/verify_multi.py)）。
 
 在 Linux 安装锁定的 dev 和 postgres 依赖，提供固定 seed、policy 及专用测试库的 RETAIL_POSTGRES_TEST_ADMIN_DSN，执行 python -m pytest -q -s tests/test_postgres_product.py。测试创建并销毁独立数据库，使用真实 Web 进程、PostgreSQL 和 MCP stdio，模型为脚本传输。并行测试在模型入口等待全部四个回合到达，核对进程号、活动数和预留数后继续。GitHub Offline checks 只覆盖既有无资产测试。逐项实测数据见同一功能 PR。
