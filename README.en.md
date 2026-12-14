@@ -102,7 +102,7 @@ export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
 uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```
 
-Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench support historical reproduction. Single is an ablation option. Adaptive retrieval, semantic routing, profiling and Task Facts are off by default. The steps above launch the Web process directly on the host; for containerized Docker Compose deployments (single-instance Lite `compose.product.yml`, single-instance Full `compose.full.yml`, and dual-instance Lite `compose.multi.yml`), see [Docker deployment](docs/DEPLOYMENT.md).
+Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench support historical reproduction. Single is an ablation option. Adaptive retrieval, semantic routing, profiling and Task Facts are off by default. The steps above launch the Web process directly on the host; for the three formal Docker Compose deployments—single-instance Lite (`compose.product.yml`, `:8080`), single-instance Full (`compose.full.yml`, `:8081`, ≥7.5 GiB RAM recommended, verifying full Agent/RAG/Memory), and dual-instance Lite (`compose.multi.yml`, `:8082`, verifying distributed coordination and reliability)—plus the isolated zero-cost acceptance stack (`:8083`, dedicated acceptance volumes and `internal` egress-blocked backend network), see [Docker deployment](docs/DEPLOYMENT.md).
 
 ## Evidence and limits
 
@@ -113,8 +113,9 @@ Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench s
 | PostgreSQL CNY · `4b58330` | Real components with offline HTTP model fixtures. M01 three-turn cancellation and K1 public streaming passed |
 | DeepSeek · `19b1ba2` → `a54d2a6` | Tool block passed. The original stream hit the output limit. One retest passed · PASS_AFTER_RETEST |
 | Live business run · `a54d2a6` | **NOT_MEASURED** · Evaluation concurrency conflict stopped the run. 1 FAIL, 19 NOT_RUN, no completed case |
+| Docker Compose deployments · `feat/docker-multi-instance` | Zero-cost offline-fixture acceptance passed for single Lite (`:8080`), single Full (`:8081`), dual Lite (`:8082`), and isolated acceptance stack (`:8083`); dual Full, public deployment, production HA and large-scale QPS load tests remain unverified |
 
-Results have separate denominators. Deployment and production load remain unverified. See [test evidence](docs/TESTING.md) and [evaluation methods](evaluation/README.md).
+Results have separate denominators. Latest live real-model business success rate remains **NOT_MEASURED**; public deployment, production HA and large-scale load tests remain unverified. See [test evidence](docs/TESTING.md), [Docker deployment](docs/DEPLOYMENT.md) and [evaluation methods](evaluation/README.md).
 
 ## Credits and license
 
