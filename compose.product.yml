@@ -1,0 +1,131 @@
+# Stage 1 standalone Docker Compose deployment for RetailResolve (Single-Instance Lite + cn-v1).
+# Keeps compose.yml (Redis/Chroma) and compose.postgres.yml (standalone DB) intact.
+# Usage:
+#   cp .env.product.example .env.product   # fill private values outside git
+#   docker compose --env-file .env.product -f compose.product.yml up -d --build
+name: retailresolve-product-lite
+
+x-backend-common: &backend-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: retailresolve-backend:lite
+  init: true
+  environment:
+    RETAIL_DATASET: cn-v1
+    RETAIL_LANGUAGE: zh
+    RETAIL_AGENT_MODE: multi
+    RETAIL_RUNTIME_PROFILE: lite
+    RETAIL_POSTGRES_EXECUTOR: "1"
+    RETAIL_SEED_PATH: /data/cn-v1/cn.json
+    RETAIL_POLICY_PATH: /app/knowledge/cny/policy.md
+    HARNESS_SEED_PATH: /data/cn-v1/cn.json
+    HARNESS_POLICY_PATH: /app/knowledge/cny/policy.md
+    ORDERWEAVE_WEB_SESSIONS: /app/runtime/sessions
+    RETAIL_POSTGRES_DSN: ${RETAIL_POSTGRES_DSN:-postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_POSTGRES_DB:-retailresolve_cn}}
+  volumes:
+    - ${RETAIL_DATA_DIR:?set RETAIL_DATA_DIR to the host directory containing cn.json}:/data/cn-v1:ro
+  networks:
+    - retailresolve-lite-net
+
+services:
+  postgres:
+    image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RETAIL_POSTGRES_DB:-retailresolve_cn}
+      POSTGRES_USER: ${RETAIL_POSTGRES_USER:-retailresolve}
+      POSTGRES_PASSWORD: ${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+    volumes:
+      - retailresolve-product-lite-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${RETAIL_POSTGRES_USER:-retailresolve} -d ${RETAIL_POSTGRES_DB:-retailresolve_cn}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    networks:
+      - retailresolve-lite-net
+
+  db-init:
+    <<: *backend-common
+    restart: "no"
+    command: ["python", "-m", "api.postgres_init", "/data/cn-v1/cn.json"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend-common
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      RETAIL_DATASET: cn-v1
+      RETAIL_LANGUAGE: zh
+      RETAIL_AGENT_MODE: multi
+      RETAIL_RUNTIME_PROFILE: lite
+      RETAIL_POSTGRES_EXECUTOR: "1"
+      RETAIL_SEED_PATH: /data/cn-v1/cn.json
+      RETAIL_POLICY_PATH: /app/knowledge/cny/policy.md
+      HARNESS_SEED_PATH: /data/cn-v1/cn.json
+      HARNESS_POLICY_PATH: /app/knowledge/cny/policy.md
+      ORDERWEAVE_WEB_SESSIONS: /app/runtime/sessions
+      RETAIL_POSTGRES_DSN: ${RETAIL_POSTGRES_DSN:-postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_POSTGRES_DB:-retailresolve_cn}}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:?set LLM_MODEL}
+      RETAIL_AUTH_ORIGIN: ${RETAIL_AUTH_ORIGIN:-}
+      APP_ENV: ${APP_ENV:-}
+      ORDERWEAVE_WEB_SESSION_BUDGET_CNY: ${ORDERWEAVE_WEB_SESSION_BUDGET_CNY:-0.5}
+      ORDERWEAVE_WEB_MAX_SESSIONS: ${ORDERWEAVE_WEB_MAX_SESSIONS:-4}
+      RETAIL_MAX_RUNS: ${RETAIL_MAX_RUNS:-4}
+      RETAIL_ACCOUNT_RUNS: ${RETAIL_ACCOUNT_RUNS:-2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    expose:
+      - "8000"
+    volumes:
+      - ${RETAIL_DATA_DIR:?set RETAIL_DATA_DIR to the host directory containing cn.json}:/data/cn-v1:ro
+      - retailresolve-product-lite-runtime:/app/runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/web/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: retailresolve-frontend:lite
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RETAIL_WEB_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/nginx-health | grep -qx ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - retailresolve-lite-net
+
+networks:
+  retailresolve-lite-net:
+    driver: bridge
+
+volumes:
+  retailresolve-product-lite-pgdata:
+    name: retailresolve-product-lite-pgdata
+  retailresolve-product-lite-runtime:
+    name: retailresolve-product-lite-runtime
