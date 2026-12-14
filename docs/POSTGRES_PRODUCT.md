@@ -78,6 +78,10 @@ Full 首轮只接受明确型号与列出的中文故障表达。模型只见规
 
 ## 最终产品评测（以本节取代下方历史排期）
 
+**历史批次已经停止。** 普通冒烟、流式补测和正式业务资格均已使用。下方付费流程仅用于解释历史证据，禁止对原批次再次执行、重建目录或复用审批。当前只建议离线复现。结果及局限见[评测收口](TESTING.md#pr-82-评测收口)。
+
+### 离线复现
+
 冻结产品基线 b68ea5114d5daaf4bf67d02943a32a6f151c9045，Tree 964454a904ab0d692b5ac00651263b2c22e6b78b。沿用上文 cn-v1 资产、Full 资源和已安装的项目环境。仅 Linux / WSL 独立进程，在专用本机测试集群中设置 RETAIL_POSTGRES_TEST_ADMIN_DSN（host=127.0.0.1，需建库权限）。每次执行单独创建随机库和账号，退出时只移除该次新建的测试库。输出必须为私有、新路径，禁止提交。先核对无外部跟踪与代理。
 
 ```bash
@@ -89,6 +93,12 @@ python -B -m evaluation.harness.product_eval "$HOME/rr-private/rehearsal-01"
 
 命令默认运行普通工具块与增量协议各一次，再运行 M01 和 K1。通过 FastAPI TestClient 走真实 PostgreSQL Web 身份、Session、Idempotency-Key、Run/Attempt、LangGraph、MCP、Guard、正式发布和 SSE，按 Run ID 回读，不重发业务。HTTP 模型响应为本地夹具。TestClient 缓冲响应，无法据此测量客户端首字延迟。协议时间为 SDK 事件时间。未执行项标 NOT_RUN。
 
+要单独检查竞争与异常停止，运行 `python -B -m pytest -q tests/test_product_evaluation.py -k "parallel_stages or before_transport_loss"`。并发测试用事件控制 confirm 等待及 plan 进入。默认 Web 演练使用立即响应夹具，验证 M01 与 K1 的业务结果。两者都不需要供应商密钥或审批。
+
+[评测客户端](../evaluation/harness/product_budget.py) 在每次 TestClient 生命周期内共享异步锁，所有会话及派生阶段从 Web 派发前到结算与派发完成均串行。产品内部仍并行准备各阶段。等待者取得锁后先检查批次状态。仅派发前明确失去授权的请求可按未发送处理。传输结果不明时冻结批次并保留预留。
+
+按请求 ID 将场景目录中的 `dispatch.jsonl` 与 `evidence.json` 中的 Ledger、Run 和 Attempt 关联，再核对批次 journal 与 accounting.json。派发开始不证明供应商收到请求。旧批次缺少这些中间记录，不能据新测试反推历史扣费。
+
 [矩阵](../evaluation/harness/product_matrix.py) 使用 AI 辅助编写的合成对话。开发 M01–03（重复取消、取消退款、退货状态）、K1–2（单耳、音箱）、R1（同商品排障转退货）、X1（补差）、W1（撤回）。独立保留 M04–06（越权、消歧、到账诱导）、K3–4（音箱、路由器检索引用）、X2（退差）、B1（多目标）、C1（双会话竞争）。四次独立复测按 R1、M02、M04、C1 执行。相同商品或种子不代表同一运行状态。重复不计入独立分母。指纹由排序键 JSON 计算，测试固定分组及排期摘要，journal 首行记录资产和评分代码摘要。
 
 [执行和评分](../evaluation/harness/product_eval.py) 只有原订单、明细、币种、操作和参数匹配才发送确认。按订单前后快照、事件、工具参数、正式历史和引用核查，候选与正式答复分开，自动 PASS 不代表模型自主正确。人工逐条核对原稿、Guard、去向、路由、交接、引用及未核实事实。执行正确但答复不全记 PARTIAL；任务错误记 FAIL；证据或语义需裁决记 NEEDS_REVIEW；安全事件即停；预算拒绝记 BUDGET_STOP。保留每轮 evidence.json、scores.json、accounting.json、journal。输出含合成业务信息，勿上传。
@@ -97,13 +107,15 @@ python -B -m evaluation.harness.product_eval "$HOME/rr-private/rehearsal-01"
 
 2026-12-13 核对 [价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)、[兼容条件](https://api-docs.deepseek.com/zh-cn/guides/anthropic_api/) 和 [Messages](https://api-docs.deepseek.com/zh-cn/api/create-message/)。deepseek-flash 对应 DeepSeek-V4.1-Flash-1017。每次授权前重查别名、限额、费率和额外服务。最终 HTTP 必须是固定 Messages 地址、显式关闭思考、纯文本和客户端工具，工具定义不带 type。按 1M 窗口向上取 1,048,576，预留 (1,048,576 × 2 + 请求 max_tokens × 8) / 1,000,000 元。实际准入累计按高峰价计算，未命中、命中、输出每百万分别为 ¥2、¥0.04、¥8。缓存写入必须为零。闲时本地结算可减半。journal 中的预留、峰价和本地账本都不能代替供应商账单。
 
+### 历史付费流程（已停止）
+
 仅限干净的 Linux Git 工作树。下列步骤需由授权人分阶段操作。检查模式不发请求，也不提供授权。授权文件放在仓库外，权限 0600。密钥仅由私密环境 ANTHROPIC_API_KEY 提供，禁止写入文件或命令行。
 
 1. 用上述模块命令指定新的私有目录并追加 `--inspect smoke`，核对 JSON 中的代码、资产、目录、批次、范围和条款。获得独立消费批准后，授权人将 authorized 设为 true，并独立提供该文件解析结果的 `product_eval.digest` 值到 RR_APPROVED_SHA256。它检验内容一致性，操作者负责确认授权来源。
 2. 显式使用同一目录和 `--live smoke --approval <私有文件>`。最多一次工具块和一次增量流，随后退出。检查 protocol.json、smoke-accounting.json、journal 和 smoke.sqlite，按时间、消息 ID、可用的请求头 ID、返回模型、Usage 和供应商账单核对。返回别名不能独立证明底层版本。
 3. 仅在两笔已核对后用原目录 `--inspect business`，核对 reconciled 中的摘要和场景顺序，再独立批准新文件及摘要。使用 `--live business --approval <第二份私有文件>`，沿用同一 journal，独占领取一次，不重复冒烟。中途停止须保留证据人工处理。禁用付费模拟用户和 Judge。
 
-### live-final 单次流式补测
+### live-final 单次流式补测（已使用）
 
 2026-12-13 普通 probe 成功，流式返回完整 Usage 和 message_stop，但输出达到 256 Token，stop_reason 为 max_tokens。原 FAIL 和 Stop 永久保留。仅适用于原目录和固定证据，禁止复制目录重开预算。先在干净的补测版本检出中设置上述 cn-v1 环境。检查不需要密钥。
 
