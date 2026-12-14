@@ -608,14 +608,11 @@ def test_before_transport_loss_freezes_unsent(tmp_path):
     from types import SimpleNamespace
     from unittest.mock import Mock
     from core.retail_web_attempt import current_attempt
-    from evaluation.postgres_ledger import PostgresLedger
 
-    # Reuse the PostgreSQL Ledger's zero-charge transition on an isolated local ledger.
-    class LocalWebLedger(RetailLedger):
-        settle_unsent = PostgresLedger.settle_unsent
-
-    ledger = LocalWebLedger(tmp_path / "ledger.sqlite", 2.5, 2, 8, model=MODEL,
-                            settlement_policy="deepseek_flash_cache_20261024")
+    ledger = RetailLedger(tmp_path / "ledger.sqlite", 2.5, 2, 8, model=MODEL,
+                          settlement_policy="deepseek_flash_cache_20261024")
+    # The Web-only callback belongs to the optional PostgreSQL adapter.
+    ledger.settle_unsent = Mock()
     with ledger._tx() as conn:
         conn.execute("CREATE TABLE web_model_reservations(request_id TEXT, attempt_id TEXT, dispatch_seq INT)")
     batch = Batch.start(tmp_path / "journal", "offline")
@@ -643,6 +640,8 @@ def test_before_transport_loss_freezes_unsent(tmp_path):
     web.complete.assert_called_once_with(dispatch, "not_executed")
     assert not wire.calls
     _, reserved, closed = rt.rows(batch.path)
+    ledger.settle_unsent.assert_called_once()
+    assert ledger.settle_unsent.call_args.args[0].request_id == reserved["request"]
     assert closed["settled"] == reserved["request"] and closed["unsent"] and closed["stop"]
     assert closed["paid"] == closed["local"] == 0
     states = [row["state"] for row in rt.rows(tmp_path / "trace")]
