@@ -1,34 +1,27 @@
 # 系统架构
 
-RetailResolve 是运行在本地合成数据与 SQLite 沙箱中的电商售后系统。Multi Agent 是主架构，Retail Single Agent 提供轻量执行和评测对照，两者复用 RetailService、AgentLoop、MCP 工具、确认和发布链路。无线耳机排障转退货是一个跨角色案例，其余商品仍可使用通用商品查询及订单售后。 [入口配置](GETTING_STARTED.md#配置参考) · [历史业务基线](TESTING.md#最终业务基线)
+消费者从 [React 界面](../web/src/Customer.tsx) 登录 [PostgreSQL Web](../api/postgres_web.py)。推荐展示使用 cn-v1、中文 Multi、Full 和 relevance。下图虚线标明可选资源和受限公开流。Lite 不连接完整知识库或 Memory。
 
 ```mermaid
 flowchart LR
-    WEB["Web 实时会话"] --> ENV
-    ENV --> PUBR["应用公共 Qwen 与知识索引"]
-    API["普通 API"] --> ENV["零售配置 from_env"]
-    CLI["CLI"] --> ENV
-    ENV --> R["RetailRuntime"]
-    PUBR -.-> R
-    R --> S["RetailService"]
-    S --> G["LangGraph 回合状态与 checkpoint"]
-    S --> CTX["会话上下文、Request Plan 与 Skill"]
-    G --> ONE["零售单 Agent"]
-    G --> MANY["零售多 Agent 路由、角色与合成"]
-    CTX --> ONE
-    CTX --> MANY
-    ONE --> LOOP["AgentLoop 与工具钩子"]
-    MANY --> LOOP
-    LOOP --> MCP["stdio MCP Client 与 Server"]
-    MCP --> DB["SQLite 订单、确认与操作事件"]
-    LOOP -.-> KN["可选知识检索"]
-    CTX -.-> MEM["可选 Memory 与 Profile"]
-    G --> PUB["结果更新、守卫与发布"]
-    DB --> PUB
-    PUB --> E["发布回复与运行事件"]
+    Browser["消费者界面"] --> API["FastAPI · 账号与会话"]
+    API --> Run["幂等键 / Run / Attempt"]
+    Run --> G["LangGraph · Context / Plan / Skill"]
+    G --> Role["General / Technical / Billing / Escalation"]
+    Role --> MCP["stdio MCP"] --> DB[("PostgreSQL")]
+    G --> CP["AsyncPostgresSaver"] --> DB
+    G -.-> Memory["Redis / Chroma 会话记忆"]
+    Role -.-> RAG["Hybrid / RRF / Qwen 重排"]
+    G -.-> FAQ["公开排障"] -.-> Browser
+    FAQ --> Guard["事实核验与正式发布"]
+    Role --> Guard
+    Guard --> DB
+    Guard --> Browser
 ```
 
-### 三种入口
+[并发与恢复](concurrent-runs.md)说明多实例执行资格和回读规则。独立的负载均衡部署仍待验收。
+
+### 兼容入口（SQLite）
 
 | 入口 | 输入与输出 | 生命周期 |
 | --- | --- | --- |
@@ -40,11 +33,11 @@ flowchart LR
 
 - [RetailRuntime](../agents/retail_runtime.py) 装配模型预算客户端、业务 Store、MCP、Agent、可选检索和 Memory。业务固定政策按哈希核验。
 - [RetailService](../agents/retail_agent.py) 负责回合开始、确认与任务状态、上下文准备、守卫和发布。[RetailWorkflow](../agents/retail_workflow.py) 组织节点、等待与恢复。被打断的回合通过已保存证据核对。
-- SQLite 业务库记录绑定身份、待办、确认决定、操作和公开历史。LangGraph checkpoint 编排下一步。二者承担不同职责，业务事务以 SQLite 为准。
+- PostgreSQL 业务库记录绑定身份、待办、确认决定、操作和公开历史。LangGraph checkpoint 编排下一步。二者承担不同职责，业务事务以对应数据库的订单和操作事件为准。
 - stdio MCP 子进程使用同一沙箱业务数据库。模型的工具参数经过运行时和服务端核验。只读商品资料、客户私有数据和写工具分别受角色及身份约束。 [工具与事务](TOOL_SECURITY.md)
 - 已识别的退款事实查询在服务端汇合到确定性发布。目标来自绑定用户的可信订单，登记金额和渠道来自业务库。 [退款事实发布](TOOL_SECURITY.md#退款事实发布)
 - Redis 和 Chroma 为可选 Memory/知识路径提供存储。Profile 与 Task Facts 的更新和可见范围各有独立规则。 [上下文和记忆](AGENT_DESIGN.md#上下文与记忆) · [检索](RAG_DESIGN.md)
-- 客户 SSE 只接收经安全投影的进度与结果。工具、模型、草稿、预算和业务诊断走管理员接口。公开健康探针只返回可用状态。 [账号和 API 权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
+- 客户 SSE 只接收经安全投影的进度与结果。临时文本与历史发布分离，见[消费者流式边界](CUSTOMER_STREAMING.md)。以下权限矩阵适用于旧版接口。 [账号和 API 权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
 
 ### 兼容路径
 
@@ -52,7 +45,7 @@ flowchart LR
 
 ## 典型业务流程
 
-会话通过邮箱或姓名加邮编核验合成客户。已绑定身份可以读取自己的账户、订单和状态。公开商品工具查询商品类型、商品和具体变体，另有本地算术。订单中的成交金额和支付记录来自业务库。商品目录价格用于目录咨询。模拟人工交接只写入沙箱记录。 [工具定义](../agents/retail_tools.py) · [业务库](../mcp_tools/retail_store.py)
+消费者先登录账号，工具在该账号获授权的合成客户范围内核验身份。邮箱或姓名加邮编可用于定位客户，用户自报的订单号不能授予权限。已绑定身份可以读取自己的账户、订单和状态。公开商品工具查询商品类型、商品和具体变体，另有本地算术。订单中的成交金额和支付记录来自业务库。商品目录价格用于目录咨询。模拟人工交接只写入沙箱记录。 [工具定义](../agents/retail_tools.py) · [PostgreSQL 业务库](../mcp_tools/postgres_retail_store.py)
 
 | 写操作 | 工具 | 业务条件 |
 | --- | --- | --- |
@@ -73,7 +66,7 @@ sequenceDiagram
     participant U as 客户
     participant S as RetailService
     participant A as Agent
-    participant M as MCP 与 SQLite
+    participant M as MCP 与业务库
     U->>S: 提供身份及取消意图
     S->>A: 准备本轮上下文
     A->>M: 核验归属并请求取消
@@ -128,12 +121,14 @@ flowchart LR
     E -->|不能| G["保持未知，提示只读核对"]
 ```
 
-MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以 SQLite 的操作和订单记录核对，避免自动重发。 [未知结果实现](TOOL_SECURITY.md#unknown-result-与-fail-closed)
+MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以业务库的操作和订单记录核对，避免自动重发。 [未知结果实现](TOOL_SECURITY.md#unknown-result-与-fail-closed)
 
 ## P2 分词观测与费用门禁
 
-`ContextEngine` 生成角色受限的模型可见视图，SQLite 保存原始对话和业务证据。`AgentLoop` 在请求钩子之后应用显式的上下文策略。随后 `BudgetedClient` 按原上界预留费用，SDK 钩子可观测实际发送的序列化请求，账本依旧依据真实 Usage 或原保守规则结算。Lite 和 Full 的能力装配、Qwen Worker 生命周期、MCP、Memory 和会话隔离沿用 P1。Web 只输出标量估算和能力轨迹。 [配置](GETTING_STARTED.md#p2-上下文与-token-估算)
+`ContextEngine` 生成角色受限的模型可见视图，会话存储保存原始对话和业务证据。`AgentLoop` 在请求钩子之后应用显式的上下文策略。随后 `BudgetedClient` 按原上界预留费用，SDK 钩子可观测实际发送的序列化请求，账本依旧依据真实 Usage 或原保守规则结算。Lite 和 Full 的能力装配、Qwen Worker 生命周期、MCP、Memory 和会话隔离沿用 P1。Web 只输出标量估算和能力轨迹。 [配置](GETTING_STARTED.md#p2-上下文与-token-估算)
 
 ## 正式配置与评测边界
+
+当前产品验证范围见[评测收口](TESTING.md#pr-82-评测收口)。以下为历史 USD 对照。
 
 P5B 和 P5C 真实评测保留 Full 的 Multi Agent、LangGraph、既有 Memory 和 relevance RAG。SQLite 使用合成美元数据，身份和订单归属均由沙箱工具约束。银行结算、物流、邮件与生产认证处于本次验证范围之外。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)

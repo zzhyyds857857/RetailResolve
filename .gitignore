@@ -8,6 +8,7 @@
 !/assets/
 /assets/*
 !/assets/*.svg
+!/assets/customer-airpods.png
 !/assets/*.gif
 !/assets/p5c-workbench.jpg
 !/assets/p5c-policy-evidence.jpg
@@ -127,7 +128,10 @@
 !/docs/RAG_DESIGN.md
 !/docs/TESTING.md
 !/docs/TOOL_SECURITY.md
-!/docs/PR2A_SESSION_RECOVERY_PRD.md
+!/docs/archive/
+/docs/archive/*
+!/docs/archive/PR2A_SESSION_RECOVERY_PRD.md
+!/docs/archive/PR2A_IMPLEMENTATION_EVIDENCE.md
 /data/
 /evaluation/data/
 /evaluation/results/

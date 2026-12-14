@@ -4,6 +4,8 @@
 
 ## 中文展示环境 cn-v1
 
+首次运行建议按顺序完成[本地启动](#本地启动)第 1、2 步、下方中文初始化、最后第 4、5 步。第 3 步的通用初始化由中文命令替代。先在仓库根目录激活虚拟环境（Bash 使用 `source .venv/bin/activate`）。`RETAIL_POSTGRES_EXECUTOR` 默认是 0，执行对话须显式设为 1。
+
 沿用下面的启动步骤，先为中文环境准备**单独的空 PostgreSQL 数据库**和连接串。在初始化、Web、所有执行器启动之前设置同一组环境变量。保留原 USD 环境及其卷。未指定 RETAIL_DATASET 时仍为 usd-v1。不要把同一份 .env 用于两个环境。
 
 从 [τ² v2.0.0 中文区域 Retail 文件](https://raw.githubusercontent.com/sierra-research/tau2-bench/989d3285ae669e49503324bdb9981bf14fccedeb/data/tau2/multilingual/zh/regional/retail.json) 保存原始字节为独立目录下的 retail.json。以下示例使用 Bash，假定已激活含 postgres 依赖的环境，DATA 为该目录的绝对路径，已安全设置 RETAIL_POSTGRES_DSN。

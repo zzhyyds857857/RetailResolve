@@ -2,11 +2,15 @@
 
 运行环境为 Python 3.12 和 uv，Web 构建另需 Node.js 与 npm。Windows 用户可在 PowerShell 构建 Web，再从 WSL2 Ubuntu 进入同一仓库启动 Python 服务。先安装锁定依赖。首次同步依赖和获取运行资产会访问上游，播放已发布的回放不会调用模型。 [Python 依赖](../pyproject.toml) · [前端依赖](../web/package.json)
 
-共享数据库产品模式见 [PostgreSQL 启动与验证](POSTGRES_PRODUCT.md)。
+## 选择入口
+
+- **消费者界面**：按 [PostgreSQL 启动与验证](POSTGRES_PRODUCT.md) 准备 cn-v1 数据，在 8000 端口登录。快速体验用中文 Multi + Lite。推荐演示先[准备 Full 资源](#准备-full-资源)，再启用 Full + relevance。未设置数据集时仍为 usd-v1。
+- **无密钥历史回放**：使用下方 8010 工作台。后文的基础实时会话、PR #2A 恢复、普通 API 和 CLI 保留用于 SQLite 兼容与对照。请为不同数据集使用独立终端、配置及存储。
+- **实时会话**：先配置私有模型凭证。发送对话可能产生费用。离线复现见[评测入口](POSTGRES_PRODUCT.md#离线复现)。
 
 ## 无密钥播放 Web 回放
 
-在 Windows PowerShell 执行：
+确保未设置 `RETAIL_POSTGRES_DSN`，在 Windows PowerShell 执行：
 
 ```powershell
 git clone https://github.com/zzhyyds857857/RetailResolve.git
@@ -25,6 +29,8 @@ uv run --locked python -m api.web_console
 访问 `http://127.0.0.1:8010`，选择「录制回放」。简体中文优先选择通过校验的真实录制，录制不可用时回退到固定脚本演示。播放无需 `.env`、供应商密钥、固定业务种子或 Redis/Chroma。后端仅在 `web/dist` 存在时挂载静态前端。Vite 开发时运行 `npm.cmd --prefix web run dev`，并让后端保持在 8010。 [回放与复现](#回放与零费用复现)
 
 ## 基础实时会话
+
+以下至「普通 API 与 CLI」为历史兼容入口。当前消费者模式使用 [PostgreSQL 产品指南](POSTGRES_PRODUCT.md)。
 
 继续操作会向配置的模型供应商发请求并可能产生费用。第一次准备合成资产时，使用以下入口获取固定 τ² 种子、政策、任务和许可证。去掉 `--download` 可复核已有资产：
 
@@ -59,7 +65,7 @@ uv run --locked uvicorn api.web_console:app --host 127.0.0.1 --port 8010 --worke
 3. 应用回退前启用默认拒绝的部署网关。旧进程只绑定内部接口，网关仅公开经核验的健康检查及 Auth 登录、Token、身份查询和注销。关闭旧 DELETE、归档、恢复、新建、释放、回合、业务直读、快照、诊断和旧录制。要保留客户历史，使用经验证的新版本只读服务；旧应用不写 #2A 会话。
 4. 同一维护窗口备份 Auth 数据库及整个会话卷。使用已关闭服务的完整卷或经验证的 SQLite backup，避免单独复制仍在使用的 WAL 主文件。先在隔离副本按相同路径恢复，核验权限、原会话、原线程、账本和安全锚点。应用或配置回退不自动覆盖持久数据。
 
-[冻结 PRD](PR2A_SESSION_RECOVERY_PRD.md) · [分阶段验证记录](PR2A_IMPLEMENTATION_EVIDENCE.md)
+[冻结 PRD](archive/PR2A_SESSION_RECOVERY_PRD.md) · [分阶段验证记录](archive/PR2A_IMPLEMENTATION_EVIDENCE.md)
 
 ## 普通 API 与 CLI
 
@@ -127,7 +133,7 @@ RETAIL_QWEN_MODEL_DIR=./data/models
 | 工作流与上下文 | LangGraph、compiled | 同 Lite | 保留各阶段快照 |
 | 技能与发布 | on-demand、Request Plan、Response Guard、Publish Revision | 同 Lite | 由历史测试条件决定 |
 | Memory、Knowledge | 关闭 | Redis + Chroma Memory，公开 Knowledge V2 | 专项 Profile 自行装配 |
-| 检索与 Support | 关闭 | Qwen Embedding、Hybrid、Qwen Reranker，有限耳机排障 | 专项 Profile 自行装配 |
+| 检索与 Support | 关闭 | Qwen Embedding、Hybrid、Qwen Reranker，cn-v1 支持六型号排障 | 专项 Profile 自行装配 |
 | Task Facts | 默认关闭，可显式开启 | 默认关闭，可显式开启 | 由各 Profile 决定 |
 | 用户画像、Semantic Routing | 关闭 | 默认关闭。画像依赖经过身份核验的 Memory，语义路由只支持 Full Multi | 由各 Profile 决定 |
 
@@ -153,7 +159,7 @@ Web 固定费率来自代码中的历史价格，账本据此做本地预算和�
 
 ## 检索与画像可选项
 
-- Full 固定使用公开 Knowledge V2、Qwen Embedding、Hybrid 和 Qwen Reranker。旧语料与替代检索配置仍由独立评测装配。
+- Full 使用 Qwen Embedding、Hybrid 和 Qwen Reranker。cn-v1 使用 RR-CN-K1 与通用配对语料，旧 USD 环境使用 Knowledge V2。旧语料与替代检索配置仍由独立评测装配。
 - RETAIL_SUPPORT_COLLECTION 指定公共集合基础名，实际名称包含语料与向量身份。启动校验已有集合，检测到冲突时停止。
 - RETAIL_PROFILE_ENABLED 可显式设置为 true。产品画像只在 SQLite 会话已绑定经核验账户后读写。
 - RETAIL_TASK_FACTS 默认 false，可设 true 或 per_turn 使用逐轮提取，或设 event_driven 试用事件驱动提取。RETAIL_MEMORY_RECALL 默认 legacy，可设 on_demand 试用按需情景检索。 [P4 配置与验证](../evaluation/P4_RESULTS.md)
@@ -215,6 +221,8 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
 导出只在身份、预览、确认、SQLite、事件、Guard 与最终 SSE 的断言全部通过后发生。操作 ID、会话 ID 与时间戳由新运行生成。轻量演示无需 Redis、ChromaDB、本地检索模型或模型供应商凭证。历史 DeepSeek 试验见[验收与评测](../evaluation/RESULTS.md#v4-final-合并结果)。实时模型交互需要单独的付费授权。
 
 ## 真实模型录制
+
+[历史 P5C 工作台](../assets/p5c-workbench.jpg)和[USD 退货演示](../assets/p5c-s12-demo.gif)保留旧版界面，当前消费者界面见[项目首页](../README.md)。
 
 启动 Web 工作台，从「录制回放」选择「真实模型录制 · 三轮取消订单」。在 HTTPS 或本地 localhost／127.0.0.1 页面，浏览器读取公开 JSONL 后会与录制元数据中的 SHA-256 比对。可从任意回合查看 LangGraph 路径、模型输出、MCP 工具结果、Response Guard 和 SQLite 快照。选择第 2 轮，查看订单字段 `status` 从 `pending` 变为 `cancelled`。 [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据](../web/replays/06-real-cancel-order-zh.meta.json)
 

@@ -1,114 +1,123 @@
-<img src="assets/logo.svg" alt="RetailResolve" width="64" height="64" />
+<img src="web/public/logo.svg" alt="RetailResolve" width="48" height="48">
 
 # RetailResolve
 
-![Python](https://img.shields.io/badge/Python-3.12-3776AB) ![LangGraph](https://img.shields.io/badge/LangGraph-workflow-193549) ![MCP](https://img.shields.io/badge/MCP-stdio-006B60) ![React](https://img.shields.io/badge/React-TypeScript-176B87) ![License](https://img.shields.io/badge/License-MIT-555555)
+简体中文 · [English](README.en.md) · [运行指南](docs/POSTGRES_PRODUCT.md) · [验证记录](docs/TESTING.md)
 
-面向电商售后的多 Agent 系统和开发者工作台。代表场景从无线耳机蓝牙排障开始，经 Technical 向 Billing 交接、核验本人订单、展示退货预览及后续确认，最终在 SQLite 中提交退货申请。也支持通用商品和订单查询、取消与修改、退换货、退款登记查询和模拟人工交接。订单及金额来自**美元合成零售沙箱**。
+面向消费电子与智能家居的 AI 售后客服。用户可以在同一段对话里排查故障、核对商品和订单、申请取消或退换货，并追问退款进度。每笔写操作先展示详情，用户可以确认或撤回。
 
-简体中文 · [English](README.en.md) · [快速启动](#快速启动) · [架构和事务](#架构和事务) · [评测结果](#评测结果) · [设计文档](docs/ARCHITECTURE.md)
+**合成零售沙箱。** 中文演示使用人民币订单和模拟政策。退款登记、支付渠道和人工交接均为模拟记录，系统不接入真实支付、物流或人工坐席。
 
-![S12 八轮真实评测回放，含排障、交接、预览、确认与订单终态](assets/p5c-s12-demo.gif)
+![消费者界面中 AirPods 4 排障及尝试后的追问](assets/customer-airpods.png)
 
-演示取自 P5C S12 Full Multi 真实评测，八轮及订单终态来自脱敏证据。GIF 用真实浏览器按轮回看录制，展示节奏经过压缩。交互回放可查看每轮 LangGraph 路径、模型 Usage、工具轨迹和本地账本。另有 H09 公开政策咨询回放，以及历史三轮取消订单录制。 [回放来源与校验](docs/TESTING.md#公开回放与证据)
+*消费者界面实拍 · 中文合成订单环境 · 脚本模型演示。*
 
-## 核心能力
+## 从排障到退货
 
-| 能力 | 正式行为 |
-| --- | --- |
-| 角色与工具权限 | Full B0 使用 Retail Multi Agent 和 LangGraph。Technical 负责公开商品与排障。Billing 在权限范围内处理本人订单与交易。 |
-| 上下文与指令 | Compiled legacy Context、按需 Skills、Request Plan、Publish Revision 与 Response Guard 保持正式默认。 |
-| 检索与政策 | Full 使用 relevance RAG、本地 Knowledge V2 和 Qwen。确认是纯公开政策咨询时，Policy Evidence Gate 走 Billing 只读路径，按必要证据组给出带引用答复。 |
-| 记忆和实验能力 | Full 沿用既有 Memory。Profile、Task Facts、Semantic Routing 默认关闭。Adaptive RAG、按需 Memory、Tokenizer 与任务感知 Context、事件驱动 Task Facts 均可显式试用。 |
-| 工作台与评测 | 左栏对话、中栏 SQLite 业务证据、右栏工作流和工具轨迹。回放固定采集时的配置，费用显示本地账本。Single 保留轻量和消融入口，Lite 保留快速启动。 |
+以 AirPods 4 为例，以下是可以演示的流程，真实模型尚未完成这条端到端评测。
 
-## 相对 OrderWeave 的贡献
+1. **“我的耳机连不上。”** 型号不明确时先澄清。Technical 根据适用资料排障，Support 分开记录已建议和用户明确尝试过的步骤。
+2. **“都试过了，想退货。”** Billing 通过授权工具核对同一商品的订单。演示订单 `#W9800000` 的退货预览显示 **¥899.00** 和原支付方式。
+3. **确认或撤回。** 用户下一轮明确确认后，系统复核订单版本和预览，将退货申请写入 PostgreSQL。申请提交、退款登记和银行到账分别判断，缺少支付渠道证据时不声称到账。
 
-[OrderWeave](https://github.com/zaughterCoding/OrderWeave) 提供 LangGraph、Single 与 Multi、stdio MCP、两阶段写入、Web 台和 τ² 评测基础。RetailResolve 在此基础上实现角色视图隔离、事件核定的 Request Plan、定向撤回和退款事实发布，构建可复现的中文 Knowledge V2 与证据组，统一 Runtime Profile 和资源复用，并维护固定版本、数据、评分器和账本的中文售后验证。 [Agent 设计](docs/AGENT_DESIGN.md) · [检索设计](docs/RAG_DESIGN.md) · [评测入口](evaluation/README.md)
-
-## 架构和事务
+## 系统架构
 
 ```mermaid
-flowchart LR
-  Browser[Web console] --> API[FastAPI Web]
-  CLI[API / CLI] --> Runtime[Retail runtime]
-  API --> Runtime
-  API --> Replay[Read-only JSONL replay]
-  Runtime --> Workflow[LangGraph and Agent Loop]
-  Workflow --> Agents[Technical / General / Billing / Escalation]
-  Agents --> Context[Compiled context and on-demand Skills]
-  Agents --> MCP[stdio MCP]
-  MCP --> SQLite[(SQLite sandbox)]
-  Agents --> Guard[Publish Revision and Response Guard]
-  Agents --> Knowledge[Full: local Knowledge V2 and Qwen]
-  Workflow --> Memory[Full: Redis and Chroma Memory]
-  Workflow --> Ledger[Local Usage ledger]
+flowchart TD
+    UI["React · Customer"] --> W["FastAPI · Auth / Session / Run"]
+    W --> G["LangGraph · Request Plan / Context / Skills"]
+    G --> A["General · Technical · Billing · Escalation"]
+    A --> T["MCP stdio · scoped tools"]
+    T --> P[("PostgreSQL · orders / confirmations / events")]
+    W --> P
+    G --> C[("PostgreSQL · checkpoints")]
+    G -.-> M["Full · Memory / Redis / Chroma"]
+    A -.-> K["Full · BM25 + Qwen Embedding / Chroma"]
+    K --> R["RRF + Qwen Reranker"]
+    R --> A
+    G -.-> F["Public FAQ · constrained text stream"]
+    F -.-> UI
+    F --> V["Response Guard / publication"]
+    A --> V
+    V --> P
+    V --> UI
 ```
 
-后端先通过 MCP 核验身份、订单归属与目标，生成并持久化待确认预览。后续明确确认须匹配原操作、参数和当前业务状态。撤回使旧确认失效，未知结果由业务事实对账。
+虚线表示按条件启用的路径。只有符合条件的公开排障可提前显示受限文本，正式答复替换临时内容。订单和交易草稿不提前发送。
 
-```mermaid
-sequenceDiagram
-  participant U as Customer
-  participant A as Technical / Billing
-  participant M as MCP service
-  participant D as SQLite
-  U->>A: Troubleshoot, then request a return
-  A->>M: Verify identity and order, prepare preview
-  M->>D: Save pending action
-  A-->>U: Display USD preview and operation ID
-  U->>A: Confirm the shown action in a later turn
-  A->>M: Submit the matching operation
-  M->>D: Validate confirmation and commit once
-  A-->>U: Report return requested and unverified settlement
-```
+- **多目标与权限。** Request Plan 跟踪未完成事项，角色只接收必要上下文并按需加载 Skill。MCP 校验身份、订单归属和确认记录。
+- **型号与证据。** 中文知识库为两款耳机、两款智能音箱和两款路由器提供 30 段技术摘要。Full 可融合关键词和向量检索并重排。直接引用公开步骤不计为检索。
+- **断线与防重。** HTTP 幂等键关联 Run 和 Attempt。断线后按原 Run 回读正式结果，订单行锁、版本和操作标识防止重复提交。结果不明时停止并核对。
 
-## 评测结果
-
-| 检查 | 结果与适用范围 |
-| --- | --- |
-| P5C 离线回归 | **737 passed、25 skipped、0 failed**，行为修复 Commit `171ea95a87c649762151930dc2d1c8e934500c35`。Full Web Multi 和 Single 专项使用真实本地资源及模拟生成。 |
-| P5C 真实定向 | **8/8 业务槽 + 1 次 Usage 冒烟**，29 业务轮，106 次真实请求，实际被测 Commit `d2f76feba190f906afbf0338e8e9f63da4a8413a`。H09 三次均覆盖 **4/4** 证据组。两笔预期退货，观察到零未授权、重复或错误目标事务。 |
-| V4 Final / 历史 τ-retail | **33/36** 与 **36/39**，分别按历史实际版本和口径记录。 |
-| P5B 官方英文 τ² 子集 | **0/8** 成功，pass² **0/4**。中文 τ-bench 2.0 仅完成离线兼容性审计。 |
-
-P5C 是已知缺陷的定向回归，结果对应上表的范围。 [完整 P5 报告](evaluation/P5_RESULTS.md) · [P2～P4 与历史结果](evaluation/RESULTS.md)
+[架构](docs/ARCHITECTURE.md) · [Agent](docs/AGENT_DESIGN.md) · [知识](docs/RAG_DESIGN.md) · [工具权限](docs/TOOL_SECURITY.md) · [流式](docs/CUSTOMER_STREAMING.md) · [并发](docs/concurrent-runs.md)
 
 ## 快速启动
 
-### 1. 无 API Key 的回放
+以下命令在 Linux / WSL 的 Bash 执行，使用 Python 3.12、uv、Node.js 和 npm。B、C 另需 Docker Compose。
 
-先构建 Web，然后启动本地只读回放入口。Windows 用户可用 PowerShell 构建，再在同一仓库的 WSL2 运行 Python。
+### A · 无密钥历史回放
 
-```sh
+```bash
+git clone https://github.com/zzhyyds857857/RetailResolve.git
+cd RetailResolve
 npm --prefix web ci
 npm --prefix web run build
 uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-打开 `http://127.0.0.1:8010`，选择「录制回放」。此模式无需 Redis、Chroma、Qwen、本地订单种子或模型 Key。
+打开 [开发者工作台](http://127.0.0.1:8010) 的「录制回放」。播放旧版 USD 案例无需模型密钥，不会调用模型。使用干净终端，不设置 `RETAIL_POSTGRES_DSN`。
 
-### 2. Lite 真实对话
+### B · PostgreSQL + Multi + Lite
 
-使用 `uv run --locked python -m evaluation.prepare_assets --download` 准备固定合成资产。按 `.env.example` 配置 Anthropic 兼容供应商、模型与 Key。打开工作台，选择「实时 → Lite」，可选 Single 或 Multi。发送实时消息可能产生供应商费用。 [运行指南](docs/GETTING_STARTED.md#基础实时会话)
+先完成 A 的克隆和前端构建。以下示例在全新专用数据库运行。默认数据集为 `usd-v1`，默认配置为中文 Multi + Lite。这里显式启用 `cn-v1`，请勿复用 USD 数据卷。
 
-### 3. Full 真实运行
+1. 按[资产与启动说明](docs/POSTGRES_PRODUCT.md)保存固定 τ² v2.0.0 中文区域文件为 `$DATA/retail.json`，设置 `DATA` 为仓库外可写目录的绝对路径。
+2. 在当前终端私密设置 `RETAIL_POSTGRES_PASSWORD` 和 `RETAIL_POSTGRES_DSN`，默认连接 `127.0.0.1:55432`，用户名和数据库均为 `retailresolve`。
+3. 参考 [.env.example](.env.example) 配置 `ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 和 `LLM_MODEL`。**实时对话可能产生供应商费用。**
 
-按运行指南准备 Redis、HTTP Chroma、固定 Qwen 和本地 MiniLM 缓存，配置资源路径，然后在工作台选「实时 → Full」。保持默认策略即可使用正式 B0。 [Full 资源](docs/GETTING_STARTED.md#准备-full-资源)
+```bash
+uv sync --locked --group postgres
+source .venv/bin/activate
+docker compose -f compose.postgres.yml up -d --wait
 
-## Web 工作台
+export RETAIL_DATASET=cn-v1 RETAIL_LANGUAGE=zh RETAIL_AGENT_MODE=multi
+export RETAIL_RUNTIME_PROFILE=lite RETAIL_POSTGRES_EXECUTOR=1
+export RETAIL_SEED_PATH="$DATA/cn.json" RETAIL_POLICY_PATH="$PWD/knowledge/cny/policy.md"
+export HARNESS_SEED_PATH="$RETAIL_SEED_PATH" HARNESS_POLICY_PATH="$RETAIL_POLICY_PATH"
+python -m evaluation.build_cn "$DATA/retail.json" "$RETAIL_SEED_PATH"
+python -m api.postgres_init "$RETAIL_SEED_PATH" --account demo-cn --customer xue_li_9219
+uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
+```
 
-持久会话的私有卷、单 worker 启动、发布开关与回退步骤见 [Web 会话恢复与安全回退](docs/GETTING_STARTED.md#web-会话恢复与安全回退)。
+首次初始化时设置密码，使用 `demo-cn` 登录[消费者界面](http://127.0.0.1:8000)。种子构建与建号只执行一次。重启保留上述环境，仅运行最后一行。Lite 不初始化完整知识库、Support 或 Memory。
 
-![最终三栏工作台，S12 第八轮回执与订单状态变更](assets/p5c-workbench.jpg)
+### C · 推荐演示 · CNY + PostgreSQL + Multi + Full + relevance
 
-- **对话**提供角色、证据引用、美元预览和最终回执。待确认操作与实际写入分开展示。
-- **业务证据**可以切换快照，查看 Request Plan、操作事件和订单状态变化。公开回放只展示可核验的业务投影。
-- **执行轨迹**区分真实角色和节点、执行过的 MCP 与被拦截提议、配置与使用状态，以及实际必要证据组。 [H09 政策证据截图](assets/p5c-policy-evidence.jpg)
+停止 B 的 Web 进程，保留同一环境和数据库。按 [Full 资源](docs/GETTING_STARTED.md#准备-full-资源)准备 MiniLM 缓存、Qwen Embedding 与 Reranker 快照和独立 worker。配置 Redis 连接及 HTTP Chroma，默认端口 6380、8002。仅在隔离网络启动，已有服务可跳过第一行。
 
-## 已知限制与文档
+```bash
+docker compose -f compose.yml up -d redis chromadb
+export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
+uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
+```
 
-真实支付、银行到账、仓储、外部履约和生产负载未验证。S12 Multi 第六轮普通订单说明部分正确数值省略币种，交易预览和回执明确使用美元。可选策略的收益仅限各自实验范围。公开评测回放保留采集到的回合顺序与用量，轮内 Web SSE 时间未记录。
+仍访问 [8000](http://127.0.0.1:8000)。SQLite 和旧工作台保留用于历史复现，Single 用于消融。adaptive、语义路由、画像和 Task Facts 默认关闭。Compose 负责依赖服务，Web 应用单独启动。
 
-[启动与配置](docs/GETTING_STARTED.md) · [架构](docs/ARCHITECTURE.md) · [Agent 设计](docs/AGENT_DESIGN.md) · [工具安全](docs/TOOL_SECURITY.md) · [验证与证据](docs/TESTING.md) · [MIT 许可证](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
+## 验证范围
+
+| 范围与版本 | 结果 |
+|---|---|
+| [V4 Final](evaluation/RESULTS.md#v4-final-合并结果) · `90bd4bf` | 历史中文合成场景，严格通过 **33/36（91.67%）** |
+| [P5C](evaluation/P5_RESULTS.md#p5c-真实定向结果) · `d2f76fe` | 历史 USD / SQLite，独立复核 **9/9**，含 8 个业务槽及 1 个冒烟 |
+| PostgreSQL CNY · `4b58330` | 真实组件、离线 HTTP 模型夹具，M01 三轮取消追问与 K1 公开流式排障通过 |
+| DeepSeek · `19b1ba2` → `a54d2a6` | 普通工具块通过，原流式达到输出上限失败，单次补测通过 · PASS_AFTER_RETEST |
+| 真实模型业务 · `a54d2a6` | **NOT_MEASURED** · 评测并发冲突触发停止，1 FAIL、19 NOT_RUN，无完整场景 |
+
+各批次分母独立。正式部署与生产负载尚待验证。详见[测试与证据](docs/TESTING.md)和[评测方法](evaluation/README.md)。
+
+## 来源与许可
+
+基于 [OrderWeave](https://github.com/zaughterCoding/OrderWeave) 的 LangGraph、MCP、两阶段写入与评测基础开发。RetailResolve 扩展了中文型号排障、角色隔离、退款事实核验和 PostgreSQL 多用户会话恢复。
+
+[MIT](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [τ² MIT](knowledge/cny/LICENSE) · [型号与官方资料来源](mcp_tools/model_knowledge.py)

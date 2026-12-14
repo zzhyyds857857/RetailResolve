@@ -1,12 +1,12 @@
 # Agent 运行、路由与请求清单
 
-正式默认架构由 General、Technical、Billing 和 Escalation 组成。早期通用客服的角色、路由和工具已经退出产品。零售 Single Agent 和 Multi Agent 继续复用 AgentLoop、MCP、SQLite、权限和发布机制，运行差异可用于消融。Technical 的排障知识集中于固定的无线耳机语料，其他商品仍依据目录和订单记录处理售后。 [入口差异](GETTING_STARTED.md#配置参考)
+[PostgreSQL 产品](POSTGRES_PRODUCT.md)推荐使用中文 Multi，由 General、Technical、Billing 和 Escalation 组成。早期通用客服的角色、路由和工具已经退出产品。零售 Single Agent 和 Multi Agent 继续复用 AgentLoop、MCP、权限和发布机制，运行差异可用于消融。cn-v1 的 Technical 可按明确型号查找耳机、音箱和路由器资料。受限公开排障可直接引用步骤，详见[流式边界](CUSTOMER_STREAMING.md)。 [入口差异](GETTING_STARTED.md#配置参考)
 
 ### Agent Loop 与评测 harness
 
 [AgentLoop](../agents/agent_loop.py) 把状态和工具 schema 发给模型，解析 tool use，调用相应处理器，再把 tool result 回填给模型。轮次、调用预算、可用工具和钩子限制下一步。每轮模型和工具调用进入事件轨迹。写入确认、授权和数据库事务由零售层执行。
 
-[评测 harness](../evaluation/harness/run.py) 装配被测运行时及独立会话，把模型响应、工具、账本、数据库和评分关联到固定槽位。离线集成可替换供应商传输，真实本地 MCP 和 SQLite 仍可执行。官方 τ² worker、冻结中文场景和完整 pytest 分别有各自口径。 [测试和评测入口](../evaluation/README.md)
+[产品演练](../evaluation/harness/product_eval.py)通过 PostgreSQL Web API 进入真实会话，按 Run 回读正式回复并核对数据库终态。[历史评测 harness](../evaluation/harness/run.py) 装配被测运行时及独立会话，把模型响应、工具、账本、数据库和评分关联到固定槽位。离线集成可替换供应商传输，真实本地 MCP 和 SQLite 仍可执行。官方 τ² worker、冻结中文场景和完整 pytest 分别有各自口径。 [测试和评测入口](../evaluation/README.md)
 
 ### LangGraph 与角色协作
 
@@ -35,9 +35,9 @@
 
 | 数据 | 内容 | 持久化与作用域 |
 | --- | --- | --- |
-| 会话消息与工具往返 | 用户输入、角色工具调用与结果、已发布回复 | SQLite 会话日志。compiled 模式用事件和工具往返构造请求材料，window 使用可见轮次窗口 |
+| 会话消息与工具往返 | 用户输入、角色工具调用与结果、已发布回复 | 会话日志。compiled 模式用事件和工具往返构造请求材料，window 使用可见轮次窗口 |
 | Context State | 大纲、摘要、截断或保留信息 | 与会话关联。上下文预算约束拼装后的模型输入，当前轮业务证据优先 |
-| Request Plan | 用户目标、订单关联、操作进度 | SQLite，作用域为会话。业务状态来自 Store |
+| Request Plan | 用户目标、订单关联、操作进度 | 业务库，作用域为会话。业务状态来自 Store |
 | Task Facts | 用户已表达的结构化事实和值及变更 | SQLite，会话作用域。必须启用提取，在 compiled 模式供上下文使用 |
 | Memory | 近期历史、压缩摘要和向量情节 | 可选。Redis 承载会话数据与投递状态，Chroma 承载向量情节 |
 | Profile | 经过校验的用户画像字段 | 可选且依赖 Memory。按隔离的用户键标识，在同一命名空间下可跨会话 |
@@ -71,7 +71,7 @@ Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话�
 
 `RETAIL_MEMORY_RECALL=on_demand` 对整句问候、致谢和少量独立公共支付方式问题做按需召回。打开待确认操作、Request Plan 活动目标、相关 Support Packet，或存在读取与计划错误时，继续查询情景记忆。Redis 快照、Outbox 恢复、写入和压缩仍沿用原流程。对 Compiled Context 的当前及历史状态投影做逐字去重，保留没有出现在当前对话视图中的文本。原始日志和业务记录保留完整。Technical 仍由角色视图隔离。
 
-产品会话优先使用 SQLite 中发布的可见对话进行消歧。SQLite 与 MCP 提供业务事实，当前用户消息和服务端确认记录决定授权，当前 Request Plan 与本轮表达解释任务目标。Memory、Profile、摘要、Task Facts 和 Handoff 都是参考输入。Profile 记录更新时刻，当前读取没有时间过期判断，因此旧偏好仍可能被读取。
+产品会话优先使用已发布的可见对话进行消歧。业务库与 MCP 提供业务事实，当前用户消息和服务端确认记录决定授权，当前 Request Plan 与本轮表达解释任务目标。Memory、Profile、摘要、Task Facts 和 Handoff 都是参考输入。Profile 记录更新时刻，当前读取没有时间过期判断，因此旧偏好仍可能被读取。
 
 `RETAIL_TASK_FACTS=event_driven` 只在完整且独立的问候和致谢中记录安全跳过。其余输入走既有预算阶段和原文校验，包括短确认、否定、条件、撤回和模糊代词。安全跳过推进 SQLite 已处理回合。提取失败保留原事实和原处理位置，可在同轮重试。Request Plan、身份核验及确认独立运行。 [P4 对照](../evaluation/P4_RESULTS.md)
 
