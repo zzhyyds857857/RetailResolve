@@ -83,7 +83,7 @@ def check_wire(data, maximum, stream):
 FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
-def observe(data, meta):
+def observe(data, meta, *, retest=False):
     if data.get("type") in ("message", "message_start"):
         msg = data.get("message", data)
         if not msg.get("id") or msg.get("model") not in (MODEL, VERSION) or "message_id" in meta:
@@ -92,9 +92,10 @@ def observe(data, meta):
         usage = msg.get("usage") or {}
     elif data.get("type") == "message_delta":
         usage = data.get("usage") or {}
-        if not set(FIELDS) <= usage.keys() or "usage" not in meta or meta.get("final"):
+        # A complete cumulative bill can settle even when the opening frame was lost.
+        if not set(FIELDS) <= usage.keys() or ("usage" not in meta and not retest) or meta.get("final"):
             raise Stop("missing final usage")
-        if any(k in usage and usage[k] != meta["usage"][k] for k in FIELDS if k != "output_tokens"):
+        if "usage" in meta and any(usage[k] != meta["usage"][k] for k in FIELDS if k != "output_tokens"):
             raise Stop("stream accounting changed")
         meta["final"] = True
     else:
@@ -113,6 +114,7 @@ class ObservedStream(httpx.AsyncByteStream):
 
     async def __aiter__(self):
         pending = b""
+        terminal = None
         async for chunk in self.response.aiter_bytes():
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
@@ -120,10 +122,27 @@ class ObservedStream(httpx.AsyncByteStream):
                     data = json.loads(line[5:])
                     if self.audit:
                         self.audit(data)
-                    observe(data, self.meta)
+                    if self.audit and data.get("type") == "message_delta" and self.meta.get("final"):
+                        # Repeated identical bills fail protocol but settle once. Conflicts stay unknown.
+                        if data.get("usage") != self.meta["final_usage"]:
+                            self.meta["validated"] = False
+                        raise Stop("repeated final event")
+                    observe(data, self.meta, retest=bool(self.audit))
                     if self.audit and data.get("type") == "message_delta":
                         self.meta["validated"] = True
-            yield chunk
+                        self.meta["final_usage"] = data["usage"]
+                    if self.audit and data.get("type") == "message_stop" and terminal is None:
+                        # SDK returns on first stop. Audit subsequent chunks through EOF first.
+                        terminal = []
+            if terminal is None:
+                yield chunk
+            else:
+                terminal.append(chunk)
+        if terminal is not None:
+            if pending.strip():
+                self.audit({"type": "incomplete_tail"})
+            for chunk in terminal:
+                yield chunk
 
     async def aclose(self):
         await self.response.aclose()

@@ -11,6 +11,7 @@ from evaluation.retail_ledger import RetailLedger
 from .product_budget import Batch, FIELDS, LIMITS, MODEL, RETEST, SESSION_CNY, Stop, client, retest_payload
 
 ORIGINAL = {
+    "smoke-scores.json": "15f05cd96dde8fc64f228d21a7a8200827ef36e5d48bd22fd2a196637516636c",
     "journal": "7ae998fe6815246145d7f70f2c63743684e8d3195180742e9c8831bd303135d0",
     "smoke.sqlite": "3e2f1505695078b9f8a8f18fe2207754b6d4fa4f2a8cf014bb7c4366f10dff0d",
     "smoke-accounting.json": "ad48089ad492ac393edd6379716d441298596da999c22b72472868cf352d4f00",
@@ -123,26 +124,61 @@ def accounting(history, events):
                              not any(p["settled"] == e["request"] for p in paid)])
 
 
+def verify_frames(frames, paid, result):
+    # Ignore keepalives only between protocol events, never after message_stop.
+    if not frames or frames[0].get("type") != "message_start" or frames[-1].get("type") != "message_stop":
+        raise Stop("missing stream boundary")
+    sequence = [frame for frame in frames if frame.get("type") != "ping"]
+    kinds = [frame["type"] for frame in sequence]
+    if len(kinds) < 6 or kinds != (["message_start", "content_block_start"]
+                                  + ["content_block_delta"] * (len(kinds) - 5)
+                                  + ["content_block_stop", "message_delta", "message_stop"]):
+        raise Stop("unexpected SSE order")
+    message = sequence[0].get("message", {})
+    block = sequence[1].get("content_block", {})
+    if (message.get("id") != paid["provider"]["message_id"] or message.get("model") != paid["provider"]["model"]
+            or message.get("content") != [] or block != {"type": "text", "text": ""}
+            or any(type(f.get("index")) is not int or f["index"] != 0 for f in sequence[1:-2])):
+        raise Stop("unexpected content block")
+    texts = []
+    for frame in sequence[2:-3]:
+        delta = frame.get("delta", {})
+        if delta.get("type") != "text_delta" or not isinstance(delta.get("text"), str):
+            raise Stop("unexpected delta")
+        if delta["text"].strip():
+            texts.append(delta["text"])
+    if not texts or texts != [text for _, text in result["deltas"]]:
+        raise Stop("text evidence mismatch")
+    final = sequence[-2]
+    usage = final.get("usage") or {}
+    if (final.get("delta", {}).get("stop_reason") != "end_turn"
+            or any(type(usage.get(k)) is not int or usage[k] < 0 for k in FIELDS)
+            or [usage[k] for k in FIELDS] != paid["tokens"]
+            or {k: usage[k] for k in FIELDS} != paid["provider"]["usage"]):
+        raise Stop("invalid final event")
+
+
 def verify(folder, events, result):
     if len(events) != 2 or not result["deltas"] or result["deltas"][0][0] >= result["end"]:
         raise Stop("incomplete retest")
     ticket, paid = events
     dispatch, *frames = [row["data"] for row in rows(folder/"wire.jsonl")]
-    deltas = [f for f in frames if f["type"] == "message_delta"]
+    verify_frames(frames, paid, result)
     if (dispatch.get("state") != "DISPATCH_STARTED" or dispatch["payload"] != retest_payload()
             or dispatch["request"] != ticket["request"] or not ticket["stream"]
             or ticket["sid"] != "smoke" or ticket["upper"] != 209920000
             or ticket["stage"] != RETEST or paid["settled"] != ticket["request"]
-            or result.get("stop_reason") != "end_turn" or len(deltas) != 1
-            or deltas[0]["delta"]["stop_reason"] != "end_turn" or frames[-1]["type"] != "message_stop"
+            or result.get("stop_reason") != "end_turn"
             or not paid["provider"]["final"] or paid["tokens"][1] > 256
-            or [deltas[0]["usage"][field] for field in FIELDS] != paid["tokens"]
             or paid["paid"] != sum(n * rate for n, rate in zip(paid["tokens"], (200, 800, 4, 0)))):
         raise Stop("stream protocol")
     db = sqlite3.connect((folder/"retest.sqlite").as_uri()+"?mode=ro", uri=True)
     try:
-        entry, = db.execute("SELECT request_id, status, usage_present, actual_cny FROM entries")
-        if entry[:3] != (paid["settled"], "success", 1) or round(entry[3]*1e8) != paid["local"]:
+        entry, = db.execute("""SELECT request_id, status, usage_present, actual_cny,
+            input_tokens_main, output_tokens, cache_read_tokens, cache_write_tokens, input_tokens FROM entries""")
+        main, _, hit, write = paid["tokens"]
+        if (entry[:3] != (paid["settled"], "success", 1) or round(entry[3]*1e8) != paid["local"]
+                or list(entry[4:8]) != paid["tokens"] or entry[8] != main + hit + write):
             raise Stop("ledger mismatch")
     finally:
         db.close()

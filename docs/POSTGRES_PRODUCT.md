@@ -114,6 +114,10 @@ python -B -m evaluation.harness.product_eval "$BATCH" --inspect stream-retest
 
 核对原审批、journal、SQLite、原始事件、请求 ID、原始和当前 Commit/Tree、资产摘要及请求全文。仅限独立批准后，按照上文私有文件与摘要流程设置 authorized、RR_APPROVED_SHA256 和密钥。执行命令为 `python -B -m evaluation.harness.product_eval "$BATCH" --live stream-retest --approval "$PRIVATE_APPROVAL"`。固定一次 deepseek-flash 文本流，关闭思考，最多 256 Token，限定三条短步骤，不调用工具或自动重试。
 
+原始六份证据含 smoke-scores.json，检查、领取和业务续接时均核验。补测只接受单个 index 0 的纯文本块及按序到达的完整事件，允许中途 ping。收到首个 message_stop 后还须确认没有尾随事件。最终 Usage 的四项 Token 数须与 journal 和 SQLite 一致。相同的重复终账只结算一次，协议仍失败。终账冲突则保留预留。
+
+2026-12-14 对照[美元价表](https://api-docs.deepseek.com/quick_start/pricing/)和[人民币价表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，两表对应单价之比不构成汇率保证。仅在账户适用人民币价表、协议限额和收费项目不变时，峰价预留才是本地保守上界。美元结算或账户计价不明时先核实，不直接套用人民币限额推断供应商扣费。
+
 原 journal 为累计费用依据，SQLite 仅用于核对。锁定原 journal，独占创建 stream-retest 目录，原两笔峰价 ¥0.002874 加新预留 ¥2.099200 同时计入会话 ¥2.50 和整批 ¥5。claim.json 标记已领取，追加 journal 记录预留与结算，wire.jsonl 记录发送开始和事件。进程崩溃时即使仅有目录也禁止重领。已预留但无结算按 UNKNOWN 保留全额，须人工核账，不删除目录或重放。完整最终 Usage 可结算，协议仍可失败。
 
 检查追加目录的 accounting.json、retest.sqlite 和 protocol.json。只有有效增量、最终 Usage、message_stop、end_turn 和账本一致才记 RETEST_PASS / PASS_AFTER_RETEST。核对供应商账单后才可用原目录检查 business，重新独立审批，使用相同补测执行版本。正式执行独占 business 子目录，累计继承原两笔及补测一笔，不能重复领取。

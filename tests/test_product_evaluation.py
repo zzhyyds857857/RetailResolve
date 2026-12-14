@@ -286,6 +286,7 @@ def parent(tmp_path, monkeypatch):
     rt.persist(tmp_path, "approval-smoke.json", approval)
     rt.persist(tmp_path, "wire-smoke.jsonl", {})
     rt.persist(root, "smoke.sqlite", {})
+    rt.persist(root, "smoke-scores.json", [])
     rt.persist(root, "smoke-accounting.json", dict(peak=287400, outstanding=[], requests=2))
     events = [dict(grant=rt.digest(binding), caps=LIMITS), dict(request="a"),
               dict(settled="a", sid="smoke", paid=79600, local=39800), dict(request="b"),
@@ -303,6 +304,37 @@ def attempt(parent, fault="", caps=None, crash=None):
     class Response(Frames):
         async def __aiter__(self):
             async for chunk in super().__aiter__():
+                if b"event: message_start" in chunk and fault == "no-start":
+                    continue
+                if b"event: content_block_start" in chunk:
+                    if fault in ("thinking", "tool_use", "refusal"):
+                        chunk = chunk.replace(
+                            b'"type": "text"', json.dumps({"type": fault}).encode()[1:-1])
+                    if fault == "ping":
+                        yield b'event: ping\ndata: {"type":"ping"}\n\n'
+                if b"event: content_block_stop" in chunk:
+                    if fault == "no-block-stop":
+                        continue
+                    if fault == "late-block-stop":
+                        delayed = chunk
+                        continue
+                    if fault == "wrong-index":
+                        chunk = chunk.replace(b'"index": 0', b'"index": 1')
+                    if fault == "double-block-stop":
+                        yield chunk
+                if b"event: message_delta" in chunk:
+                    if fault == "late-block-stop":
+                        yield chunk
+                        yield delayed
+                        continue
+                    if fault in ("double-final", "conflict"):
+                        yield chunk
+                        if fault == "conflict":
+                            chunk = chunk.replace(b'"output_tokens": 4', b'"output_tokens": 5')
+                if b"event: message_stop" in chunk and fault in ("double-stop", "after-stop"):
+                    yield chunk
+                    yield chunk if fault == "double-stop" else b'event: ping\ndata: {"type":"ping"}\n\n'
+                    continue
                 if fault == "no-stop" and b"message_stop" in chunk:
                     return
                 yield chunk.replace(b"end_turn", b"max_tokens") if fault == "limit" else chunk
@@ -328,12 +360,16 @@ def attempt(parent, fault="", caps=None, crash=None):
         rt.execute(batch, wire)
 
 
-@pytest.mark.parametrize("fault,status", [("", "RETEST_PASS"), ("limit", "FAIL"), ("empty", "FAIL"),
+@pytest.mark.parametrize("fault,status", [
+    *[(fault, "FAIL") for fault in ("no-start", "no-block-stop", "double-block-stop",
+                                    "late-block-stop", "double-final", "double-stop",
+                                    "after-stop", "wrong-index", "thinking", "tool_use", "refusal")],
+    ("conflict", "UNKNOWN"), ("ping", "RETEST_PASS"), ("", "RETEST_PASS"), ("limit", "FAIL"), ("empty", "FAIL"),
                                           ("no-stop", "FAIL"), ("drop", "UNKNOWN"), ("timeout", "UNKNOWN"),
                                           ("partial", "UNKNOWN")])
 def test_protocol(parent, fault, status):
     root, spec = parent
-    if fault:
+    if status != "RETEST_PASS":
         with pytest.raises((Stop, RuntimeError)):
             attempt(parent, fault)
     else:
@@ -341,7 +377,7 @@ def test_protocol(parent, fault, status):
     folder = root/RETEST
     result = rt.read(folder/"protocol.json")
     assert result["stream_retest"] == status
-    assert result["combined_smoke_gate"] == ("BLOCKED" if fault else "PASS_AFTER_RETEST")
+    assert result["combined_smoke_gate"] == ("PASS_AFTER_RETEST" if status == "RETEST_PASS" else "BLOCKED")
     account = rt.read(folder/"accounting.json")
     assert account["requests"] == 3
     assert account["peak"] == 287400 + (0 if status == "UNKNOWN" else 9648)
@@ -466,3 +502,38 @@ def test_claim_not_reissued(parent, monkeypatch):
 def test_exact_budget_edge(parent):
     attempt(parent, caps=dict(session=210207400, batch=210207400))
     assert len((parent[0]/"calls").read_text().splitlines()) == 1
+
+
+def test_scores_pin_blocks_inspect_and_business(parent, monkeypatch):
+    root, spec = parent
+    monkeypatch.setattr(runner.subprocess, "check_output", lambda *a, **kw: "")
+    monkeypatch.setattr(sys, "argv", ["product_eval", str(root), "--inspect", RETEST])
+    (root/"smoke-scores.json").write_text('[{"status":"PASS"}]')
+    with pytest.raises(Stop, match="original evidence"):
+        runner.main()
+    for check in (rt.parent, rt.receipt):
+        with pytest.raises(Stop, match="original evidence"):
+            check(root, spec["binding"])
+    assert not (root/RETEST).exists()
+
+
+def test_scores_pin_blocks_continuation(parent):
+    from types import SimpleNamespace
+
+    root, spec = parent
+    attempt(parent)
+    (root/"smoke-scores.json").write_text("[] ")
+    provider = SimpleNamespace(phase="business", grant=rt.digest(spec["binding"]))
+    with pytest.raises(Stop, match="original evidence"):
+        runner.continue_batch(root, {}, provider, spec | {"phase": "business", "authorized": True})
+    assert not (root/"business").exists()
+
+
+def test_ledger_token_mismatch(parent):
+    import sqlite3
+    attempt(parent)
+    folder = parent[0]/RETEST
+    with sqlite3.connect(folder/"retest.sqlite") as db:
+        db.execute("UPDATE entries SET cache_read_tokens=cache_read_tokens+1")
+    with pytest.raises(Stop, match="ledger mismatch"):
+        rt.verify(folder, rt.rows(folder/"journal")[1:], rt.read(folder/"protocol.json"))
