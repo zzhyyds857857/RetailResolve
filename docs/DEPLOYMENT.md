@@ -154,26 +154,33 @@ docker compose --env-file .env.multi -f compose.multi.yml exec backend-a \
 - `backend-a` 与 `backend-b` 采用轮询分配，不启用 `ip_hash` 或粘性 Cookie，使用独立运行时卷（`retailresolve-product-multi-runtime-a` / `-b`），共享同一专用 PostgreSQL。
 - 通过 `resolver 127.0.0.11 valid=5s ipv6=off` + `zone` + `server ... resolve max_fails=1 fail_timeout=5s`（Nginx 1.27.5 开源版原生支持）实现 Docker 内部 DNS 动态刷新：后端容器重建更换 IP 后无需重启 Nginx 即可在约 5 秒内自动更新上游地址。
 - 使用被动失败剔除（`max_fails/fail_timeout`），**不是持续主动健康探测**。
-- `/api/web/sessions/*/turns` 显式设置 `proxy_next_upstream off`、`proxy_buffering off` 与 `proxy_read_timeout 300s`；普通 `/api/` 仅对幂等读方法在连接错误/超时时执行被动故障转移（未开启 `non_idempotent`，绝不自动重试已发出的业务 `POST`）。
+- `/api/web/sessions/*/turns` 显式设置 `proxy_next_upstream off`、`proxy_buffering off` 与 `proxy_read_timeout 300s`；专用写/状态变更路径（`/api/web/auth/(login|logout|token)`、`DELETE /api/web/sessions/*`、`/api/web/sessions/*/(open|archive|release)`）同样显式设置 `proxy_next_upstream off`，完全禁止任何代理重试（含发送前连接切换）。
+- 普通 `/api/`（各 `GET/HEAD` 只读接口及与列表共用 URI 的 `/api/web/sessions`）设置 `proxy_next_upstream error timeout`（**未开启 `non_idempotent`**）：`GET/HEAD` 读请求在连接错误或超时时自动切换至另一实例；非幂等 `POST /api/web/sessions` 一旦发出绝不重放，仅在请求字节尚未发出前的 TCP 连接失败时允许回退至另一实例。
 - 脱敏访问日志仅输出方法、路径（不含查询串/Cookie/请求体）、状态码与 `upstream_addr`，可用于核验实际流量分配。
 
 ---
 
-## 6. 零费用双实例复现验收命令
+## 6. 零费用双实例隔离验收环境与准入条件
 
-验收夹具与正式配置分离（不会读取或使用真实 API Key，真实供应商请求次数为 **0**）：
+零费用验收使用 [`deploy/acceptance/compose.multi.fixture.yml`](../deploy/acceptance/compose.multi.fixture.yml)，与正式双实例部署（`retailresolve-product-multi`、`127.0.0.1:8082`、`retailresolve_cn_multi`）**完全隔离**：
+
+- **独立项目与端口**：项目名固定为 `retailresolve-product-multi-acceptance`，默认回环端口为 `127.0.0.1:8083`（Nginx）与 `127.0.0.1:19091`（离线夹具控制面），不占用正式 `8080`/`8081`/`8082`。
+- **独立数据库与数据卷**：使用专用数据库 `retailresolve_cn_multi_acceptance` 与显式命名卷 `retailresolve-multi-acceptance-{pgdata,runtime-a,runtime-b}`，绝不读写正式卷。
+- **网络层零费用边界**：`postgres`、`db-init`、`backend-a`、`backend-b` 仅挂载到 `internal: true` 的 `retailresolve-multi-acceptance-internal` 网络（无默认外网路由，已实测外网 IP 与外部供应商域名在网络层直接阻断），仅 `frontend` 与 `llm-fixture` 额外桥接 `retailresolve-multi-acceptance-edge` 以暴露本机回环端口。
+- **脚本准入保护（Fail-Closed）**：[`deploy/acceptance/verify_multi.py`](../deploy/acceptance/verify_multi.py) 在执行任何写入、停机、重建或强杀前强制核验：目标属于专用验收项目、镜像为 `retailresolve-backend:lite`、`ANTHROPIC_BASE_URL=http://llm-fixture:9000`、`ANTHROPIC_API_KEY` 为固定无效测试键、双后端连接同一独立验收库且仅在 `internal: true` 网络上、未挂载任何正式卷、`base_url` 与验收前端端口一致、数据集为 `cn-v1` 且目标测试订单（`#W8770097`、`#W1013897` 等）处于干净初始状态。任一项不满足立即以退出码 `2` 中止，**绝不自动清空数据库或重置订单，且不输出任何真实密码或密钥**。重复执行前需显式创建干净的独立验收卷。
 
 ```bash
-# 使用私有未跟踪测试环境文件启动双实例 + 离线模型夹具
+# 使用私有未跟踪测试环境文件启动隔离验收栈（默认 127.0.0.1:8083 / 19091）
 docker compose --env-file /path/to/.env.multi.acceptance \
   -f compose.multi.yml \
   -f deploy/acceptance/compose.multi.fixture.yml \
   up -d --wait
 
-# 运行全部 A–H 验收项（负载均衡、跨实例续接、HTTP 幂等、跨实例事务竞争、
-# 全局/账号并发限额、停机/重建 DNS 更新、UNKNOWN/dirty 强杀保护、SSE 断线恢复、用户隔离）
+# 运行全部准入守卫 + A–H 验收项（真实供应商请求次数为 0）
 python -u deploy/acceptance/verify_multi.py \
-  --env-file /path/to/.env.multi.acceptance
+  --env-file /path/to/.env.multi.acceptance \
+  --base-url http://127.0.0.1:8083 \
+  --fixture-url http://127.0.0.1:19091
 ```
 
 ---
@@ -192,9 +199,10 @@ docker compose --env-file .env.multi -f compose.multi.yml up -d --wait
 ```
 
 独立命名数据卷清单：
-- **A · Lite 单实例**：`retailresolve-product-lite-pgdata`、`retailresolve-product-lite-runtime`
-- **B · Full 单实例**：`retailresolve-product-full-pgdata`、`retailresolve-product-full-redis`、`retailresolve-product-full-chroma`、`retailresolve-product-full-runtime`
-- **C · Lite 双实例**：`retailresolve-product-multi-pgdata`、`retailresolve-product-multi-runtime-a`、`retailresolve-product-multi-runtime-b`
+- **A · Lite 单实例（正式）**：`retailresolve-product-lite-pgdata`、`retailresolve-product-lite-runtime`
+- **B · Full 单实例（正式）**：`retailresolve-product-full-pgdata`、`retailresolve-product-full-redis`、`retailresolve-product-full-chroma`、`retailresolve-product-full-runtime`
+- **C · Lite 双实例（正式）**：`retailresolve-product-multi-pgdata`、`retailresolve-product-multi-runtime-a`、`retailresolve-product-multi-runtime-b`
+- **双实例零费用验收（独立测试卷）**：`retailresolve-multi-acceptance-pgdata`、`retailresolve-multi-acceptance-runtime-a`、`retailresolve-multi-acceptance-runtime-b`
 
 **配置回退**：先优雅 `down` 清理活跃 Runtime、MCP stdio 与 Qwen worker -> 还原已验收环境文件或镜像标签 -> 保留原数据卷重新 `up -d --wait`。
 
@@ -204,5 +212,5 @@ docker compose --env-file .env.multi -f compose.multi.yml up -d --wait
 
 - **A · Lite 单实例**：15 项容器/Nginx/浏览器最小部署验收全部通过（零费用离线夹具）。
 - **B · Full 单实例**：`evaluation.cn_retrieval` 12/12 正例 + 3/3 负例、AirPods 4 排障转退货、Archer AX55 真实 Hybrid RAG、Redis/Chroma Memory 隔离、缺失模型 fail-closed、重启恢复与 Chromium 界面验收全部通过（零费用离线夹具）。
-- **C · Lite 双实例**：全部 A–H 验收通过，包括无粘性轮询、`#W8770097` 跨实例续接、并发同 Key 幂等、`#W1013897` 跨实例确认竞争单赢家、全局 4 / 单账号 2 并发限额（429/409 且零多余预算预留）、停机后备实例可读与重建后动态 DNS 更新、强杀在途实例后 `review_required` + `dirty` + 保留未结预留 + 409 拒绝自动重放、Nginx 增量 SSE 与断线回读、跨实例跨用户 404 隔离及 Chromium 界面验收（零费用离线夹具）。
-- **免责声明**：上述三套部署的验收均采用离线 HTTP 模型夹具，真实供应商请求次数为 **0**，不代表真实模型性能或自主任务成功率；Full 双实例未验收；尚未开展生产高可用、大规模压测或公网 TLS 部署。
+- **C · Lite 双实例**：在独立隔离验收栈（`127.0.0.1:8083`，独立验收卷与 `internal: true` 断网后端网络）中通过全部准入守卫、负例拦截与 A–H 验收，包括无粘性轮询、`#W8770097` 跨实例续接、并发同 Key 幂等、`#W1013897` 跨实例确认竞争单赢家、全局 4 / 单账号 2 并发限额（429/409 且零多余预算预留）、停机后备实例可读与重建后动态 DNS 更新、强杀在途实例后 `review_required` + `dirty` + 保留未结预留 + 409 拒绝自动重放、Nginx 增量 SSE 与断线回读、跨实例跨用户 404 隔离及 Chromium 界面验收（零费用离线夹具）。
+- **免责声明**：上述三套部署验收均采用离线 HTTP 模型夹具，真实供应商请求次数为 **0**，不代表真实模型性能或自主任务成功率；最新完整真实模型业务成功率仍为 **NOT_MEASURED**；Full 单实例验证完整 Agent / RAG / Memory，Lite 双实例验证分布式业务协调与可靠性；**Full 双实例未验收**；**公网部署、生产高可用与大规模 QPS 压测均未验证**。

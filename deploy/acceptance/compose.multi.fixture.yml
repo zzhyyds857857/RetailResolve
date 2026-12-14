@@ -1,14 +1,34 @@
 # Test-only Compose override for zero-cost multi-instance acceptance.
 # Strictly separated from production compose.multi.yml; never enable in production.
-# Blocks egress to real model providers by routing ANTHROPIC_BASE_URL to the local fixture.
+#
+# Isolation guarantees:
+# - Dedicated Compose project name (never shares project with formal 8080/8081/8082 stacks).
+# - Dedicated PostgreSQL database and explicit volume names (never touches formal pgdata/runtime volumes).
+# - Dedicated loopback ports (defaults: frontend 127.0.0.1:8083, fixture control 127.0.0.1:19091).
+# - Network egress boundary: postgres, db-init, backend-a, and backend-b are attached ONLY to an
+#   `internal: true` Docker bridge network (no default gateway / no external internet egress).
+#   Only frontend and llm-fixture also join the edge network to publish loopback test ports.
+name: retailresolve-product-multi-acceptance
+
 services:
+  postgres:
+    environment:
+      POSTGRES_DB: ${RETAIL_ACCEPTANCE_POSTGRES_DB:-retailresolve_cn_multi_acceptance}
+    healthcheck:
+      test: !override ["CMD-SHELL", "pg_isready -U ${RETAIL_POSTGRES_USER:-retailresolve} -d ${RETAIL_ACCEPTANCE_POSTGRES_DB:-retailresolve_cn_multi_acceptance}"]
+
+  db-init:
+    environment:
+      RETAIL_POSTGRES_DSN: postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_ACCEPTANCE_POSTGRES_DB:-retailresolve_cn_multi_acceptance}
+
   llm-fixture:
     image: retailresolve-backend:lite
+    init: true
     command: ["uvicorn", "llm_fixture:app", "--app-dir", "/fixture", "--host", "0.0.0.0", "--port", "9000"]
     volumes:
       - ./deploy/acceptance/llm_fixture.py:/fixture/llm_fixture.py:ro
     ports:
-      - "127.0.0.1:${RETAIL_FIXTURE_PORT:-19090}:9000"
+      - "127.0.0.1:${RETAIL_ACCEPTANCE_FIXTURE_PORT:-19091}:9000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)"]
       interval: 5s
@@ -16,12 +36,17 @@ services:
       retries: 10
     networks:
       - retailresolve-multi-net
+      - retailresolve-acceptance-edge
 
   backend-a:
     environment:
+      RETAIL_POSTGRES_DSN: postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_ACCEPTANCE_POSTGRES_DB:-retailresolve_cn_multi_acceptance}
       ANTHROPIC_API_KEY: offline-fixture-not-a-real-key
       ANTHROPIC_BASE_URL: http://llm-fixture:9000
       LLM_MODEL: deepseek-flash
+      RETAIL_AUTH_ORIGIN: http://127.0.0.1:${RETAIL_ACCEPTANCE_WEB_PORT:-8083}
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
     depends_on:
       postgres:
         condition: service_healthy
@@ -32,9 +57,13 @@ services:
 
   backend-b:
     environment:
+      RETAIL_POSTGRES_DSN: postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_ACCEPTANCE_POSTGRES_DB:-retailresolve_cn_multi_acceptance}
       ANTHROPIC_API_KEY: offline-fixture-not-a-real-key
       ANTHROPIC_BASE_URL: http://llm-fixture:9000
       LLM_MODEL: deepseek-flash
+      RETAIL_AUTH_ORIGIN: http://127.0.0.1:${RETAIL_ACCEPTANCE_WEB_PORT:-8083}
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
     depends_on:
       postgres:
         condition: service_healthy
@@ -42,3 +71,27 @@ services:
         condition: service_completed_successfully
       llm-fixture:
         condition: service_healthy
+
+  frontend:
+    ports: !override
+      - "127.0.0.1:${RETAIL_ACCEPTANCE_WEB_PORT:-8083}:8080"
+    networks:
+      - retailresolve-multi-net
+      - retailresolve-acceptance-edge
+
+networks:
+  retailresolve-multi-net:
+    name: ${RETAIL_ACCEPTANCE_INTERNAL_NET:-retailresolve-multi-acceptance-internal}
+    driver: bridge
+    internal: true
+  retailresolve-acceptance-edge:
+    name: ${RETAIL_ACCEPTANCE_EDGE_NET:-retailresolve-multi-acceptance-edge}
+    driver: bridge
+
+volumes:
+  retailresolve-product-multi-pgdata:
+    name: ${RETAIL_ACCEPTANCE_PGDATA_VOLUME:-retailresolve-multi-acceptance-pgdata}
+  retailresolve-product-multi-runtime-a:
+    name: ${RETAIL_ACCEPTANCE_RUNTIME_A_VOLUME:-retailresolve-multi-acceptance-runtime-a}
+  retailresolve-product-multi-runtime-b:
+    name: ${RETAIL_ACCEPTANCE_RUNTIME_B_VOLUME:-retailresolve-multi-acceptance-runtime-b}
