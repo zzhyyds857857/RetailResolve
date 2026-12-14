@@ -2,6 +2,7 @@
 /*
 !/.env.example
 !/.env.product.example
+!/.env.full.example
 !/.dockerignore
 !/Dockerfile
 !/.gitattributes
@@ -20,6 +21,7 @@
 !/compose.yml
 !/compose.postgres.yml
 !/compose.product.yml
+!/compose.full.yml
 !/pyproject.toml
 !/uv.lock
 !/api/
@@ -151,6 +153,7 @@ __pycache__/
 .env.*
 !.env.example
 !.env.product.example
+!.env.full.example
 *.sqlite
 *.sqlite-*
 *.db
