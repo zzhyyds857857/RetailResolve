@@ -1,5 +1,39 @@
 # 测试、覆盖与证据
 
+## PR #82 评测收口
+
+截至 2026-12-14，产品基线为 `b68ea51`。**当前 PostgreSQL 中文产品的真实模型完整业务成功率未测得。** 以下四类证据分别统计。复现命令与固定场景见[产品评测入口](POSTGRES_PRODUCT.md#离线复现)。
+
+### A. 真实组件与离线模型
+
+`1c429fd` 的评测适配层使用 cn-v1、中文 Multi、Full、relevance。FastAPI TestClient 接入 PostgreSQL、LangGraph、MCP stdio 和本地 Redis、Chroma 等 Full 资源，生成模型由离线 HTTP 夹具响应。两项均通过正式发布与 Run 回读检查，逐笔核对 PostgreSQL Ledger、批次账本和派发记录。模型质量字段保持 `NEEDS_REVIEW`。
+
+| 场景 | 可核验结果 | 模拟模型请求 |
+| --- | --- | ---: |
+| M01 | 三轮完成。订单 `#W8770097` 先展示预览，明确确认后取消一次。仅一笔 ¥3810.03 退款登记，退回原 PayPal。追问答复保留到账未核实，未重复执行。 | 14 笔均结算 |
+| K1 | 公开排障收到 2 个有效文本增量，无交易。仅验证受限公开流及发布，不能推断所有检索、重排组件均被调用。 | 2 笔均结算 |
+
+**故障对照。** 原实现用立即响应夹具可通过。让 confirm 在模拟 HTTP 中等待 plan 进入时，plan 申请第二笔预留，批次写入 `unresolved reservation` 并停止。此时 confirm 即使返回也无法按末条预留结算。修复前 5 项并发测试失败，M01 只完成预览，数据库未变。修复后相同等待条件下三轮通过。6 项新增测试覆盖正常排队、超时、缺失 Usage、取消、结算失败和派发前失去授权。
+
+联合回归 203 项通过。CNY PostgreSQL 定向 7 项通过，另 1 项 Full 用例开启资源后单独通过。`4b58330` 仅调整单元测试中可选 PostgreSQL 依赖的隔离，评测专项 80 项通过，[Offline CI](https://github.com/zzhyyds857857/RetailResolve/actions/runs/49216411647) 为 486 通过、11 跳过。各范围有重叠，不相加。
+
+### B. 真实供应商协议
+
+`19b1ba2` 的 DeepSeek 普通工具块 PASS，原流式请求达到 256 Token，因 `max_tokens` 判 FAIL。`a54d2a6` 单次补测以 `end_turn` 结束，结果为 `RETEST_PASS`，组合门禁为 `PASS_AFTER_RETEST`。从本地 HTTP 派发开始计，单次补测首个有效文本增量 400.33 ms，完整生成 622.60 ms。该样本不含浏览器、Agent 业务处理或检索耗时。
+
+### C. 真实模型业务
+
+`a54d2a6` 的合成矩阵含 8 个开发场景、8 个保留场景和 4 次重复。计划 20 次，启动 1 次，完整完成 0 次，原评分 **1 FAIL、19 NOT_RUN**。M01 第一轮完成授权订单查询、Skill 加载和取消预览。第二轮 confirm 预留后约 35 ms 触发 STOP，无取消执行事件，订单未变。离线复现证实上述竞争可导致同样故障，历史记录不足以判断请求是否送达。没有完整场景可用于估计模型成功率。
+
+原批次含冒烟和补测，共 10 笔预留、9 笔结算。已结算峰价 ¥0.01965632，本地时段结算 ¥0.00982816。唯一未结算的 confirm 为 `UNKNOWN`，保留 ¥2.100352，峰价累计占用 ¥2.12000832。供应商实际扣款为 `PROVIDER_BILLING_UNVERIFIED`。历史批次维持 STOP，不重放、不释放、不复用授权。
+
+### D. 历史真实模型结果
+
+- [V4 Final](../evaluation/RESULTS.md#v4-final-合并结果) 在 `90bd4bf` 上使用旧版中文合成售后场景与 SQLite，12 类各 3 次，严格通过 33/36，11/12 类三次均通过。36 个有效会话共 105 轮，中断尝试单列。
+- [P5C](../evaluation/P5_RESULTS.md#p5c-真实定向结果) 在 `d2f76fe` 上使用中文 USD 零售沙箱与 SQLite，包含 Full Multi 和 Single 对照。9 个槽位含 1 个 Usage 冒烟及 8 个定向业务槽。自动评分 1 PASS、8 NEEDS_REVIEW，独立复核后 9/9 通过，业务共 29 轮。
+
+历史结果仅适用于各自版本、场景与评分规则。以上自建场景均不代表官方中文 τ² 全量成绩。
+
 ## 离线回归
 
 使用 Python 3.12 和锁定依赖。先按[运行指南](GETTING_STARTED.md)准备本地公开合成种子及政策。资产准备完成后，可在禁外网环境中运行 pytest。测试禁用 dotenv 自动加载，通过脚本模型或 SDK 模拟传输验证业务与 stdio MCP。
@@ -9,7 +43,7 @@ uv sync --locked
 uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovider
 ```
 
-GitHub [Offline checks](../.github/workflows/offline.yml) 运行七个资产无关模块。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
+GitHub [Offline checks](../.github/workflows/offline.yml) 运行选定的离线测试子集。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
 
 产品入口回归覆盖 Lite / Full 配置、冲突提示、共享资源并发初始化和 Web 会话生命周期。完整 pytest 默认跳过本地 Full 专项。配置隔离的回环 Redis、HTTP Chroma、固定 Qwen 环境、模型与 MiniLM 缓存后，可以在禁止外网的环境下运行以下专项。生成模型请求由 SDK MockTransport 处理，其余组件使用真实本地资源。
 
@@ -21,7 +55,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 
 ## 最终业务基线
 
-已验收业务代码为 PR #59 合并提交 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。完整本地 pytest 与合并后 main 的 Tree 一致。下表归档已有测试，本次文档交付复核证据，供应商模型请求 0 次，新增费用 ¥0.00。
+本节保留历史验收记录。该阶段业务代码为 PR #59 合并提交 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。完整本地 pytest 与合并后 main 的 Tree 一致。下表归档已有测试，本次文档交付复核证据，供应商模型请求 0 次，新增费用 ¥0.00。
 
 | 执行与范围 | 结果 | 版本或证据 |
 | --- | --- | --- |
