@@ -288,8 +288,12 @@ def execute(case, batch, root, wire):
                            guard=result.response_guard))
         return result
 
+    # TestClient owns a fresh event loop for each case. Never cache this lock on Batch.
+    gate = asyncio.Lock()
+
     def factory(*, ledger, stage, thinking, **kwargs):
-        return client(batch, ledger, ledger.session_id, wire, stage, thinking=thinking)
+        return client(batch, ledger, ledger.session_id, wire, stage, thinking=thinking,
+                      gate=gate, trace=root/"dispatch.jsonl")
 
     with database() as (dsn, db):
         before = snapshot(db)
@@ -312,8 +316,10 @@ def execute(case, batch, root, wire):
                 events = db.execute("SELECT event_type,order_id,op_id FROM retail_events ORDER BY event_id").fetchall()
                 result = score(case, before, after, records, events)
                 ledger = [row[0] for row in db.execute(
-                    """SELECT to_jsonb(r) || jsonb_build_object('attempt_id',a.attempt_id,'seq',a.dispatch_seq)
+                    """SELECT to_jsonb(r) || jsonb_build_object('attempt_id',a.attempt_id,'seq',a.dispatch_seq,
+                                                               'run',w.run_id)
                        FROM retail_budget.requests r LEFT JOIN retail_budget.reservations a USING(request_id)
+                       LEFT JOIN web_runs w ON w.attempt_id=a.attempt_id
                        ORDER BY r.created_at""")]
                 save(root/"evidence.json", dict(case=asdict(case), records=records, traces=traces, ledger=ledger,
                      events=events, before=before[case.owner_order], after=after[case.owner_order], result=result))

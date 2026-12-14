@@ -537,3 +537,113 @@ def test_ledger_token_mismatch(parent):
         db.execute("UPDATE entries SET cache_read_tokens=cache_read_tokens+1")
     with pytest.raises(Stop, match="ledger mismatch"):
         rt.verify(folder, rt.rows(folder/"journal")[1:], rt.read(folder/"protocol.json"))
+
+
+@pytest.mark.parametrize("fault", [None, "timeout", "missing", "cancel", "settlement"])
+def test_parallel_stages_wait_for_settlement(tmp_path, fault):
+    batch = Batch.start(tmp_path / "journal", "offline", requests=2)
+    ledger = RetailLedger(tmp_path / "ledger.sqlite", 2.5, 2, 8, model=MODEL,
+                          settlement_policy="deepseek_flash_cache_20261024")
+    entered, release, competing = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    calls = []
+    fixture = Fixture("missing" if fault == "missing" else None)
+
+    async def wire(ticket, request):
+        calls.append(ticket.stage)
+        if ticket.stage == "confirm":
+            entered.set()
+            await release.wait()
+            if fault == "timeout":
+                raise httpx.ReadTimeout("offline")
+        else:
+            with batch.locked() as (_, _, rows):
+                assert rows[1]["settled"] == rows[0]["request"]
+        return await fixture(ticket, request)
+
+    async def run():
+        sdk = client(batch, ledger, "one", wire, trace=tmp_path / "trace")
+
+        async def ask(stage, data):
+            if stage == "plan":
+                competing.set()
+            return await sdk.for_stage(stage).messages.create(
+                model=MODEL, max_tokens=400, messages=[dict(role="user", content=json.dumps(data))])
+
+        if fault == "settlement":
+            def broken(*args):
+                raise RuntimeError("offline")
+            ledger.settle_success = broken
+        try:
+            first = asyncio.create_task(ask("confirm", {"pending_actions": [{"op_id": "test"}]}))
+            await asyncio.wait_for(entered.wait(), 5)
+            second = asyncio.create_task(ask("plan", {"latest_customer_message": "确认"}))
+            await competing.wait()
+            waiting = not second.done()
+            if fault == "cancel":
+                first.cancel()
+            release.set()
+            results = await asyncio.gather(first, second, return_exceptions=True)
+            with batch.locked() as (_, _, rows):
+                assert waiting
+                if fault:
+                    assert isinstance(results[0], BaseException)
+                    assert isinstance(results[1], Stop)
+                    assert calls == ["confirm"]
+                    assert len(rows) == 2 and "stop" in rows[-1]
+                    assert "UNKNOWN" in [r["state"] for r in rt.rows(tmp_path / "trace")]
+                else:
+                    assert all(not isinstance(r, BaseException) for r in results)
+                    assert calls == ["confirm", "plan"]
+                    assert len(rows) == 4 and rows[-1]["settled"] == rows[2]["request"]
+            if fault:
+                with pytest.raises(Stop):
+                    Batch(batch.path).check()
+        finally:
+            await sdk.aclose()
+
+    asyncio.run(run())
+
+
+def test_before_transport_loss_freezes_unsent(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from core.retail_web_attempt import current_attempt
+    from evaluation.postgres_ledger import PostgresLedger
+
+    # Reuse the PostgreSQL Ledger's zero-charge transition on an isolated local ledger.
+    class LocalWebLedger(RetailLedger):
+        settle_unsent = PostgresLedger.settle_unsent
+
+    ledger = LocalWebLedger(tmp_path / "ledger.sqlite", 2.5, 2, 8, model=MODEL,
+                            settlement_policy="deepseek_flash_cache_20261024")
+    with ledger._tx() as conn:
+        conn.execute("CREATE TABLE web_model_reservations(request_id TEXT, attempt_id TEXT, dispatch_seq INT)")
+    batch = Batch.start(tmp_path / "journal", "offline")
+    wire = Fixture()
+    dispatch = dict(attempt_id="attempt", dispatch_id="dispatch", dispatch_seq=1)
+    registry = Mock()
+    registry.before_transport.side_effect = PermissionError("offline")
+    web = SimpleNamespace(issue=Mock(return_value=dispatch), complete=Mock(),
+                          registry=registry, principal=None, attempt=None)
+
+    async def run():
+        sdk = client(batch, ledger, "one", wire, trace=tmp_path / "trace")
+        token = current_attempt.set(web)
+        try:
+            for error in (PermissionError, Stop):
+                with pytest.raises(error):
+                    await sdk.messages.create(model=MODEL, max_tokens=400,
+                                              messages=[dict(role="user", content="确认")])
+        finally:
+            current_attempt.reset(token)
+            await sdk.aclose()
+
+    asyncio.run(run())
+    web.issue.assert_called_once()
+    web.complete.assert_called_once_with(dispatch, "not_executed")
+    assert not wire.calls
+    _, reserved, closed = rt.rows(batch.path)
+    assert closed["settled"] == reserved["request"] and closed["unsent"] and closed["stop"]
+    assert closed["paid"] == closed["local"] == 0
+    states = [row["state"] for row in rt.rows(tmp_path / "trace")]
+    assert "PROVEN_NOT_SENT" in states and "DISPATCH_STARTED" not in states

@@ -1,4 +1,5 @@
 """Exclusive, local POSIX batch journal for the standalone evaluation process."""
+import asyncio
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
@@ -276,10 +277,17 @@ class Batch:
 class ScopedLedger:
     """All BudgetedClient.for_stage derivatives retain this adapter."""
 
-    def __init__(self, ledger, batch, sid):
+    def __init__(self, ledger, batch, sid, trace=None):
         self.inner, self.batch, self.sid = ledger, batch, sid
         self.ticket = None
         self.meta = {}
+        self.trace = trace
+        self.context = {}
+
+    def record(self, state, **fields):
+        if self.trace:
+            with self.trace.open("a") as out:
+                self.batch._append(out, dict(self.context, sid=self.sid, state=state, **fields))
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
@@ -288,11 +296,29 @@ class ScopedLedger:
         r = self.batch.reserve(self.sid, stage, kwargs,
                                lambda: self.inner.reserve(stage, kwargs, evaluation_input_upper=INPUT_CAP, **options))
         self.ticket = r
+        dispatch = options.get("web_dispatch") or {}
+        self.context.update(request=r.request_id, attempt=dispatch.get("attempt_id"),
+                            dispatch=dispatch.get("dispatch_id"))
+        self.record("RESERVED")
         return r
 
     def settle_success(self, reservation, usage, latency_ms):
-        return self.batch.finish(self.sid, reservation, usage,
-                                 lambda: self.inner.settle_success(reservation, usage, latency_ms), self.meta)
+        actual = self.batch.finish(self.sid, reservation, usage,
+                                   lambda: self.inner.settle_success(reservation, usage, latency_ms), self.meta)
+        self.context["settled"] = True
+        self.record("SETTLED")
+        return actual
+
+    def settle_unsent(self, reservation):
+        # Only Web's failed before_transport check provides this proof.
+        with self.batch.locked() as (out, _, events):
+            if self.ticket != reservation or events[-1].get("request") != reservation.request_id:
+                raise Stop("unproven unsent request")
+            self.inner.settle_unsent(reservation)
+            self.batch._append(out, dict(sid=self.sid, settled=reservation.request_id,
+                                         paid=0, local=0, unsent=True, stop="authorization lost"))
+        self.context["unsent"] = True
+        self.record("PROVEN_NOT_SENT")
 
     def settle_failure(self, reservation, *args):
         if self.batch.retest and self.meta.get("final") and self.meta.pop("validated", False):
@@ -303,11 +329,52 @@ class ScopedLedger:
         raise Stop("unknown transport result")
 
 
-def client(batch, ledger, sid, handler, stage="agent", **options):
+class SerialClient:
+    """One evaluation Web lifespan, including all sessions and derived stages."""
+
+    def __init__(self, sdk, scoped, gate):
+        self.sdk, self.scoped, self.gate = sdk, scoped, gate
+        self.messages = self
+
+    def for_stage(self, *args, **kwargs):
+        return SerialClient(self.sdk.for_stage(*args, **kwargs), self.scoped, self.gate)
+
+    async def aclose(self):
+        await self.sdk.aclose()
+
+    async def create(self, **kwargs):
+        return await self._call(self.sdk.messages.create, **kwargs)
+
+    async def stream_text(self, emit, **kwargs):
+        return await self._call(self.sdk.messages.stream_text, emit, **kwargs)
+
+    async def _call(self, method, *args, **kwargs):
+        scope = self.scoped
+        async with self.gate:
+            scope.context = {"stage": self.sdk.stage}
+            scope.meta = {}
+            try:
+                scope.batch.check()
+                scope.record("ACQUIRED")
+                result = await method(*args, **kwargs)
+                scope.record("COMPLETED")
+                return result
+            except BaseException as exc:
+                # Includes cancellation. Freeze before waking any queued stage.
+                scope.batch.halt(type(exc).__name__)
+                unknown = ("request" in scope.context and not scope.context.get("settled")
+                           and not scope.context.get("unsent"))
+                scope.record("UNKNOWN" if unknown else "STOP", error=type(exc).__name__)
+                raise
+            finally:
+                scope.ticket = None
+
+
+def client(batch, ledger, sid, handler, stage="agent", *, gate=None, trace=None, **options):
     live = batch.provider
     if (handler is None) != bool(live):
         raise Stop("no approved live configuration or proven provider bound")
-    scoped = ScopedLedger(ledger, batch, sid)
+    scoped = ScopedLedger(ledger, batch, sid, trace)
 
     target = ENDPOINT if live else "https://offline.invalid"
     inner = httpx.AsyncHTTPTransport(retries=0) if live else None
@@ -338,7 +405,9 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
             if payload != retest_payload():
                 raise Stop("unexpected retest payload")
             batch.audit(dict(state="DISPATCH_STARTED", request=ticket.request_id, payload=payload))
+        scoped.record("DISPATCH_STARTED")
         response = await inner.handle_async_request(request) if live else await handler(ticket, request)
+        scoped.record("RESPONSE_HEADERS", status=response.status_code)
         scoped.meta = {"request_id": response.headers.get("request-id") or response.headers.get("x-request-id")}
         if response.status_code != 200:
             await response.aclose()
@@ -352,5 +421,6 @@ def client(batch, ledger, sid, handler, stage="agent", **options):
     if options.get("thinking") is None:
         options["thinking"] = {"type": "disabled"}
     http = httpx.AsyncClient(transport=Transport(), trust_env=False, follow_redirects=False)
-    return build_budgeted_client(live.key if live else "offline", target, scoped, stage,
-                                 http_client=http, **options)
+    sdk = build_budgeted_client(live.key if live else "offline", target, scoped, stage,
+                                http_client=http, **options)
+    return sdk if sid == "smoke" else SerialClient(sdk, scoped, gate if gate is not None else asyncio.Lock())
