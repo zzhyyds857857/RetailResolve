@@ -1,6 +1,9 @@
 # 默认不公开本地内容，仅允许下列源码和必要交付文件。
 /*
 !/.env.example
+!/.env.product.example
+!/.dockerignore
+!/Dockerfile
 !/.gitattributes
 !/.gitignore
 !/README.md
@@ -16,6 +19,7 @@
 !/THIRD_PARTY_NOTICES.md
 !/compose.yml
 !/compose.postgres.yml
+!/compose.product.yml
 !/pyproject.toml
 !/uv.lock
 !/api/
@@ -112,6 +116,9 @@
 !/web/index.html
 !/web/tsconfig.json
 !/web/vite.config.ts
+!/web/.dockerignore
+!/web/Dockerfile
+!/web/nginx.conf
 !/web/export_p5c_replays.py
 !/web/src/
 !/web/public/
@@ -125,6 +132,7 @@
 !/docs/GETTING_STARTED.md
 !/docs/POSTGRES_PRODUCT.md
 !/docs/CUSTOMER_STREAMING.md
+!/docs/DEPLOYMENT.md
 !/docs/RAG_DESIGN.md
 !/docs/TESTING.md
 !/docs/TOOL_SECURITY.md
@@ -142,6 +150,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.product.example
 *.sqlite
 *.sqlite-*
 *.db

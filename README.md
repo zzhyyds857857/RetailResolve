@@ -2,7 +2,7 @@
 
 # RetailResolve
 
-简体中文 · [English](README.en.md) · [运行指南](docs/POSTGRES_PRODUCT.md) · [验证记录](docs/TESTING.md)
+简体中文 · [English](README.en.md) · [运行指南](docs/POSTGRES_PRODUCT.md) · [Docker 部署](docs/DEPLOYMENT.md) · [验证记录](docs/TESTING.md)
 
 面向消费电子与智能家居的 AI 售后客服。用户可以在同一段对话里排查故障、核对商品和订单、申请取消或退换货，并追问退款进度。每笔写操作先展示详情，用户可以确认或撤回。
 

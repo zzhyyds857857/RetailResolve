@@ -2,7 +2,7 @@
 
 # RetailResolve
 
-[简体中文](README.md) · English · [Setup](docs/POSTGRES_PRODUCT.md) · [Test evidence](docs/TESTING.md)
+[简体中文](README.md) · English · [Setup](docs/POSTGRES_PRODUCT.md) · [Docker deployment](docs/DEPLOYMENT.md) · [Test evidence](docs/TESTING.md)
 
 An AI support desk for consumer electronics and smart home products. Customers can troubleshoot a device, look up products and orders, request a cancellation, return or exchange, and check a refund in the same conversation. They can review or withdraw a proposed change before confirming it.
 
