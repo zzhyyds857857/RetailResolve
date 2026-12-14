@@ -9,6 +9,7 @@ x-backend-common: &backend-common
   build:
     context: .
     dockerfile: Dockerfile
+    target: runtime
   image: retailresolve-backend:lite
   init: true
   environment:

@@ -15,6 +15,7 @@
 !evaluation/
 evaluation/*
 !evaluation/*.py
+!evaluation/embedding_requirements.lock
 !evaluation/harness/
 evaluation/harness/*
 !evaluation/harness/*.py
@@ -45,6 +46,12 @@ mcp_tools/postgres_migrations/*
 **/*.db-*
 **/*.log
 **/*.jsonl
+!knowledge/retail_v2/
+knowledge/retail_v2/*
+!knowledge/retail_v2/manifest.json
+!knowledge/retail_v2/knowledge.jsonl
+!knowledge/retail_v2/entries.json
+!knowledge/retail_v2/TAU2-LICENSE.txt
 **/*.pem
 **/*.key
 **/*.p12

@@ -1,0 +1,209 @@
+# Stage 2 standalone Docker Compose deployment for RetailResolve
+# (Single-Instance Full + relevance + cn-v1 + Redis + HTTP Chroma + Qwen stdio workers).
+# Keeps compose.yml, compose.postgres.yml, and compose.product.yml (Lite) intact.
+# Usage:
+#   cp .env.full.example .env.full   # fill private values outside git
+#   docker compose --env-file .env.full -f compose.full.yml up -d --build --wait
+name: retailresolve-product-full
+
+x-backend-full-common: &backend-full-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: runtime-full
+  image: retailresolve-backend:full
+  init: true
+  environment:
+    RETAIL_DATASET: cn-v1
+    RETAIL_LANGUAGE: zh
+    RETAIL_AGENT_MODE: multi
+    RETAIL_RUNTIME_PROFILE: full
+    RETAIL_RETRIEVAL_STRATEGY: relevance
+    RETAIL_POSTGRES_EXECUTOR: "1"
+    RETAIL_SEED_PATH: /data/cn-v1/cn.json
+    RETAIL_POLICY_PATH: /app/knowledge/cny/policy.md
+    HARNESS_SEED_PATH: /data/cn-v1/cn.json
+    HARNESS_POLICY_PATH: /app/knowledge/cny/policy.md
+    ORDERWEAVE_WEB_SESSIONS: /app/runtime/sessions
+    RETAIL_POSTGRES_DSN: ${RETAIL_POSTGRES_DSN:-postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_POSTGRES_DB:-retailresolve_cn_full}}
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    TOKENIZERS_PARALLELISM: "false"
+    LANGSMITH_TRACING: "false"
+    LANGCHAIN_TRACING_V2: "false"
+  volumes:
+    - ${RETAIL_DATA_DIR:?set RETAIL_DATA_DIR to the host directory containing cn.json}:/data/cn-v1:ro
+  networks:
+    - retailresolve-full-net
+
+services:
+  postgres:
+    image: postgres:17.7-alpine@sha256:bb377b7239d2774ac8cc76f481596ce96c5a6b5e9d141f6d0a0ee371a6e7c0f2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RETAIL_POSTGRES_DB:-retailresolve_cn_full}
+      POSTGRES_USER: ${RETAIL_POSTGRES_USER:-retailresolve}
+      POSTGRES_PASSWORD: ${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}
+    expose:
+      - "5432"
+    volumes:
+      - retailresolve-product-full-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${RETAIL_POSTGRES_USER:-retailresolve} -d ${RETAIL_POSTGRES_DB:-retailresolve_cn_full}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    networks:
+      - retailresolve-full-net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    expose:
+      - "6379"
+    volumes:
+      - retailresolve-product-full-redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+    networks:
+      - retailresolve-full-net
+
+  chromadb:
+    image: chromadb/chroma:0.5.23
+    restart: unless-stopped
+    environment:
+      IS_PERSISTENT: "TRUE"
+      PERSIST_DIRECTORY: /chroma/chroma
+      ANONYMIZED_TELEMETRY: "FALSE"
+    expose:
+      - "8000"
+    volumes:
+      - retailresolve-product-full-chroma:/chroma/chroma
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/api/v1/heartbeat || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - retailresolve-full-net
+
+  db-init:
+    <<: *backend-full-common
+    restart: "no"
+    command: ["python", "-m", "api.postgres_init", "/data/cn-v1/cn.json"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend-full:
+    <<: *backend-full-common
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      RETAIL_DATASET: cn-v1
+      RETAIL_LANGUAGE: zh
+      RETAIL_AGENT_MODE: multi
+      RETAIL_RUNTIME_PROFILE: full
+      RETAIL_RETRIEVAL_STRATEGY: relevance
+      RETAIL_POSTGRES_EXECUTOR: "1"
+      RETAIL_SEED_PATH: /data/cn-v1/cn.json
+      RETAIL_POLICY_PATH: /app/knowledge/cny/policy.md
+      HARNESS_SEED_PATH: /data/cn-v1/cn.json
+      HARNESS_POLICY_PATH: /app/knowledge/cny/policy.md
+      ORDERWEAVE_WEB_SESSIONS: /app/runtime/sessions
+      RETAIL_POSTGRES_DSN: ${RETAIL_POSTGRES_DSN:-postgresql://${RETAIL_POSTGRES_USER:-retailresolve}:${RETAIL_POSTGRES_PASSWORD:?set RETAIL_POSTGRES_PASSWORD}@postgres:5432/${RETAIL_POSTGRES_DB:-retailresolve_cn_full}}
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0}
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+      CHROMA_EMBEDDING_CACHE: /models/chroma_cache
+      RETAIL_QWEN_PYTHON: /opt/qwen-env/bin/python
+      RETAIL_QWEN_MODEL_DIR: /models/qwen
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:?set LLM_MODEL}
+      RETAIL_AUTH_ORIGIN: ${RETAIL_AUTH_ORIGIN:-}
+      APP_ENV: ${APP_ENV:-}
+      ORDERWEAVE_WEB_SESSION_BUDGET_CNY: ${ORDERWEAVE_WEB_SESSION_BUDGET_CNY:-0.5}
+      ORDERWEAVE_WEB_MAX_SESSIONS: ${ORDERWEAVE_WEB_MAX_SESSIONS:-4}
+      RETAIL_MAX_RUNS: ${RETAIL_MAX_RUNS:-4}
+      RETAIL_ACCOUNT_RUNS: ${RETAIL_ACCOUNT_RUNS:-2}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    expose:
+      - "8000"
+    volumes:
+      - ${RETAIL_DATA_DIR:?set RETAIL_DATA_DIR to the host directory containing cn.json}:/data/cn-v1:ro
+      - ${RETAIL_QWEN_MODEL_DIR:?set RETAIL_QWEN_MODEL_DIR to the host directory containing qwen3-embedding-0.6b and qwen3-reranker-0.6b}:/models/qwen:ro
+      - ${CHROMA_EMBEDDING_CACHE:?set CHROMA_EMBEDDING_CACHE to the host directory containing onnx_models/all-MiniLM-L6-v2/onnx}:/models/chroma_cache:ro
+      - retailresolve-product-full-runtime:/app/runtime
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/web/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      retailresolve-full-net:
+        aliases:
+          - backend
+
+  frontend:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: retailresolve-frontend:lite
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RETAIL_WEB_PORT:-8081}:8080"
+    depends_on:
+      backend-full:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/nginx-health | grep -qx ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - retailresolve-full-net
+
+networks:
+  retailresolve-full-net:
+    driver: bridge
+
+volumes:
+  retailresolve-product-full-pgdata:
+    name: retailresolve-product-full-pgdata
+  retailresolve-product-full-runtime:
+    name: retailresolve-product-full-runtime
+  retailresolve-product-full-redis:
+    name: retailresolve-product-full-redis
+  retailresolve-product-full-chroma:
+    name: retailresolve-product-full-chroma
