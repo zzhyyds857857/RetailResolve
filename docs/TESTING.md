@@ -67,7 +67,7 @@ P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s test
 
 ## 当前功能与有效证据
 
-等级按实际行为与执行版本标注。PR #58 的 15 槽、PR #59 的 2 槽与更早的 L1/L2/L3 分开核算。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示尚未验证，`UNSUPPORTED` 表示当前能力未实现。各批次原始判定见[测试总报告](TESTING.md#最终业务基线)与[历史成绩](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)。
+本表保留历史 SQLite 功能与各版验证等级。当前 cn-v1 的覆盖范围以[评测收口](#pr-82-评测收口)为准。PR #58 的 15 槽、PR #59 的 2 槽与更早的 L1/L2/L3 分开核算。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示尚未验证，`UNSUPPORTED` 表示当前能力未实现。各批次原始判定见[测试总报告](TESTING.md#最终业务基线)与[历史成绩](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)。
 
 | 功能 | 实现入口 | 等级 | 证据与边界 |
 | --- | --- | --- | --- |

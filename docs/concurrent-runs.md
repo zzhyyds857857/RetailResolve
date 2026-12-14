@@ -1,5 +1,7 @@
 # PostgreSQL 多实例回合与 HTTP 幂等
 
+适用于 [PostgreSQL Web](POSTGRES_PRODUCT.md)。执行资格与幂等已有组件级验证，跨会话旧预览竞争不代表生产压力测试。Docker Compose 双实例与负载均衡尚未验收。
+
 ## 目标与边界
 
 同一账号可以并行使用多个会话。一个会话有一个持久 thread，同一时间只有一个活动 Run。一个 Run 表示一次已准入的逻辑发送，与一个 Attempt 一一对应。Runtime 只缓存本机执行资源。订单、确认、账本、安全锚点与正式发布仍由既有 PostgreSQL 表保存。

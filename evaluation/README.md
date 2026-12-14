@@ -1,5 +1,7 @@
 # 评测方法
 
+当前中文产品使用 [PostgreSQL Web 离线演练](../docs/POSTGRES_PRODUCT.md#离线复现)与[冻结矩阵](harness/product_matrix.py)。真实业务批次已停止，完整成功率未测得。见[分版本结果](../docs/TESTING.md#pr-82-评测收口)。下文保留旧 SQLite、USD 和专项实验入口。
+
 本目录仅发布复用组件、离线汇总入口和[结果摘要](RESULTS.md)。不发布数据集、运行资料、历史冻结计划、逐条预测、用户对话、原始请求、账本或个人开发报告。
 
 冻结业务基线、历版独立成绩及冒烟记录见[结果摘要](RESULTS.md#自建中文真实模型重复性与专项评测)。默认使用离线检查。真实模型执行需要独立的版本、场景和费用授权。
@@ -7,7 +9,7 @@
 ## 无模型检查与离线汇总
 
 ```powershell
-# 与当前 CI 一致的资产无关子集。先执行 uv sync --locked
+# 历史资产无关子集，当前 CI 范围见 .github/workflows/offline.yml。先执行 uv sync --locked
 uv run --locked --offline python -B -m pytest -q -rs tests/test_task_facts.py tests/test_retail_metrics.py tests/test_retail_ledger.py tests/test_final_live.py tests/test_final_live_recovery.py tests/test_retail_plan.py tests/test_runtime_profiles.py
 
 # 对自行准备的私有记录汇总，不发送模型请求
