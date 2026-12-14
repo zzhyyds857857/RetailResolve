@@ -102,7 +102,7 @@ export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
 uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```
 
-仍访问 [8000](http://127.0.0.1:8000)。SQLite 和旧工作台保留用于历史复现，Single 用于消融。adaptive、语义路由、画像和 Task Facts 默认关闭。Compose 负责依赖服务，Web 应用单独启动。
+仍访问 [8000](http://127.0.0.1:8000)。SQLite 和旧工作台保留用于历史复现，Single 用于消融。adaptive、语义路由、画像和 Task Facts 默认关闭。上述为宿主机直接启动方式；完整容器化一键部署（Lite 单实例 `compose.product.yml`、Full 单实例 `compose.full.yml`、Lite 双实例 `compose.multi.yml`）见 [Docker 部署指南](docs/DEPLOYMENT.md)。
 
 ## 验证范围
 

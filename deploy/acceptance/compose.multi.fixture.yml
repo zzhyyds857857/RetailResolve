@@ -1,0 +1,44 @@
+# Test-only Compose override for zero-cost multi-instance acceptance.
+# Strictly separated from production compose.multi.yml; never enable in production.
+# Blocks egress to real model providers by routing ANTHROPIC_BASE_URL to the local fixture.
+services:
+  llm-fixture:
+    image: retailresolve-backend:lite
+    command: ["uvicorn", "llm_fixture:app", "--app-dir", "/fixture", "--host", "0.0.0.0", "--port", "9000"]
+    volumes:
+      - ./deploy/acceptance/llm_fixture.py:/fixture/llm_fixture.py:ro
+    ports:
+      - "127.0.0.1:${RETAIL_FIXTURE_PORT:-19090}:9000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - retailresolve-multi-net
+
+  backend-a:
+    environment:
+      ANTHROPIC_API_KEY: offline-fixture-not-a-real-key
+      ANTHROPIC_BASE_URL: http://llm-fixture:9000
+      LLM_MODEL: deepseek-flash
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      llm-fixture:
+        condition: service_healthy
+
+  backend-b:
+    environment:
+      ANTHROPIC_API_KEY: offline-fixture-not-a-real-key
+      ANTHROPIC_BASE_URL: http://llm-fixture:9000
+      LLM_MODEL: deepseek-flash
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+      llm-fixture:
+        condition: service_healthy

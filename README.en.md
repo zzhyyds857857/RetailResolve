@@ -102,7 +102,7 @@ export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
 uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```
 
-Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench support historical reproduction. Single is an ablation option. Adaptive retrieval, semantic routing, profiling and Task Facts are off by default. Compose starts dependencies. The Web process runs separately.
+Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench support historical reproduction. Single is an ablation option. Adaptive retrieval, semantic routing, profiling and Task Facts are off by default. The steps above launch the Web process directly on the host; for containerized Docker Compose deployments (single-instance Lite `compose.product.yml`, single-instance Full `compose.full.yml`, and dual-instance Lite `compose.multi.yml`), see [Docker deployment](docs/DEPLOYMENT.md).
 
 ## Evidence and limits
 

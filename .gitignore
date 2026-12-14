@@ -3,6 +3,7 @@
 !/.env.example
 !/.env.product.example
 !/.env.full.example
+!/.env.multi.example
 !/.dockerignore
 !/Dockerfile
 !/.gitattributes
@@ -22,6 +23,7 @@
 !/compose.postgres.yml
 !/compose.product.yml
 !/compose.full.yml
+!/compose.multi.yml
 !/pyproject.toml
 !/uv.lock
 !/api/
@@ -121,6 +123,7 @@
 !/web/.dockerignore
 !/web/Dockerfile
 !/web/nginx.conf
+!/web/nginx.multi.conf
 !/web/export_p5c_replays.py
 !/web/src/
 !/web/public/
@@ -154,6 +157,7 @@ __pycache__/
 !.env.example
 !.env.product.example
 !.env.full.example
+!.env.multi.example
 *.sqlite
 *.sqlite-*
 *.db
@@ -259,3 +263,10 @@ logs/
 
 !/evaluation/build_cn.py
 !/knowledge/cny/
+!/deploy/
+/deploy/*
+!/deploy/acceptance/
+/deploy/acceptance/*
+!/deploy/acceptance/llm_fixture.py
+!/deploy/acceptance/compose.multi.fixture.yml
+!/deploy/acceptance/verify_multi.py
