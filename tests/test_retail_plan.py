@@ -766,3 +766,34 @@ def test_readonly_receipt_exclusions():
         assert refund_query(text, previous=prev) is None
     mixed = refund_query("请取消 #W456，同时查 #W123 的退款记录", previous=prev)
     assert mixed.targets == {"#W123"} and not mixed.repeat_cancel
+
+
+@pytest.mark.parametrize(
+    ("kind", "message", "quote", "order_id", "allowed"),
+    [
+        ("return", "我不打算继续排查了，请给我的订单 #W9800000 中的 AirPods 4 申请退货，退款退回原支付方式，先给我看退货预览。",
+         "请给我的订单 #W9800000 中的 AirPods 4 申请退货", "#W9800000", True),
+        ("return", "订单 #W9800001 申请退货到原卡。", "订单 #W9800001 申请退货到原卡。", "#W9800001", True),
+        ("return", "音箱 #W9800003 要退到原卡，先列明细。", "音箱 #W9800003 要退到原卡", "#W9800003", True),
+        ("return", "请不要给我的订单 #W9800000 中的 AirPods 4 申请退货。",
+         "请不要给我的订单 #W9800000 中的 AirPods 4 申请退货", "#W9800000", False),
+        ("return", "给我的订单 #W9800000 中的 AirPods 4 申请退货可以吗？",
+         "给我的订单 #W9800000 中的 AirPods 4 申请退货可以吗", "#W9800000", False),
+        ("cancel", "订单 #W1013897 下错单了，请先展示取消详情。",
+         "订单 #W1013897 下错单了，请先展示取消详情。", "#W1013897", True),
+        ("cancel", "我误买了 #W1080318，麻烦先展示取消的内容。",
+         "我误买了 #W1080318，麻烦先展示取消的内容。", "#W1080318", True),
+        ("cancel", "请把订单 #W1013897 取消。", "请把订单 #W1013897 取消", "#W1013897", True),
+        ("cancel", "请不要把订单 #W1013897 取消。", "请不要把订单 #W1013897 取消", "#W1013897", False),
+        ("exchange", "我想把 #W9800002 里的音箱换成同款模拟组合 B，请列出要补或退的差价。",
+         "我想把 #W9800002 里的音箱换成同款模拟组合 B", "#W9800002", True),
+        ("exchange", "之前把 #W9800002 里的音箱换成同款模拟组合 B，现在想问进度。",
+         "之前把 #W9800002 里的音箱换成同款模拟组合 B", "#W9800002", False),
+    ],
+)
+def test_chinese_order_first_natural_phrasings_and_safety_boundaries(kind, message, quote, order_id, allowed):
+    from agents.retail_plan import authorizes_write
+
+    ops = {"add": [{"kind": kind, "quote": quote, "order_id": order_id}]}
+    plan = apply_ops(empty_plan(), ops, message, "", 1, 0)["plan"]
+    assert authorizes_write(plan, kind, order_id) is allowed

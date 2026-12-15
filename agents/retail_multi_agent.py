@@ -49,6 +49,12 @@ _SUPPORT_TECH_HEADER_ZH = (
     "给出有限建议；只处理固定商品和蓝牙配对问题，资料未定义的内容直接说明未知。"
     "不读取账户或订单，不准备、不提交退货，不记录交接。"
 )
+_CN_SUPPORT_TECH_HEADER_ZH = (
+    "你是零售商品资料 Agent。在中文零售公开知识库（RR-CN-K1）范围内，使用 "
+    "search_knowledge_base 检索已收录型号的排障资料，并结合 get_product_details 与 calculate "
+    "给出有依据的排查建议；资料未覆盖的型号、故障或细节直接说明未知。"
+    "不读取账户或订单，不准备、不提交退货，不记录交接。"
+)
 _SUPPORT_TECH_HEADER_EN = (
     "You are the retail product information agent in a project-authored earbuds "
     "support sandbox. Use search_knowledge_base together with get_product_details "
@@ -71,6 +77,14 @@ _SUPPORT_RULES_ZH = """
 - 只处理 Wireless Earbuds（9924732112）的蓝牙无法发现、配对或连接失败。
 - 使用 search_knowledge_base 检索项目自编沙箱资料，只提出 PAIR-01 至 PAIR-03 范围内的建议；用户已报告的步骤不要无解释地重复推荐。
 - 不得称为厂商手册，不得编造按键时长、恢复出厂、驱动、固件、兼容性、维修、换货、保修或硬件损坏结论；其余内容明确说明资料不足。
+- 排查失败不等于退货资格。作为商品资料角色不得读取账户订单、不得绑定身份、不得准备／提交退货或记录交接。
+- 用户选择退货或人工时，由既有业务流程处理；不承诺退款、真实坐席或工单。
+"""
+
+_CN_SUPPORT_RULES_ZH = """
+中文零售型号排障支持（RR-CN-K1 公开知识库）：
+- 涉及具体型号的故障排查时，优先调用 search_knowledge_base 检索 RR-CN-K1 公开资料（涵盖已收录的无线耳机、智能音箱与家用路由器型号及对应故障），并严格依据返回的 evidence_id 与来源逐步给出排查顺序。
+- 若检索结果为空、型号不明确或问题超出资料覆盖范围，如实说明资料不足或请用户提供具体品牌与型号；不得称为厂商手册，不得编造按键时长、恢复出厂、驱动、固件、兼容性、维修、换货、保修或硬件损坏结论。
 - 排查失败不等于退货资格。作为商品资料角色不得读取账户订单、不得绑定身份、不得准备／提交退货或记录交接。
 - 用户选择退货或人工时，由既有业务流程处理；不承诺退款、真实坐席或工单。
 """
@@ -175,12 +189,15 @@ class RetailRoleMixin:
                     f"Source: fixed policy text\n\n{self.policy_text.strip()}"
                 )
             return f"{header}\n\n{rules}"
+        from mcp_tools import retail_market as market
+
         header = self.retail_prompt_zh.strip()
         if self.support_enabled and self.agent_type == AgentType.TECHNICAL:
-            header = _SUPPORT_TECH_HEADER_ZH
+            header = _CN_SUPPORT_TECH_HEADER_ZH if market.CN else _SUPPORT_TECH_HEADER_ZH
         rules = _TECHNICAL_RULES_ZH if self.agent_type == AgentType.TECHNICAL else _SHARED_RULES_ZH.strip()
         if self.support_enabled:
-            rules = f"{rules}\n\n{_SUPPORT_RULES_ZH.strip()}"
+            support_rules = _CN_SUPPORT_RULES_ZH if market.CN else _SUPPORT_RULES_ZH
+            rules = f"{rules}\n\n{support_rules.strip()}"
         if self.policy_text.strip():
             return (
                 f"{header}\n\n{rules}\n\n[固定交易政策]\n来源：固定政策原文\n\n"

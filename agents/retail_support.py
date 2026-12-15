@@ -659,11 +659,17 @@ def v2_pairing_request(message: str) -> bool:
 
 def analyze_v2_support_turn(message, record, bound_user_id, *, has_pending, policy_only=False):
     """Keep V2 pairing eligibility on the server and close it on a scope change."""
-    analysis = analyze_message(message, record, bound_user_id, has_pending)
+    from mcp_tools import retail_market as market
+
     explicit = bool(_V2_PRODUCT.search(message))
     active = bool(record and record.get("v2_pairing_active") is True
                   and record.get("product_id") == SUPPORT_PRODUCT_ID
                   and record.get("issue") == SUPPORT_ISSUE)
+    if market.CN and not active and not explicit:
+        # cn-v1 serves 6-model RR-CN-K1 troubleshooting via search_knowledge_base / applicable_rows
+        # instead of the USD sandbox Wireless Earbuds (9924732112) state machine.
+        return SupportAnalysis(scope_state="inactive", relevant=False, reason="cn_model_support_via_rag")
+    analysis = analyze_message(message, record, bound_user_id, has_pending)
     product_ids = {match.group(1) for match in _EXPLICIT_PRODUCT_ID_RE.finditer(message)}
     if analysis.demand_kind in ("none", "troubleshooting", "conditional_return"):
         item_spans = {match.span(1) for match in _ITEM_REFERENCE_RE.finditer(message)}

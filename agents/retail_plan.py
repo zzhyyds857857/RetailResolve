@@ -160,17 +160,34 @@ _ORDER_FIRST_CANCEL = re.compile(
 )
 
 
+_ORDER_FIRST_CANCEL_ACTION = re.compile(
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,20}(?:申请取消|办理取消|直接取消|取消掉|取消(?=\s*(?:[。，,]|$)))",
+    re.I,
+)
+
+
 _CANCEL_PREVIEW_SCOPE = re.compile(
-    r"(?:^|[。.!！;；])\s*(?P<order_clause>订单\s*[#＃]?W\d+\s*"
-    r"(?:也?不再需要(?:了)?|(?:是)?(?:我)?(?:误买|买错)(?:的|了)?))"
-    r"\s*[。.,，]\s*(?:也)?请(?:也)?(?:先|只|仅)(?:展示|显示|提供)"
-    r"(?:这笔的?|该订单的?)?\s*取消(?:详情|明细|预览)(?=\s*(?:[。.!！;；]|$))",
+    r"(?:^|[。.!！;；])\s*(?P<order_clause>"
+    r"(?:订单\s*[#＃]?W\d+\s*(?:也?不再需要(?:了)?|下错单(?:了)?|(?:是)?(?:我)?(?:误买|买错)(?:的|了)?)"
+    r"|(?:我)?(?:误买|买错|下错)(?:了)?\s*(?:订单)?\s*[#＃]?W\d+))"
+    r"\s*[。.,，]\s*(?:也)?(?:请|麻烦)(?:也)?(?:先|只|仅)?(?:展示|显示|提供)"
+    r"(?:这笔的?|该订单的?)?\s*取消(?:详情|明细|预览|的内容)(?=\s*(?:[。.!！;；]|$))",
     re.I,
 )
 
 
 _ORDER_FIRST_RETURN = re.compile(
-    r"(?:^|[，。；,.;])\s*订单\s*[#＃]?W\d+\s*(?:只退|退掉)(?!款)", re.I,
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单|商品|耳机|音箱|路由器)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,28}(?:(?:只退|退掉|退回|要退|想退)(?!款)|申请退货|办理退货|退货)",
+    re.I,
+)
+
+
+_ORDER_FIRST_EXCHANGE = re.compile(
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,28}(?:办理换货|申请换货|换货|换成)",
+    re.I,
 )
 
 
@@ -178,14 +195,14 @@ def _quoted_order(quote: str, kind: str) -> str:
     action = _REQUEST_ACTIONS.get(kind)
     orders = _order_ids(quote)
     order_first = (kind == "cancel" and (
-        _ORDER_FIRST_CANCEL.search(quote) or _CANCEL_PREVIEW_SCOPE.search(quote)
+        _ORDER_FIRST_CANCEL.search(quote)
+        or _CANCEL_PREVIEW_SCOPE.search(quote)
+        or (_ORDER_FIRST_CANCEL_ACTION.search(quote) and not _NEGATED_SCOPE.search(quote))
     )) or (
         kind == "return" and _ORDER_FIRST_RETURN.search(quote) and not _NEGATED_SCOPE.search(quote)
+    ) or (
+        kind == "exchange" and _ORDER_FIRST_EXCHANGE.search(quote) and not _NEGATED_SCOPE.search(quote)
     )
-    if kind == "exchange" and re.fullmatch(
-        r"(?:请)?给订单\s*[#＃]?W\d+\s*办理换货(?:[，,]换成[\u4e00-\u9fffA-Za-z0-9 -]{1,24})?[。.]?", quote.strip(), re.I
-    ) and not _NEGATED_SCOPE.search(quote):
-        order_first = True
     if (order_first and len(orders) == 1
             and not (_COMPARISON.search(quote) or _ORDER_HISTORY.search(quote)
                      or _PLURAL_ORDERS.search(quote) or re.search(r"[?？]|[吗么呢]\s*(?:[。.!！]|$)", quote))):

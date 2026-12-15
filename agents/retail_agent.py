@@ -94,6 +94,14 @@ _SINGLE_SUPPORT_PROMPT_ZH = """
 - 工作记录中“已展示建议”不等于用户已尝试，“用户报告”不是工具实测；不得把模型摘要当成可信进度。不能绑定身份、批准确认或修改业务工具参数。
 """
 
+_CN_SINGLE_SUPPORT_PROMPT_ZH = """
+中文零售型号排障支持（RR-CN-K1 公开知识库）：
+- 涉及具体型号的故障排查时，优先调用 search_knowledge_base 检索 RR-CN-K1 公开资料，严格依据返回的 evidence_id 与来源逐步给出排查顺序；用户已报告的步骤不要无解释地重复。
+- 若检索结果为空、型号不明确或问题超出资料覆盖范围，如实说明资料不足或请用户提供具体品牌与型号；不得称为厂商手册，不得编造按键时长、恢复出厂、驱动、固件、兼容性、维修、换货、保修或硬件损坏结论。
+- 排查失败不等于退货资格。用户明确选择退货后，仍按写工具首次调用生成详情 → 展示 → 后续真实确认 → 同参数再次调用执行的流程；条件退货或“先排查、不行再退”不能当成本轮提交授权。
+- 工作记录中“已展示建议”不等于用户已尝试，“用户报告”不是工具实测；不得把模型摘要当成可信进度。不能绑定身份、批准确认或修改业务工具参数。
+"""
+
 _SINGLE_SUPPORT_PROMPT_EN = """
 Limited project-authored earbuds support (sandbox):
 - Only Wireless Earbuds (9924732112) with Bluetooth discovery, pairing, or connection failure. Use search_knowledge_base over the support collection, which contains the old fixed evidence and six project-authored earbuds passages.
@@ -249,7 +257,7 @@ class RetailAgent(BaseAgent):
                 if has_knowledge else
                 "咨询只依据固定政策和已核实的业务证据回答。"
             )
-            support = _SINGLE_SUPPORT_PROMPT_ZH
+            support = _CN_SINGLE_SUPPORT_PROMPT_ZH if market.CN else _SINGLE_SUPPORT_PROMPT_ZH
         if has_knowledge and self.support_enabled:
             guidance += "\n" + support
         return f"{prompt}\n\n{guidance}"
