@@ -28,6 +28,6 @@ POST /api/web/sessions/{id}/turns 只接受 message，要求一个 Idempotency-K
 
 ## 复现
 
-Docker Compose Lite 双实例零费用复现命令见 [部署指南](DEPLOYMENT.md#6-零费用双实例复现验收命令)（使用独立测试夹具与 [`deploy/acceptance/verify_multi.py`](../deploy/acceptance/verify_multi.py)）。
+Docker Compose Lite 双实例零费用隔离验收命令与准入守卫见 [部署指南](DEPLOYMENT.md#6-零费用双实例隔离验收环境与准入条件)（使用独立验收卷、断网 `internal` 后端网络与 [`deploy/acceptance/verify_multi.py`](../deploy/acceptance/verify_multi.py)）。
 
 在 Linux 安装锁定的 dev 和 postgres 依赖，提供固定 seed、policy 及专用测试库的 RETAIL_POSTGRES_TEST_ADMIN_DSN，执行 python -m pytest -q -s tests/test_postgres_product.py。测试创建并销毁独立数据库，使用真实 Web 进程、PostgreSQL 和 MCP stdio，模型为脚本传输。并行测试在模型入口等待全部四个回合到达，核对进程号、活动数和预留数后继续。GitHub Offline checks 只覆盖既有无资产测试。逐项实测数据见同一功能 PR。

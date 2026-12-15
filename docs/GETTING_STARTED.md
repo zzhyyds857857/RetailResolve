@@ -161,7 +161,7 @@ Web 固定费率来自代码中的历史价格，账本据此做本地预算和�
 
 - Full 使用 Qwen Embedding、Hybrid 和 Qwen Reranker。cn-v1 使用 RR-CN-K1 与通用配对语料，旧 USD 环境使用 Knowledge V2。旧语料与替代检索配置仍由独立评测装配。
 - RETAIL_SUPPORT_COLLECTION 指定公共集合基础名，实际名称包含语料与向量身份。启动校验已有集合，检测到冲突时停止。
-- RETAIL_PROFILE_ENABLED 可显式设置为 true。产品画像只在 SQLite 会话已绑定经核验账户后读写。
+- RETAIL_PROFILE_ENABLED 可显式设置为 true。产品画像只在业务会话已绑定经核验账户后读写。
 - RETAIL_TASK_FACTS 默认 false，可设 true 或 per_turn 使用逐轮提取，或设 event_driven 试用事件驱动提取。RETAIL_MEMORY_RECALL 默认 legacy，可设 on_demand 试用按需情景检索。 [P4 配置与验证](../evaluation/P4_RESULTS.md)
 - RETAIL_SEMANTIC_ROUTING 可在中文 Full Multi 显式开启。RETAIL_SEMANTIC_MODEL_PATH 可指向已经准备的工件。 [知识设计](RAG_DESIGN.md) · [Agent 与记忆设计](AGENT_DESIGN.md)
 
@@ -250,8 +250,10 @@ API、CLI 和实时 Web 共用 `RETAIL_CONTEXT_STRATEGY`。`legacy` 为 Lite 和
 
 `RETAIL_CONTEXT_BUDGET_TOKENS` 是产品软预算，默认 32,000。估算的独立测试上限为 12,473 个实际输入 Token，对应分词器原始估算上限 12,785。超出观察范围时使用保守的上下文回退策略。费用仍由原请求字节上界和账本计算。 [P2 数据与结果](../evaluation/RESULTS.md#p2-token-估算与上下文专项)
 
-## 正式 Full 推荐
+## 历史 USD / SQLite Full 说明（P5C 基线）
 
-使用现有 Full 默认值启动。中文交互的业务数据库仍为合成美元沙箱，P5B 曾出现中文预览和回执币种符号差异。P5C 验证了美元预览与回执，S12 Multi 第六轮普通明细中部分金额省略币种。项目演示覆盖沙箱交易。 [P5C 实测和限制](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
+当前正式中文演示使用 `cn-v1` 人民币 PostgreSQL 环境（见[PostgreSQL 产品模式](POSTGRES_PRODUCT.md#中文展示环境-cn-v1)与[Docker 部署指南](DEPLOYMENT.md)）；以下为历史 USD / SQLite P5C 基线说明。
+
+使用现有 Full 默认值启动。中文交互的历史业务数据库仍为合成美元沙箱，P5B 曾出现中文预览和回执币种符号差异。P5C 验证了美元预览与回执，S12 Multi 第六轮普通明细中部分金额省略币种。项目演示覆盖沙箱交易。 [P5C 实测和限制](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
 
 中文回放首选「无线耳机排障转退货（8 轮）」，也可选择「公开退货政策咨询（2 轮）」。两项来自已封存的真实 P5C 评测。历史取消录制保留原版本与原话。配置详情在录制模式下为只读。 [公开回放与证据](TESTING.md#公开回放与证据)

@@ -270,3 +270,4 @@ logs/
 !/deploy/acceptance/llm_fixture.py
 !/deploy/acceptance/compose.multi.fixture.yml
 !/deploy/acceptance/verify_multi.py
+!/tests/test_multi_acceptance_guard.py

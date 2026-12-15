@@ -1,19 +1,22 @@
 """Reproducible zero-cost Stage 3 dual-instance Lite acceptance verifier (Scenarios A-H).
 
-Requires the dual-instance stack launched with compose.multi.yml +
-deploy/acceptance/compose.multi.fixture.yml (never real provider keys).
+Requires the isolated acceptance stack launched with compose.multi.yml +
+deploy/acceptance/compose.multi.fixture.yml (dedicated acceptance project,
+dedicated PostgreSQL/runtime volumes, internal-only backend network, and
+offline HTTP model fixture — never real provider keys or formal volumes).
 """
 from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
+from typing import Any
+from urllib.parse import urlparse
 import uuid
 
 import httpx
@@ -21,28 +24,313 @@ import httpx
 REPO = Path(__file__).resolve().parents[2]
 UPSTREAM_RE = re.compile(r"upstream=([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:8000)")
 
+DEFAULT_COMPOSE_FILES = (
+    "compose.multi.yml",
+    "deploy/acceptance/compose.multi.fixture.yml",
+)
+DEFAULT_PROJECT = "retailresolve-product-multi-acceptance"
+DEFAULT_DB = "retailresolve_cn_multi_acceptance"
+EXPECTED_BACKEND_IMAGE = "retailresolve-backend:lite"
+EXPECTED_FIXTURE_BASE_URL = "http://llm-fixture:9000"
+EXPECTED_TEST_API_KEY = "offline-fixture-not-a-real-key"
+EXPECTED_DATASET = "cn-v1"
+EXPECTED_SEED_SHA256 = "fe1692b0359f9df0966e427d31b7e454db689a271862d817f0ce5af4ea419475"
+
+FORBIDDEN_PROJECTS = frozenset(
+    {
+        "retailresolve-product-lite",
+        "retailresolve-product-full",
+        "retailresolve-product-multi",
+    }
+)
+FORBIDDEN_DBS = frozenset(
+    {
+        "retailresolve",
+        "retailresolve_cn",
+        "retailresolve_cn_full",
+        "retailresolve_cn_multi",
+    }
+)
+FORBIDDEN_VOLUME_PREFIXES = (
+    "retailresolve-product-lite-",
+    "retailresolve-product-full-",
+    "retailresolve-product-multi-",
+    "orderweave-",
+)
+
+
+class AdmissionGuardError(RuntimeError):
+    """Raised when the target environment fails preflight safety checks."""
+
+
+def _parse_env_list(env_list: list[str] | None) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in env_list or []:
+        if "=" in item:
+            k, v = item.split("=", 1)
+            parsed[k] = v
+    return parsed
+
+
+def _safe_url(raw: str) -> str:
+    """Format only scheme://host[:port]; never exposes userinfo credentials, paths, or query tokens."""
+    if not raw:
+        return "<unset>"
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return "<invalid-url>"
+    if not parsed.scheme or not parsed.hostname:
+        return "<invalid-url>"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        return f"{parsed.scheme}://{host}"
+    return f"{parsed.scheme}://{host}:{port}" if port is not None else f"{parsed.scheme}://{host}"
+
+
+def _parse_dsn_identity(dsn: str) -> tuple[str, int, str]:
+    """Extract only (host, port, dbname) from a Postgres DSN; never exposes credentials."""
+    parsed = urlparse(dsn)
+    host = parsed.hostname or ""
+    port = parsed.port or 5432
+    dbname = parsed.path.lstrip("/")
+    return host, port, dbname
+
+
+def _extract_published_loopback(container: dict[str, Any], container_port: str) -> tuple[str, int] | None:
+    ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
+    bindings = ports.get(container_port) or []
+    for binding in bindings:
+        host_ip = str(binding.get("HostIp") or "")
+        host_port = binding.get("HostPort")
+        if host_port:
+            try:
+                return host_ip, int(host_port)
+            except ValueError:
+                continue
+    return None
+
+
+def validate_container_specs(
+    *,
+    containers: dict[str, dict[str, Any]],
+    network_internal: dict[str, bool],
+    base_url: str,
+    fixture_url: str,
+    expected_project: str = DEFAULT_PROJECT,
+    expected_db: str = DEFAULT_DB,
+) -> dict[str, Any]:
+    """Pure fail-closed validation of inspected Docker container & network metadata.
+
+    Never includes secret values (API keys, DB passwords, full DSNs) in errors or return data.
+    """
+    if expected_project in FORBIDDEN_PROJECTS or "acceptance" not in expected_project:
+        raise AdmissionGuardError(
+            f"Compose project '{expected_project}' is not a dedicated acceptance project"
+        )
+    if expected_db in FORBIDDEN_DBS or "acceptance" not in expected_db:
+        raise AdmissionGuardError(
+            f"Target database '{expected_db}' is not a dedicated acceptance database"
+        )
+
+    required_services = ("postgres", "backend-a", "backend-b", "frontend", "llm-fixture")
+    for svc in required_services:
+        info = containers.get(svc)
+        if not info:
+            raise AdmissionGuardError(f"Required acceptance service '{svc}' is missing or not running")
+        state = info.get("State") or {}
+        if not state.get("Running"):
+            raise AdmissionGuardError(f"Acceptance service '{svc}' is not running")
+        labels = (info.get("Config") or {}).get("Labels") or {}
+        proj = str(labels.get("com.docker.compose.project") or "")
+        if proj in FORBIDDEN_PROJECTS:
+            raise AdmissionGuardError(
+                f"Refusing to run against formal deployment project '{proj}' (service '{svc}')"
+            )
+        if proj != expected_project:
+            raise AdmissionGuardError(
+                f"Service '{svc}' belongs to Compose project '{proj}', expected '{expected_project}'"
+            )
+
+    pg_env = _parse_env_list((containers["postgres"].get("Config") or {}).get("Env"))
+    pg_db = pg_env.get("POSTGRES_DB", "")
+    if pg_db in FORBIDDEN_DBS or pg_db != expected_db:
+        raise AdmissionGuardError(
+            f"Postgres database '{pg_db}' does not match isolated acceptance database '{expected_db}'"
+        )
+
+    backend_dsn_targets: dict[str, tuple[str, int, str]] = {}
+    backend_runtime_volumes: dict[str, str] = {}
+    for svc in ("backend-a", "backend-b"):
+        cfg = containers[svc].get("Config") or {}
+        image = str(cfg.get("Image") or "")
+        if image != EXPECTED_BACKEND_IMAGE:
+            raise AdmissionGuardError(
+                f"Service '{svc}' uses image '{image}', expected '{EXPECTED_BACKEND_IMAGE}'"
+            )
+        env = _parse_env_list(cfg.get("Env"))
+        if env.get("RETAIL_DATASET") != EXPECTED_DATASET:
+            raise AdmissionGuardError(
+                f"Service '{svc}' has RETAIL_DATASET='{env.get('RETAIL_DATASET')}', expected '{EXPECTED_DATASET}'"
+            )
+        if env.get("RETAIL_RUNTIME_PROFILE") != "lite":
+            raise AdmissionGuardError(
+                f"Service '{svc}' has RETAIL_RUNTIME_PROFILE='{env.get('RETAIL_RUNTIME_PROFILE')}', expected 'lite'"
+            )
+        if env.get("RETAIL_POSTGRES_EXECUTOR") != "1":
+            raise AdmissionGuardError(f"Service '{svc}' does not have RETAIL_POSTGRES_EXECUTOR=1")
+
+        actual_base_url = env.get("ANTHROPIC_BASE_URL", "")
+        if actual_base_url != EXPECTED_FIXTURE_BASE_URL:
+            safe_target = _safe_url(actual_base_url)
+            raise AdmissionGuardError(
+                f"Service '{svc}' ANTHROPIC_BASE_URL ({safe_target}) does not point to offline fixture "
+                f"'{EXPECTED_FIXTURE_BASE_URL}'"
+            )
+        if env.get("ANTHROPIC_API_KEY") != EXPECTED_TEST_API_KEY:
+            raise AdmissionGuardError(
+                f"Service '{svc}' ANTHROPIC_API_KEY does not match the fixed invalid offline test key "
+                "(refusing to proceed with potential real credentials)"
+            )
+        if env.get("LANGSMITH_TRACING", "").lower() != "false" or env.get("LANGCHAIN_TRACING_V2", "").lower() != "false":
+            raise AdmissionGuardError(f"Service '{svc}' must disable external LangSmith/LangChain tracing")
+
+        dsn_host, dsn_port, dsn_db = _parse_dsn_identity(env.get("RETAIL_POSTGRES_DSN", ""))
+        if dsn_db in FORBIDDEN_DBS or dsn_db != expected_db:
+            raise AdmissionGuardError(
+                f"Service '{svc}' connects to database '{dsn_db}', expected '{expected_db}'"
+            )
+        backend_dsn_targets[svc] = (dsn_host, dsn_port, dsn_db)
+
+        nets = list(((containers[svc].get("NetworkSettings") or {}).get("Networks") or {}).keys())
+        if not nets:
+            raise AdmissionGuardError(f"Service '{svc}' is not attached to any Docker network")
+        non_internal = [n for n in nets if not network_internal.get(n, False)]
+        if non_internal:
+            raise AdmissionGuardError(
+                f"Service '{svc}' is attached to non-internal network(s) {non_internal}; "
+                "acceptance backends must stay strictly on internal-only networks"
+            )
+
+        for mount in containers[svc].get("Mounts") or []:
+            if mount.get("Type") == "volume":
+                vol_name = str(mount.get("Name") or "")
+                if any(vol_name.startswith(prefix) for prefix in FORBIDDEN_VOLUME_PREFIXES):
+                    raise AdmissionGuardError(
+                        f"Service '{svc}' mounts forbidden formal/protected volume '{vol_name}'"
+                    )
+                if mount.get("Destination") == "/app/runtime":
+                    backend_runtime_volumes[svc] = vol_name
+
+    if backend_dsn_targets["backend-a"] != backend_dsn_targets["backend-b"]:
+        raise AdmissionGuardError(
+            f"backend-a {backend_dsn_targets['backend-a']} and backend-b {backend_dsn_targets['backend-b']} "
+            "do not connect to the same isolated acceptance database"
+        )
+    if (
+        "backend-a" not in backend_runtime_volumes
+        or "backend-b" not in backend_runtime_volumes
+        or backend_runtime_volumes["backend-a"] == backend_runtime_volumes["backend-b"]
+    ):
+        raise AdmissionGuardError(
+            f"backend-a and backend-b must use distinct isolated runtime volumes: {backend_runtime_volumes}"
+        )
+
+    pg_vol = ""
+    for mount in containers["postgres"].get("Mounts") or []:
+        if mount.get("Type") == "volume":
+            vol_name = str(mount.get("Name") or "")
+            if any(vol_name.startswith(prefix) for prefix in FORBIDDEN_VOLUME_PREFIXES):
+                raise AdmissionGuardError(
+                    f"Service 'postgres' mounts forbidden formal/protected volume '{vol_name}'"
+                )
+            if mount.get("Destination") == "/var/lib/postgresql/data":
+                pg_vol = vol_name
+    if not pg_vol:
+        raise AdmissionGuardError("Service 'postgres' does not mount a named acceptance volume at /var/lib/postgresql/data")
+
+    parsed_base = urlparse(base_url)
+    published_web = _extract_published_loopback(containers["frontend"], "8080/tcp")
+    if not published_web:
+        raise AdmissionGuardError("Acceptance frontend does not publish loopback port 8080/tcp")
+    if parsed_base.hostname not in {"127.0.0.1", "localhost"} or (parsed_base.port or 80) != published_web[1]:
+        raise AdmissionGuardError(
+            f"HTTP base_url '{_safe_url(base_url)}' does not match acceptance frontend published port "
+            f"{published_web[0]}:{published_web[1]}"
+        )
+
+    parsed_fix = urlparse(fixture_url)
+    published_fix = _extract_published_loopback(containers["llm-fixture"], "9000/tcp")
+    if not published_fix:
+        raise AdmissionGuardError("Acceptance llm-fixture does not publish loopback port 9000/tcp")
+    if parsed_fix.hostname not in {"127.0.0.1", "localhost"} or (parsed_fix.port or 80) != published_fix[1]:
+        raise AdmissionGuardError(
+            f"Fixture URL '{_safe_url(fixture_url)}' does not match acceptance llm-fixture published port "
+            f"{published_fix[0]}:{published_fix[1]}"
+        )
+
+    return {
+        "project": expected_project,
+        "db": expected_db,
+        "pg_volume": pg_vol,
+        "runtime_volumes": backend_runtime_volumes,
+        "web_port": published_web[1],
+        "fixture_port": published_fix[1],
+    }
+
 
 class MultiAcceptance:
-    def __init__(self, env_file: str, base_url: str, fixture_url: str) -> None:
+    def __init__(
+        self,
+        env_file: str,
+        base_url: str,
+        fixture_url: str,
+        compose_files: tuple[str, ...] = DEFAULT_COMPOSE_FILES,
+        expected_project: str = DEFAULT_PROJECT,
+        expected_db: str = DEFAULT_DB,
+    ) -> None:
         self.env_file = env_file
         self.base_url = base_url.rstrip("/")
         self.fixture_url = fixture_url.rstrip("/")
+        self.compose_files = compose_files
+        self.expected_project = expected_project
+        self.expected_db = expected_db
+        self.pg_user = "retailresolve"
         self.fixture = httpx.Client(base_url=self.fixture_url, timeout=30.0, trust_env=False)
 
+    def _compose_base_cmd(self) -> list[str]:
+        cmd = ["docker", "compose", "--env-file", self.env_file]
+        for cf in self.compose_files:
+            cmd.extend(["-f", cf])
+        return cmd
+
     def dc(self, *args: str) -> str:
-        cmd = [
-            "docker",
-            "compose",
-            "--env-file",
-            self.env_file,
-            "-f",
-            "compose.multi.yml",
-            "-f",
-            "deploy/acceptance/compose.multi.fixture.yml",
-            *args,
-        ]
+        cmd = [*self._compose_base_cmd(), *args]
         res = subprocess.run(cmd, cwd=REPO, check=True, capture_output=True, text=True)
         return res.stdout.strip()
+
+    def _inspect_service(self, service: str) -> dict[str, Any] | None:
+        cmd = [*self._compose_base_cmd(), "ps", "-q", service]
+        res = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+        if res.returncode != 0:
+            return None
+        cid = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
+        if not cid:
+            return None
+        insp = subprocess.run(["docker", "inspect", cid], check=True, capture_output=True, text=True)
+        data = json.loads(insp.stdout)
+        return data[0] if data else None
+
+    def _inspect_network_internal(self, net_name: str) -> bool:
+        insp = subprocess.run(
+            ["docker", "network", "inspect", "-f", "{{.Internal}}", net_name],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return insp.stdout.strip().lower() == "true"
 
     def psql(self, query: str) -> str:
         return self.dc(
@@ -51,12 +339,96 @@ class MultiAcceptance:
             "postgres",
             "psql",
             "-U",
-            "retailresolve",
+            self.pg_user,
             "-d",
-            "retailresolve_cn_multi",
+            self.expected_db,
             "-tAc",
             query,
         )
+
+    def preflight_guard(self) -> dict[str, Any]:
+        """Verify target is an isolated, clean acceptance environment before any writes or kills."""
+        containers: dict[str, dict[str, Any]] = {}
+        net_names: set[str] = set()
+        for svc in ("postgres", "backend-a", "backend-b", "frontend", "llm-fixture"):
+            info = self._inspect_service(svc)
+            if info:
+                containers[svc] = info
+                if svc in ("backend-a", "backend-b"):
+                    net_names.update(((info.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+
+        network_internal = {n: self._inspect_network_internal(n) for n in net_names}
+        summary = validate_container_specs(
+            containers=containers,
+            network_internal=network_internal,
+            base_url=self.base_url,
+            fixture_url=self.fixture_url,
+            expected_project=self.expected_project,
+            expected_db=self.expected_db,
+        )
+
+        pg_env = _parse_env_list((containers["postgres"].get("Config") or {}).get("Env"))
+        self.pg_user = pg_env.get("POSTGRES_USER") or "retailresolve"
+
+        # Verify local offline fixture health endpoint is reachable
+        try:
+            fh = self.fixture.get("/health")
+            if fh.status_code != 200 or fh.json().get("status") != "ok":
+                raise AdmissionGuardError(f"Offline llm-fixture health check failed: HTTP {fh.status_code}")
+        except AdmissionGuardError:
+            raise
+        except Exception as exc:
+            raise AdmissionGuardError(
+                f"Cannot reach offline llm-fixture at {_safe_url(self.fixture_url)} ({type(exc).__name__})"
+            ) from None
+
+        # Verify cn-v1 metadata & pinned seed SHA-256
+        meta_rows = self.psql(
+            "SELECT key || '=' || value FROM retail.meta WHERE key IN ('dataset_id','currency','seed_sha256')"
+        )
+        meta_map = dict(line.split("=", 1) for line in meta_rows.splitlines() if "=" in line)
+        if (
+            meta_map.get("dataset_id") != EXPECTED_DATASET
+            or meta_map.get("currency") != "CNY"
+            or meta_map.get("seed_sha256") != EXPECTED_SEED_SHA256
+        ):
+            raise AdmissionGuardError(
+                f"Unexpected retail.meta state {meta_map}; expected cn-v1/CNY with pinned seed SHA-256"
+            )
+
+        # Verify target test orders are in clean initial states (never auto-wipe or auto-reset!)
+        for order_id in ("#W8770097", "#W1013897"):
+            state = self.psql(f"SELECT status || '|' || version FROM retail.orders WHERE order_id='{order_id}'")
+            if state != "pending|1":
+                raise AdmissionGuardError(
+                    f"Order {order_id} is not in clean initial state (found '{state}', expected 'pending|1'); "
+                    "refusing to auto-reset database — provision a fresh isolated acceptance volume"
+                )
+            for table in ("retail.action_operations", "retail.pending_actions", "retail.retail_events"):
+                cnt = int(self.psql(f"SELECT count(*) FROM {table} WHERE order_id='{order_id}'") or "0")
+                if cnt != 0:
+                    raise AdmissionGuardError(
+                        f"Order {order_id} already has {cnt} row(s) in {table}; "
+                        "refusing to mutate non-initial acceptance state"
+                    )
+
+        for order_id in ("#W9800000", "#W1080318", "#W1090976"):
+            exists = self.psql(f"SELECT version FROM retail.orders WHERE order_id='{order_id}'")
+            if exists != "1":
+                raise AdmissionGuardError(
+                    f"Reference order {order_id} is not in initial version=1 state (found '{exists}')"
+                )
+
+        dirty_or_active = int(
+            self.psql("SELECT count(*) FROM retail.web_runs WHERE status IN ('running', 'review_required')") or "0"
+        )
+        if dirty_or_active != 0:
+            raise AdmissionGuardError(
+                f"Acceptance database already has {dirty_or_active} running/review_required run(s); "
+                "refusing to proceed on non-clean environment"
+            )
+
+        return summary
 
     def container_ip(self, service: str) -> str:
         cid = self.dc("ps", "-q", service)
@@ -78,14 +450,7 @@ class MultiAcceptance:
         if exists == "1":
             return
         cmd = [
-            "docker",
-            "compose",
-            "--env-file",
-            self.env_file,
-            "-f",
-            "compose.multi.yml",
-            "-f",
-            "deploy/acceptance/compose.multi.fixture.yml",
+            *self._compose_base_cmd(),
             "exec",
             "-T",
             "backend-a",
@@ -124,7 +489,6 @@ class MultiAcceptance:
     def steer_next_to_other_backend(self, avoid_ip: str) -> None:
         """Advance round-robin by one health probe if the next request would hit avoid_ip."""
         recent = self.nginx_upstreams(tail=10)
-        # Round-robin alternates: if the last request did NOT hit avoid_ip, the next one will.
         if recent and recent[-1] != f"{avoid_ip}:8000":
             with httpx.Client(base_url=self.base_url, timeout=10.0, trust_env=False) as anon:
                 anon.get("/api/web/health")
@@ -167,6 +531,7 @@ class MultiAcceptance:
 
     def wait_fixture_held(self, target: int, timeout: float = 20.0) -> dict:
         deadline = time.monotonic() + timeout
+        stats: dict[str, Any] = {}
         while time.monotonic() < deadline:
             stats = self.fixture.get("/control/stats").json()
             if stats["held"] >= target:
@@ -188,6 +553,8 @@ class MultiAcceptance:
         return mapping
 
     def docker_stats(self) -> str:
+        cids = [self.dc("ps", "-q", svc) for svc in ("backend-a", "backend-b", "postgres", "frontend")]
+        cids = [c for c in cids if c]
         res = subprocess.run(
             [
                 "docker",
@@ -195,10 +562,7 @@ class MultiAcceptance:
                 "--no-stream",
                 "--format",
                 "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}",
-                "retailresolve-product-multi-backend-a-1",
-                "retailresolve-product-multi-backend-b-1",
-                "retailresolve-product-multi-postgres-1",
-                "retailresolve-product-multi-frontend-1",
+                *cids,
             ],
             check=True,
             capture_output=True,
@@ -207,6 +571,15 @@ class MultiAcceptance:
         return res.stdout.strip()
 
     def run_all(self) -> None:
+        print("=== 0. Admission Preflight Guard ===")
+        guard = self.preflight_guard()
+        print(
+            f"   PASS: project={guard['project']}, db={guard['db']}, "
+            f"pg_vol={guard['pg_volume']}, runtime_vols={guard['runtime_volumes']}, "
+            f"web=127.0.0.1:{guard['web_port']}, fixture=127.0.0.1:{guard['fixture_port']}, "
+            f"internal_network_only=True, cn-v1 initial state verified"
+        )
+
         self.fixture.post("/control/reset")
 
         print("=== Provision isolated test accounts ===")
@@ -255,7 +628,6 @@ class MultiAcceptance:
         ip1 = exec_map[exec1]
         assert self.psql("SELECT status, version FROM retail.orders WHERE order_id='#W8770097'") == "pending|1"
 
-        # Steer next POST /turns to the sibling instance
         self.steer_next_to_other_backend(ip1)
         st2, run2, k2, ev2, _ = self.post_turn(cancel_c, cancel_csrf, s_cancel, "确认取消订单 #W8770097。")
         assert st2 == 200 and k2 == "sse" and run2
@@ -267,7 +639,6 @@ class MultiAcceptance:
         assert self.psql("SELECT op_id FROM retail.action_operations WHERE order_id='#W8770097'") == op1
         assert self.psql("SELECT count(*) FROM retail.retail_events WHERE order_id='#W8770097' AND event_type='cancel_executed'") == "1"
 
-        # Refund status check (verifies no fabricated bank arrival)
         st3, run3, k3, ev3, _ = self.post_turn(
             cancel_c, cancel_csrf, s_cancel, "请查询订单 #W8770097 的最终状态，退款已经到账了吗？"
         )
@@ -275,7 +646,6 @@ class MultiAcceptance:
         reply3 = next(ev for _, ev in ev3 if ev.get("type") == "turn_end")["response"]
         assert "3810.03 CNY" in reply3 and "PayPal" in reply3 and "无法确认" in reply3, reply3
 
-        # Read back formal history and Run from both instances (2 calls hit both backends via round-robin)
         for _ in range(2):
             h = cancel_c.get(f"/api/web/sessions/{s_cancel}/history")
             assert h.status_code == 200 and len(h.json()["items"]) == 3
@@ -296,9 +666,7 @@ class MultiAcceptance:
         with ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(self.post_turn, cn_c, cn_csrf, s_idem, idem_msg, idem_key)
             self.wait_fixture_held(1)
-            # Concurrent duplicate with SAME Idempotency-Key -> hits sibling instance while first is running
             dup_running = self.post_turn(cn_c, cn_csrf, s_idem, idem_msg, idem_key)
-            # Busy session with DIFFERENT Idempotency-Key -> 409 SESSION_BUSY
             busy_diff = self.post_turn(cn_c, cn_csrf, s_idem, "请查询我的订单 #W9800001 状态")
             self.fixture.post("/control/release")
             first_res = f1.result()
@@ -310,11 +678,9 @@ class MultiAcceptance:
         assert busy_diff[0] == 409, f"expected 409 on busy session, got {busy_diff}"
         assert self.psql(f"SELECT count(*) FROM retail.web_runs WHERE session_id='{s_idem}'") == "1"
 
-        # Same Idempotency-Key + DIFFERENT message -> 409
         conflict = self.post_turn(cn_c, cn_csrf, s_idem, "请查询我的订单 #W9800002 状态", idem_key)
         assert conflict[0] == 409, f"expected 409 on key mismatch, got {conflict}"
 
-        # Completed Run readback across sibling instance + duplicate key replay returns JSON without new model calls
         calls_before = self.fixture.get("/control/stats").json()["total_requests"]
         replay_after = self.post_turn(cn_c, cn_csrf, s_idem, idem_msg, idem_key)
         assert replay_after[0] == 200 and replay_after[2] == "json" and replay_after[3]["status"] == "completed"
@@ -384,15 +750,12 @@ class MultiAcceptance:
             self.wait_fixture_held(2)
             assert int(self.psql("SELECT count(*) FROM retail.web_runs WHERE status='running'")) == 2
 
-            # Per-account limit (2) rejected with 429
             rej_acct = self.post_turn(c1, csrf1, s1c, "CONC_HOLD 请查询订单状态")
             assert rej_acct[0] == 429, f"expected 429 for 3rd account run, got {rej_acct}"
 
-            # Same busy session rejected with 409
             rej_sess = self.post_turn(c1, csrf1, s1a, "CONC_HOLD 再次发送")
             assert rej_sess[0] == 409, f"expected 409 for busy session, got {rej_sess}"
 
-            # Fill global limit to 4 with demo-c2
             t3 = pool.submit(self.post_turn, c2, csrf2, s2a, "CONC_HOLD 请查询订单状态")
             time.sleep(0.25)
             t4 = pool.submit(self.post_turn, c2, csrf2, s2b, "CONC_HOLD 请查询订单状态")
@@ -401,7 +764,6 @@ class MultiAcceptance:
             active_execs = int(self.psql("SELECT count(DISTINCT executor_id) FROM retail.web_runs WHERE status='running'"))
             assert active_total == 4 and active_execs == 2, (active_total, active_execs)
 
-            # Global limit (4) rejected with 429 and ZERO new budget reservations
             budget_before = int(self.psql("SELECT count(*) FROM retail_budget.requests"))
             rej_global = self.post_turn(c3, csrf3, s3a, "CONC_HOLD 请查询订单状态")
             assert rej_global[0] == 429, f"expected 429 for 5th global run, got {rej_global}"
@@ -432,14 +794,12 @@ class MultiAcceptance:
         assert all(ev.get("session_id") == s_sse1 and ev.get("run_id") == run_s1 for _, ev in deltas)
         sse_exec1 = int(self.psql(f"SELECT executor_id FROM retail.web_runs WHERE run_id='{run_s1}'"))
 
-        # Client disconnects immediately after first text_delta; backend completes; recover via Idempotency-Key & sibling Run read
         s_sse2 = self.create_session(cn_c, cn_csrf)
         disc_key = f"sse-disc-{uuid.uuid4().hex[:12]}"
         st_d, run_d, k_d, ev_d, _ = self.post_turn(
             cn_c, cn_csrf, s_sse2, "Wireless Earbuds 蓝牙连接失败怎么办？", idem_key=disc_key, abort_after_first_delta=True
         )
         assert st_d == 200 and k_d == "sse-aborted" and run_d and len(ev_d) >= 1
-        # Wait for backend to finish the turn cleanly after client disconnect
         deadline = time.monotonic() + 15.0
         recovered_run = None
         while time.monotonic() < deadline:
@@ -450,7 +810,6 @@ class MultiAcceptance:
                 break
             time.sleep(0.25)
         assert recovered_run is not None and "蓝牙" in recovered_run["published_turn"]["reply"]
-        # Also recover via original Idempotency-Key (returns cached JSON, no re-execution)
         st_rec, run_rec, k_rec, body_rec, _ = self.post_turn(
             cn_c, cn_csrf, s_sse2, "Wireless Earbuds 蓝牙连接失败怎么办？", idem_key=disc_key
         )
@@ -469,10 +828,10 @@ class MultiAcceptance:
             ("POST", f"/api/web/sessions/{s_cancel}/turns"),
         ):
             headers = {"Origin": self.base_url, "X-CSRF-Token": cn_csrf, "Idempotency-Key": uuid.uuid4().hex}
-            kwargs = {"headers": headers}
+            kwargs: dict[str, Any] = {"headers": headers}
             if path.endswith("/turns"):
                 kwargs["json"] = {"message": "查询状态"}
-            for _ in range(2):  # test across both instances via round-robin
+            for _ in range(2):
                 resp = cn_c.request(method, path, **kwargs)
                 assert resp.status_code == 404, f"expected 404 for cross-user {method} {path}, got {resp.status_code}"
         unauth = self.post_turn(cn_c, cn_csrf, s_idem, "请查询我的订单 #W8770097 状态")
@@ -484,7 +843,6 @@ class MultiAcceptance:
         old_ip_a = self.container_ip("backend-a")
         self.dc("stop", "backend-a")
         time.sleep(1.0)
-        # Reads must succeed via backend-b
         for _ in range(3):
             r_hist = cancel_c.get(f"/api/web/sessions/{s_cancel}/history")
             assert r_hist.status_code == 200 and len(r_hist.json()["items"]) == 3
@@ -493,7 +851,6 @@ class MultiAcceptance:
             r_db = cancel_c.get(f"/api/web/sessions/{s_cancel}/db")
             assert r_db.status_code == 200 and r_db.json()["business"]["orders"]["#W8770097"]["status"] == "cancelled"
 
-        # Recreate backend-a and wait >5s for Nginx resolver valid=5s without restarting Nginx
         self.dc("up", "-d", "--no-deps", "--force-recreate", "--wait", "backend-a")
         new_ip_a = self.container_ip("backend-a")
         time.sleep(6.0)
@@ -526,25 +883,25 @@ class MultiAcceptance:
             reserved_before = int(self.psql(f"SELECT count(*) FROM retail_budget.requests WHERE session_id='{s_fault}' AND status='reserved'"))
             assert reserved_before >= 1, "expected in-flight budget reservation before kill"
 
-            # Hard-kill the exact backend holding the in-flight model call
             self.dc("kill", victim_service)
             self.fixture.post("/control/release")
             try:
                 f_turn.result(timeout=15)
             except Exception:
-                pass  # expected stream drop on hard kill
+                pass
 
         time.sleep(1.5)
-        # Surviving sibling queries Run -> reaps dead executor's running slot to review_required
-        r_fault_run = fault_c.get(f"/api/web/sessions/{s_fault}/runs/{fault_run_id}")
-        assert r_fault_run.status_code == 200 and r_fault_run.json()["status"] == "review_required", r_fault_run.text
+        # Issue two read queries so Nginx passively marks the killed peer failed via read failover
+        # before sending mutating POST /open and /turns (which intentionally set proxy_next_upstream off).
+        for _ in range(2):
+            r_fault_run = fault_c.get(f"/api/web/sessions/{s_fault}/runs/{fault_run_id}")
+            assert r_fault_run.status_code == 200 and r_fault_run.json()["status"] == "review_required", r_fault_run.text
         assert int(self.psql("SELECT count(*) FROM retail.web_runs WHERE status='running'")) == 0
         rec_state = self.psql(f"SELECT recovery_state FROM retail.web_session_recovery WHERE session_id='{s_fault}'")
         assert rec_state == "dirty", f"expected dirty recovery_state, got {rec_state}"
         reserved_after = int(self.psql(f"SELECT count(*) FROM retail_budget.requests WHERE session_id='{s_fault}' AND status='reserved'"))
         assert reserved_after == reserved_before, "unsettled reservation must be preserved!"
 
-        # Neither /open nor /turns may auto-replay or take over the dirty session
         r_open_dirty = fault_c.post(
             f"/api/web/sessions/{s_fault}/open",
             headers={"Origin": self.base_url, "X-CSRF-Token": fault_csrf},
@@ -553,7 +910,6 @@ class MultiAcceptance:
         st_dirty_turn, _, _, body_dirty_turn, _ = self.post_turn(fault_c, fault_csrf, s_fault, "重试一次")
         assert st_dirty_turn == 409 and body_dirty_turn["detail"] == "SESSION_REVIEW_REQUIRED", (st_dirty_turn, body_dirty_turn)
 
-        # Bring killed backend back up and verify healthy recovery + dynamic DNS
         self.dc("up", "-d", "--no-deps", "--wait", victim_service)
         time.sleep(6.0)
         for _ in range(6):
@@ -565,7 +921,7 @@ class MultiAcceptance:
             f"open/turns blocked with 409 SESSION_REVIEW_REQUIRED, {victim_service} restored cleanly"
         )
 
-        print("=== Container Memory Stats (Dual-Instance Lite Stack) ===")
+        print("=== Container Memory Stats (Isolated Acceptance Dual-Instance Lite Stack) ===")
         print(self.docker_stats())
 
         for cli in (cancel_c, cn_c, race_c, c1, c2, c3, fault_c, self.fixture):
@@ -575,11 +931,31 @@ class MultiAcceptance:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env-file", required=True, help="Path to private env file for compose.multi.yml")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8082")
-    parser.add_argument("--fixture-url", default="http://127.0.0.1:19090")
+    parser.add_argument("--env-file", required=True, help="Path to private env file for isolated acceptance stack")
+    parser.add_argument("--base-url", default="http://127.0.0.1:8083")
+    parser.add_argument("--fixture-url", default="http://127.0.0.1:19091")
+    parser.add_argument("--expected-project", default=DEFAULT_PROJECT)
+    parser.add_argument("--expected-db", default=DEFAULT_DB)
+    parser.add_argument(
+        "--compose-files",
+        default=",".join(DEFAULT_COMPOSE_FILES),
+        help="Comma-separated compose file list (defaults to compose.multi.yml + acceptance fixture override)",
+    )
     args = parser.parse_args()
-    MultiAcceptance(args.env_file, args.base_url, args.fixture_url).run_all()
+    compose_files = tuple(p.strip() for p in args.compose_files.split(",") if p.strip())
+    runner = MultiAcceptance(
+        env_file=args.env_file,
+        base_url=args.base_url,
+        fixture_url=args.fixture_url,
+        compose_files=compose_files,
+        expected_project=args.expected_project,
+        expected_db=args.expected_db,
+    )
+    try:
+        runner.run_all()
+    except AdmissionGuardError as exc:
+        print(f"[ADMISSION GUARD BLOCKED] {exc}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":

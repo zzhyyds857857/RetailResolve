@@ -102,7 +102,7 @@ export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
 uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```
 
-仍访问 [8000](http://127.0.0.1:8000)。SQLite 和旧工作台保留用于历史复现，Single 用于消融。adaptive、语义路由、画像和 Task Facts 默认关闭。上述为宿主机直接启动方式；完整容器化一键部署（Lite 单实例 `compose.product.yml`、Full 单实例 `compose.full.yml`、Lite 双实例 `compose.multi.yml`）见 [Docker 部署指南](docs/DEPLOYMENT.md)。
+仍访问 [8000](http://127.0.0.1:8000)。SQLite 和旧工作台保留用于历史复现，Single 用于消融。adaptive 检索/上下文、tokenizer 上下文、按需情景记忆（`on_demand`）、语义路由、画像和 Task Facts 默认关闭（上下文与记忆策略默认均为 `legacy`）。上述为宿主机直接启动方式；三套正式 Docker Compose 容器化部署（Lite 单实例 `compose.product.yml` `:8080`、Full 单实例 `compose.full.yml` `:8081`（建议 ≥7.5 GiB 内存，验证完整 Agent/RAG/Memory）、Lite 双实例 `compose.multi.yml` `:8082`（验证分布式协调与可靠性））及独立零费用验收栈（`:8083`，独立验收卷与 `internal` 断网隔离）见 [Docker 部署指南](docs/DEPLOYMENT.md)。
 
 ## 验证范围
 
@@ -113,8 +113,9 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 | PostgreSQL CNY · `4b58330` | 真实组件、离线 HTTP 模型夹具，M01 三轮取消追问与 K1 公开流式排障通过 |
 | DeepSeek · `19b1ba2` → `a54d2a6` | 普通工具块通过，原流式达到输出上限失败，单次补测通过 · PASS_AFTER_RETEST |
 | 真实模型业务 · `a54d2a6` | **NOT_MEASURED** · 评测并发冲突触发停止，1 FAIL、19 NOT_RUN，无完整场景 |
+| Docker Compose 部署与 `v1.2.0` 候选实组件验收 · `PR #84–#86` + `fix/final-release-readiness` | 三套正式方案（Lite 单 `:8080` / Full 单 `:8081`，含 `evaluation.cn_retrieval` 固定语料 **12/12 正例、3/3 负例** / Lite 双 `:8082`）与独立验收栈（`:8083`）零费用离线夹具验收通过；最新 `v1.2.0` 候选镜像在独立隔离环境中完成 PostgreSQL 集成（Lite/CN `23 passed, 1 skipped` + `test_cn_full_case` `1 passed`）、K4 真实 Hybrid RAG + Qwen 重排（3/3 命中 + 5/5 负例为空）与中文政策问答（cn-v1 Lite/Full 与 USD 兼容）验收；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证 |
 
-各批次分母独立。正式部署与生产负载尚待验证。详见[测试与证据](docs/TESTING.md)和[评测方法](evaluation/README.md)。
+各批次分母独立。最新完整真实模型业务成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
 
 ## 来源与许可
 

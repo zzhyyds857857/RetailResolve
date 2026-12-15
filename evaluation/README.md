@@ -23,7 +23,7 @@ uv run python -m evaluation.score_results --kind task --input data/my-run/tasks.
 
 | 验证方式 | 范围 |
 | --- | --- |
-| GitHub CI | 六个公开测试模块，依赖安装后零模型执行。 [工作流](../.github/workflows/offline.yml) |
+| GitHub CI | 20 个资产无关测试模块及 1 项回放校验用例，依赖安装后零模型执行。 [工作流](../.github/workflows/offline.yml) |
 | 完整本地 pytest | 收集全部测试，固定公开资产、历史夹具、独立 τ² worker 和平台条件决定跳过。 [复现](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_RUNBOOK.md#复现最终离线回归) |
 | 固定业务场景、Mock 集成 | 合成输入、脚本或 SDK MockTransport 驱动模型，MCP 与 SQLite 可走真实本地路径。 [示例](../tests/test_final_live.py) |
 | 真实模型运行 | 供应商模型、实际 usage、冻结场景和本地账本。按批次、执行 SHA 与停止原因解释。 [实测](RESULTS.md#自建中文真实模型重复性与专项评测) |
