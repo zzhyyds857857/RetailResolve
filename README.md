@@ -113,7 +113,7 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 | PostgreSQL CNY · `4b58330` | 真实组件、离线 HTTP 模型夹具，M01 三轮取消追问与 K1 公开流式排障通过 |
 | DeepSeek · `19b1ba2` → `a54d2a6` | 普通工具块通过，原流式达到输出上限失败，单次补测通过 · PASS_AFTER_RETEST |
 | 真实模型业务 · `a54d2a6` | **NOT_MEASURED** · 评测并发冲突触发停止，1 FAIL、19 NOT_RUN，无完整场景 |
-| Docker Compose 部署 · `PR #84–#86` | 三套正式方案（Lite 单 `:8080` / Full 单 `:8081`，含 `evaluation.cn_retrieval` 固定语料实组件检索 **12/12 正例、3/3 负例** / Lite 双 `:8082`）与独立验收栈（`:8083`）零费用离线夹具验收通过；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证 |
+| Docker Compose 部署与 `v1.2.0` 候选实组件验收 · `PR #84–#86` + `fix/final-release-readiness` | 三套正式方案（Lite 单 `:8080` / Full 单 `:8081`，含 `evaluation.cn_retrieval` 固定语料 **12/12 正例、3/3 负例** / Lite 双 `:8082`）与独立验收栈（`:8083`）零费用离线夹具验收通过；最新 `v1.2.0` 候选镜像在独立隔离环境中完成 PostgreSQL 集成（Lite/CN `23 passed, 1 skipped` + `test_cn_full_case` `1 passed`）、K4 真实 Hybrid RAG + Qwen 重排（3/3 命中 + 5/5 负例为空）与中文政策问答（cn-v1 Lite/Full 与 USD 兼容）验收；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证 |
 
 各批次分母独立。最新完整真实模型业务成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
 

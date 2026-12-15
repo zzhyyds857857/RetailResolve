@@ -9,6 +9,17 @@
 - **Stage 3（Lite 双实例 `:8082` 与独立验收栈 `:8083`）**：Nginx 轮询负载均衡、动态 DNS、SSE 无缓冲与断线恢复、跨实例续接与并发竞态防重、全局（4）/单账号（2）限额、进程强杀后 `review_required`/`dirty` 与未决预留保护（场景 A–H）通过。
 - **边界声明**：以上 Docker 验收均使用本地离线模型夹具，**真实模型请求为 0**，不替代真实模型完整业务成功率（仍为 **NOT_MEASURED**）；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证。详见[Docker 部署指南](DEPLOYMENT.md#8-已验证范围与声明)。
 
+### `v1.2.0` 候选实组件补测与离线回归准确口径
+
+基于最终收口分支 `fix/final-release-readiness`（候选镜像构建自 `c7534bdc`，Tree `49ec60fe`，**真实供应商请求 = 0**）：
+
+- **全量离线 `pytest` 首跑与复跑**：首跑 **`930 passed, 1 failed, 57 skipped, 9 warnings`**（唯一失败项 `test_confirmed_write_is_not_retried_after_transport_failure[lost_response-multi]` 为 WSL 跨盘启动 MCP 子进程偶发超时）；该单项独立复跑 **`1 passed`**（不简化表述为一次全量 931/0）。
+- **GitHub Offline CI 本地等价复跑**：20 个资产无关模块 + 1 项回放校验 **`520 passed, 8 skipped, 0 failed, 9 warnings`**；前端单测 **8/8**、`tsc --noEmit` 与 Vite 构建（`retailresolve@1.2.0`）通过。
+- **PostgreSQL 集成专项（独立临时 PG 17.7 + 最新候选镜像）**：`tests/test_postgres_product.py` + `test_cn_language_is_server_bound` 在 `lite-v1.2.0-rc` 中 **`23 passed, 1 skipped`**；此前因 Full 资源跳过的 `test_cn_full_case` 在 `full-v1.2.0-rc`（真实 PG + Redis + Chroma + Qwen）中 **`1 passed`**。
+- **最新 K4 真实 Hybrid RAG + Qwen 重排与负例验收（`full-v1.2.0-rc`）**：原始 K4 提示词经真实 BM25 + `Qwen3-Embedding-0.6B` + HTTP Chroma + RRF + `Qwen3-Reranker-0.6B` 精确召回 `RRCN.K1.M4F0S0/S1/S2`（`reranked=True`、`degraded=False`、`source_refs` 完整、未走 `direct_public`）；5 类负例（不存在型号、错误后缀、多型号歧义、不支持故障、未指定型号）召回均为 0；经候选 Nginx + FastAPI + 离线 HTTP 模型夹具正式发布回复引用完整。上述结果属于实组件离线验收，不宣称为真实模型自主 RAG 成功率。
+- **中文政策问答修复验收**：`cn-v1` Lite 候选栈（退货政策）与 `cn-v1` Full 候选栈（退货/取消政策）均通过正式 Web 入口正常作答（无误拒答、无虚构时限/金额/到账、0 写操作）；USD Full 历史兼容路径保留 `policy_evidence_gate`（返回 `[RRV2.POL.RETURN]`、`[RRV2.POL.RETURN_DEST]`、`[RRV2.POL.CONFIRM]`）。
+- **真实模型评测决定**：本轮正式暂缓真实模型补测，最新真实模型完整业务成功率保持 **`NOT_MEASURED`**；历史 `req-cccbde716107`（预留 ¥2.100352）继续保持 `UNKNOWN` / `PROVIDER_BILLING_UNVERIFIED` 与原批次 `STOP`。
+
 ## PR #82 评测收口
 
 截至 2026-12-14，产品基线为 `b68ea51`。**当前 PostgreSQL 中文产品的真实模型完整业务成功率未测得。** 以下四类证据分别统计。复现命令与固定场景见[产品评测入口](POSTGRES_PRODUCT.md#离线复现)。
