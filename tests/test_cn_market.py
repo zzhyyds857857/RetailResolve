@@ -100,3 +100,116 @@ def test_price_scope(monkeypatch):
         assert _repair_currency(line, orders, False, []) != line
     for invalid in (dict(order, items=[item, item]), dict(order, currency="USD"), {}):
         assert _repair_currency(valid, {"#W123": invalid}, False, []) != valid
+
+
+def test_cn_rag_applicable_rows_supports_k4_and_rejects_negatives(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents import public_pairing as public
+    from agents.retail_tools import retail_v2_knowledge_tool
+    from mcp_tools.model_knowledge import ROWS
+    from mcp_tools.tool_manager import MCPToolManager, ToolResult
+
+    monkeypatch.setattr(market, "CN", True)
+    manager = MCPToolManager(api_key="offline", model="offline", retrieval_strategy="relevance")
+
+    async def fake_search(tool_name, query, top_k=5, item_filter=None, **kwargs):
+        kept = [r for r in ROWS if item_filter is None or item_filter(r)]
+        return ToolResult(success=bool(kept), data=kept[:top_k], tool_name=tool_name)
+
+    manager.search_with_rewrite = fake_search
+    tool = retail_v2_knowledge_tool(manager, support_enabled=True)
+
+    # K4 frozen holdout prompt must retrieve RRCN.K1.M4F0* via search_knowledge_base (NOT direct_public)
+    k4_msg = "Archer AX55 无线经常断开，能从资料中找出排查顺序并标出依据吗？"
+    req_k4 = SimpleNamespace(message=k4_msg, turn=1, retail_support=None, retail_citation_guard=None)
+    token = public.delivery.set(lambda text: None)
+    try:
+        assert not public.eligible(dict(turn=1, model_support=True, request=req_k4, pending_before=[]), "zh")
+    finally:
+        public.delivery.reset(token)
+
+    res_k4 = asyncio.run(tool.handler(req_k4, {"query": k4_msg, "top_k": 5}))
+    ids_k4 = [r["evidence_id"] for r in res_k4["results"]]
+    assert ids_k4 == ["RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"]
+
+    # Negative / ambiguous / unknown model queries must return 0 model_support rows
+    for neg in (
+        "AirPods Pro 3 配对失败",
+        "HomePod mini 电池坏了",
+        "耳机连不上",
+        "Archer AX550 无线掉线怎么办",
+        "AirPods 4 和 AirPods Pro 2 蓝牙连不上怎么办",
+    ):
+        req_neg = SimpleNamespace(message=neg, turn=1, retail_support=None, retail_citation_guard=None)
+        res_neg = asyncio.run(tool.handler(req_neg, {"query": neg, "top_k": 5}))
+        assert res_neg["results"] == [], f"unexpected retrieval for negative query: {neg}"
+
+
+def test_cn_and_lite_policy_questions_do_not_trigger_v2_policy_refusal(monkeypatch):
+    import asyncio
+    from agents.retail_agent import RetailService
+    from agents.retail_tools import retail_v2_knowledge_tool
+    from mcp_tools.tool_manager import MCPToolManager
+
+    manager = MCPToolManager(api_key="offline", model="offline", retrieval_strategy="relevance")
+    v2_tool = retail_v2_knowledge_tool(manager, support_enabled=True)
+
+    class _DummyAgent:
+        def __init__(self, tools):
+            self._tools = tools
+
+        def get_tools(self):
+            return self._tools
+
+    class _DummyStore:
+        language = "zh"
+
+        def list_events(self, *a, **kw):
+            return []
+
+        def begin_turn(self, *a, **kw):
+            return 1
+
+        def active_pending(self, *a, **kw):
+            return []
+
+        def bound_user_id(self, *a, **kw):
+            return None
+
+        def load_support_state(self, *a, **kw):
+            return None
+
+        def visible_history(self, *a, **kw):
+            return []
+
+        def recent_events(self, *a, **kw):
+            return []
+
+        def confirmation_decision(self, *a, **kw):
+            return None
+
+        def last_response_guard(self, *a, **kw):
+            return {}
+
+    def prepare(cn: bool, has_v2_tool: bool, msg: str) -> str:
+        monkeypatch.setattr(market, "CN", cn)
+        tools = {"search_knowledge_base": v2_tool} if has_v2_tool else {}
+        svc = RetailService(
+            store=_DummyStore(),
+            agent=_DummyAgent(tools),
+            language="zh",
+            support_enabled=has_v2_tool,
+            support_v2=has_v2_tool,
+        )
+        ctx = asyncio.run(svc._prepare_turn(msg, "u1", "c1"))
+        return ctx["request"].retail_policy_topic
+
+    # Lite (CN or USD) and cn-v1 Full must NOT trigger RRV2.POL.* policy short-circuit
+    assert prepare(cn=True, has_v2_tool=False, msg="退货政策是什么？") == ""
+    assert prepare(cn=True, has_v2_tool=True, msg="退货政策是什么？") == ""
+    assert prepare(cn=True, has_v2_tool=True, msg="取消订单有什么规则？") == ""
+    assert prepare(cn=False, has_v2_tool=False, msg="退货政策是什么？") == ""
+    # USD Full retains the bounded RRV2 policy gate
+    assert prepare(cn=False, has_v2_tool=True, msg="退货政策是什么？") == "return"
+    assert prepare(cn=False, has_v2_tool=True, msg="取消订单有什么规则？") == "cancel"

@@ -73,3 +73,28 @@ def match(message):
                             + "(?:" + "|".join(phrases) + r")(?:了)?(?:怎么办|怎么解决|怎么处理)?", text):
                 return [r for r in ROWS if r["model"] == model and r["issue"] == issue]
     return []
+
+
+def applicable_rows(message):
+    """Identify unambiguous RR-CN-K1 rows for search_knowledge_base applicability filtering."""
+    exact = match(message)
+    if exact:
+        return exact
+    lowered = message.lower().replace("homepod 第二代", "homepod 2").replace("homepod第二代", "homepod 2")
+    matched_models = []
+    for i, model in enumerate(MODELS):
+        pattern = r"(?<![a-z0-9])" + r"\s*".join(re.escape(part) for part in model.lower().split()) + r"(?![a-z0-9])"
+        if re.search(pattern, lowered):
+            matched_models.append((i, model))
+    if len(matched_models) != 1:
+        return []
+    idx, model = matched_models[0]
+    compact = re.sub(r"[ ，,？?。！!]", "", lowered)
+    matched_issues = [
+        issue for issue, phrases in SYMPTOMS[idx // 2].items()
+        if any(phrase in compact for phrase in phrases)
+    ]
+    if len(matched_issues) != 1:
+        return []
+    issue = matched_issues[0]
+    return [r for r in ROWS if r["model"] == model and r["issue"] == issue]

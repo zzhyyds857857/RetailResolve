@@ -72,6 +72,24 @@ def _parse_env_list(env_list: list[str] | None) -> dict[str, str]:
     return parsed
 
 
+def _safe_url(raw: str) -> str:
+    """Format only scheme://host[:port]; never exposes userinfo credentials, paths, or query tokens."""
+    if not raw:
+        return "<unset>"
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return "<invalid-url>"
+    if not parsed.scheme or not parsed.hostname:
+        return "<invalid-url>"
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    try:
+        port = parsed.port
+    except ValueError:
+        return f"{parsed.scheme}://{host}"
+    return f"{parsed.scheme}://{host}:{port}" if port is not None else f"{parsed.scheme}://{host}"
+
+
 def _parse_dsn_identity(dsn: str) -> tuple[str, int, str]:
     """Extract only (host, port, dbname) from a Postgres DSN; never exposes credentials."""
     parsed = urlparse(dsn)
@@ -166,9 +184,7 @@ def validate_container_specs(
 
         actual_base_url = env.get("ANTHROPIC_BASE_URL", "")
         if actual_base_url != EXPECTED_FIXTURE_BASE_URL:
-            # Show only scheme+host (never path/query secrets)
-            parsed_u = urlparse(actual_base_url)
-            safe_target = f"{parsed_u.scheme}://{parsed_u.netloc}" if parsed_u.scheme else "<unset>"
+            safe_target = _safe_url(actual_base_url)
             raise AdmissionGuardError(
                 f"Service '{svc}' ANTHROPIC_BASE_URL ({safe_target}) does not point to offline fixture "
                 f"'{EXPECTED_FIXTURE_BASE_URL}'"
@@ -241,7 +257,7 @@ def validate_container_specs(
         raise AdmissionGuardError("Acceptance frontend does not publish loopback port 8080/tcp")
     if parsed_base.hostname not in {"127.0.0.1", "localhost"} or (parsed_base.port or 80) != published_web[1]:
         raise AdmissionGuardError(
-            f"HTTP base_url '{base_url}' does not match acceptance frontend published port "
+            f"HTTP base_url '{_safe_url(base_url)}' does not match acceptance frontend published port "
             f"{published_web[0]}:{published_web[1]}"
         )
 
@@ -251,7 +267,7 @@ def validate_container_specs(
         raise AdmissionGuardError("Acceptance llm-fixture does not publish loopback port 9000/tcp")
     if parsed_fix.hostname not in {"127.0.0.1", "localhost"} or (parsed_fix.port or 80) != published_fix[1]:
         raise AdmissionGuardError(
-            f"Fixture URL '{fixture_url}' does not match acceptance llm-fixture published port "
+            f"Fixture URL '{_safe_url(fixture_url)}' does not match acceptance llm-fixture published port "
             f"{published_fix[0]}:{published_fix[1]}"
         )
 
@@ -362,7 +378,9 @@ class MultiAcceptance:
         except AdmissionGuardError:
             raise
         except Exception as exc:
-            raise AdmissionGuardError(f"Cannot reach offline llm-fixture at {self.fixture_url}: {exc}") from exc
+            raise AdmissionGuardError(
+                f"Cannot reach offline llm-fixture at {_safe_url(self.fixture_url)} ({type(exc).__name__})"
+            ) from None
 
         # Verify cn-v1 metadata & pinned seed SHA-256
         meta_rows = self.psql(

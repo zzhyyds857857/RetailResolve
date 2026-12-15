@@ -154,7 +154,7 @@ docker compose --env-file .env.multi -f compose.multi.yml exec backend-a \
 - `backend-a` 与 `backend-b` 采用轮询分配，不启用 `ip_hash` 或粘性 Cookie，使用独立运行时卷（`retailresolve-product-multi-runtime-a` / `-b`），共享同一专用 PostgreSQL。
 - 通过 `resolver 127.0.0.11 valid=5s ipv6=off` + `zone` + `server ... resolve max_fails=1 fail_timeout=5s`（Nginx 1.27.5 开源版原生支持）实现 Docker 内部 DNS 动态刷新：后端容器重建更换 IP 后无需重启 Nginx 即可在约 5 秒内自动更新上游地址。
 - 使用被动失败剔除（`max_fails/fail_timeout`），**不是持续主动健康探测**。
-- `/api/web/sessions/*/turns` 显式设置 `proxy_next_upstream off`、`proxy_buffering off` 与 `proxy_read_timeout 300s`；专用写/状态变更路径（`/api/web/auth/(login|logout|token)`、`DELETE /api/web/sessions/*`、`/api/web/sessions/*/(open|archive|release)`）同样显式设置 `proxy_next_upstream off`，完全禁止任何代理重试（含发送前连接切换）。
+- `/api/web/sessions/*/turns` 显式设置 `proxy_next_upstream off`、`proxy_buffering off` 与 `proxy_read_timeout 300s`；专用写/状态变更路径（`/api/web/auth/(login|logout|token)`、`/api/web/sessions/*`（含 `DELETE`）、`/api/web/sessions/*/(open|archive|release)`）同样显式设置 `proxy_next_upstream off`，完全禁止任何代理重试（含发送前连接切换）。
 - 普通 `/api/`（各 `GET/HEAD` 只读接口及与列表共用 URI 的 `/api/web/sessions`）设置 `proxy_next_upstream error timeout`（**未开启 `non_idempotent`**）：`GET/HEAD` 读请求在连接错误或超时时自动切换至另一实例；非幂等 `POST /api/web/sessions` 一旦发出绝不重放，仅在请求字节尚未发出前的 TCP 连接失败时允许回退至另一实例。
 - 脱敏访问日志仅输出方法、路径（不含查询串/Cookie/请求体）、状态码与 `upstream_addr`，可用于核验实际流量分配。
 

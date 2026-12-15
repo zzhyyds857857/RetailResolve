@@ -1,5 +1,14 @@
 # 测试、覆盖与证据
 
+## Docker Compose 离线验收（Stage 1–3）
+
+三套正式 Docker Compose 方案（A：Lite 单实例 `compose.product.yml` `:8080`；B：Full 单实例 `compose.full.yml` `:8081`；C：Lite 双实例 `compose.multi.yml` `:8082`）与独立零费用双实例验收栈（`deploy/acceptance/compose.multi.fixture.yml` `:8083`，独立验收卷与 `internal` 断网隔离）均已完成零费用离线模型夹具验收：
+
+- **Stage 1（Lite 单实例 `:8080`）**：PostgreSQL 初始化幂等、非 root 容器、多用户登录/订单/两阶段取消/撤回/重启恢复通过。
+- **Stage 2（Full 单实例 `:8081`）**：真实 Redis + HTTP Chroma + 本地 Qwen Embedding/Reranker Worker + MiniLM 缓存运行通过；固定语料实组件检索 `evaluation.cn_retrieval` **12/12 正例、3/3 负例**通过（仅代表固定 30 条 `RR-CN-K1` 语料与脚本化改写，不代表通用 RAG 准确率）。
+- **Stage 3（Lite 双实例 `:8082` 与独立验收栈 `:8083`）**：Nginx 轮询负载均衡、动态 DNS、SSE 无缓冲与断线恢复、跨实例续接与并发竞态防重、全局（4）/单账号（2）限额、进程强杀后 `review_required`/`dirty` 与未决预留保护（场景 A–H）通过。
+- **边界声明**：以上 Docker 验收均使用本地离线模型夹具，**真实模型请求为 0**，不替代真实模型完整业务成功率（仍为 **NOT_MEASURED**）；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证。详见[Docker 部署指南](DEPLOYMENT.md#8-已验证范围与声明)。
+
 ## PR #82 评测收口
 
 截至 2026-12-14，产品基线为 `b68ea51`。**当前 PostgreSQL 中文产品的真实模型完整业务成功率未测得。** 以下四类证据分别统计。复现命令与固定场景见[产品评测入口](POSTGRES_PRODUCT.md#离线复现)。

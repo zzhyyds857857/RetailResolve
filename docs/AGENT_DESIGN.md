@@ -38,7 +38,7 @@
 | 会话消息与工具往返 | 用户输入、角色工具调用与结果、已发布回复 | 会话日志。compiled 模式用事件和工具往返构造请求材料，window 使用可见轮次窗口 |
 | Context State | 大纲、摘要、截断或保留信息 | 与会话关联。上下文预算约束拼装后的模型输入，当前轮业务证据优先 |
 | Request Plan | 用户目标、订单关联、操作进度 | 业务库，作用域为会话。业务状态来自 Store |
-| Task Facts | 用户已表达的结构化事实和值及变更 | SQLite，会话作用域。必须启用提取，在 compiled 模式供上下文使用 |
+| Task Facts | 用户已表达的结构化事实和值及变更 | 业务库（SQLite / PostgreSQL），会话作用域。默认关闭，必须显式启用提取后才在 compiled 模式供上下文使用 |
 | Memory | 近期历史、压缩摘要和向量情节 | 可选。Redis 承载会话数据与投递状态，Chroma 承载向量情节 |
 | Profile | 经过校验的用户画像字段 | 可选且依赖 Memory。按隔离的用户键标识，在同一命名空间下可跨会话 |
 
@@ -56,7 +56,7 @@ PR #58 使用 131,072 的保守预测上限，23 次精简均与 SDK 实际发�
 
 [MemoryManager](../memory/conversation_memory.py) 使用身份和命名空间隔离会话。零售运行时关闭跨会话历史读取，Profile 在显式启用时仍按用户提供已存画像。历史压缩通过 Redis 版本检查和 Outbox 协调 Chroma 投递，允许后续恢复。Redis 与 Chroma 是最终一致的。画像校验限制结构、字段和序列化字节。单命名空间使用一个写入运行时。损坏画像或存储异常可以降级为无画像，不能因此添加交易事实。 [画像校验](../memory/profile_validation.py) · [Redis 协议](../memory/redis_protocol.py)
 
-Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话使用不同命名空间。产品画像默认关闭，显式开启后依据 SQLite 已核验账户读取与写入。Task Facts 与 Semantic Routing 默认关闭。回合观测区分能力配置、成功装配和实际调用。真实 F2 证据继续对应其历史配置。 [配置矩阵](GETTING_STARTED.md#配置参考) · [功能矩阵](TESTING.md#当前功能与有效证据)
+Web Full 启用现有 Redis 工作记忆与 Chroma 私有集合，每个会话使用不同命名空间。产品画像默认关闭，显式开启后依据业务会话已绑定经核验账户读取与写入。Task Facts 与 Semantic Routing 默认关闭。回合观测区分能力配置、成功装配和实际调用。真实 F2 证据继续对应其历史配置。 [配置矩阵](GETTING_STARTED.md#配置参考) · [功能矩阵](TESTING.md#当前功能与有效证据)
 
 ## P2 模型输入视图
 

@@ -1,6 +1,6 @@
 [project]
 name = "orderweave"
-version = "0.1.0"
+version = "1.2.0"
 description = "Stateful multi-agent retail support with LangGraph, MCP, guarded transactions and hybrid retrieval."
 license = "MIT"
 readme = "README.md"

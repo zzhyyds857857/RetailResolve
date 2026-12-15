@@ -559,6 +559,26 @@ class RetailService:
         self.store.save_request_plan(client_user_id, conv_id, plan, processed)
         return plan
 
+    def _has_v2_policy_corpus(self) -> bool:
+        """Only USD Knowledge V2 includes RRV2.POL/FAQ segments; Lite and cn-v1 use fixed policy prompts."""
+        from mcp_tools import retail_market
+        from agents.retail_tools import RetailV2KnowledgeTool
+
+        if retail_market.CN or self.agent is None:
+            return False
+        orchestrator = getattr(self.agent, "orchestrator", None)
+        if orchestrator is not None:
+            pool = getattr(orchestrator, "_pool", {}) or {}
+            for ag in pool.values():
+                getter = getattr(ag, "get_tools", None)
+                if callable(getter) and isinstance((getter() or {}).get("search_knowledge_base"), RetailV2KnowledgeTool):
+                    return True
+            return False
+        getter = getattr(self.agent, "get_tools", None)
+        if callable(getter):
+            return isinstance((getter() or {}).get("search_knowledge_base"), RetailV2KnowledgeTool)
+        return False
+
     async def _prepare_turn(self, message, client_user_id, conv_id):
         t0 = time.monotonic()
         # 进程重启后仍从真实会话事件末尾开始，不能重用历史成功。
@@ -624,7 +644,8 @@ class RetailService:
         from mcp_tools.retail_evidence import public_policy_topic
 
         public_policy = (public_policy_topic(message) if self.language != "en"
-                         and query is None and withdrawal is None else "")
+                         and query is None and withdrawal is None
+                         and self._has_v2_policy_corpus() else "")
         if self.support_v2:
             analyzer_options["policy_only"] = bool(public_policy)
         analysis = (

@@ -169,8 +169,8 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                                    action="retrieve" if plan.action == "business_tool" else plan.action)
 
             from mcp_tools import retail_market
-            from mcp_tools.model_knowledge import match
-            allowed = {r["evidence_id"] for r in match(req.message)} if retail_market.CN else set()
+            from mcp_tools.model_knowledge import applicable_rows
+            allowed = {r["evidence_id"] for r in applicable_rows(req.message)} if retail_market.CN else set()
 
             def applicable(_req, item):
                 if allowed or item.get("scope") == "model_support":

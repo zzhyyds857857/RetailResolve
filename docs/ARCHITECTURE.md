@@ -19,7 +19,7 @@ flowchart LR
     Guard --> Browser
 ```
 
-[并发与恢复](concurrent-runs.md)说明多实例执行资格和回读规则。独立的负载均衡部署仍待验收。
+[并发与恢复](concurrent-runs.md)说明多实例执行资格和回读规则。单机 Docker Compose Lite 双实例（Nginx 轮询负载均衡，离线夹具）已完成验收，见[Docker 部署指南](DEPLOYMENT.md#5-c--lite-双实例启动与负载均衡)；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证。
 
 ### 兼容入口（SQLite）
 
@@ -107,7 +107,7 @@ flowchart LR
     F --> G["后续确认与事务"]
 ```
 
-当前可选 Support 的资料范围是固定耳机与配对步骤。最终 L3 实际覆盖排障、Hybrid/Rerank、证据引用、身份绑定、交接和目标订单读取。随后查询了固定场景白名单之外的同客户订单，评测在 MCP 转发前停止。图中的预览和执行是设计路径，最后一次补测未到达。 [检索](RAG_DESIGN.md) · [真实结果](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#2026-12-01-真实执行)
+旧版 USD / V2 可选 Support 的资料范围是固定耳机与配对步骤；当前 `cn-v1` Full 通过 `RR-CN-K1` 覆盖 6 型号 30 段技术摘要（见[知识设计](RAG_DESIGN.md)）。最终 L3 实际覆盖排障、Hybrid/Rerank、证据引用、身份绑定、交接和目标订单读取。随后查询了固定场景白名单之外的同客户订单，评测在 MCP 转发前停止。图中的预览和执行是设计路径，最后一次补测未到达。 [检索](RAG_DESIGN.md) · [真实结果](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#2026-12-01-真实执行)
 
 ## 写入结果未知后的核对
 
