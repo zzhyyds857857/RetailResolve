@@ -173,7 +173,6 @@ logs/
 !/web/replays/*.jsonl
 !/assets/web-console-before.png
 !/assets/web-console-after.png
-!/assets/real-model-demo-zh.gif
 
 # Public V2 files. Keep raw retrieval logs, utterances, and databases untracked.
 !/knowledge/

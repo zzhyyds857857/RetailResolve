@@ -88,7 +88,7 @@ Web 实时会话与普通 API 需要登录。先按[账号初始化指引](../SE
 uv run --locked python -m api.main --cli
 ```
 
-API 与 CLI 同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。[入口源码](../api/main.py) · [数据路径](#模型资产和数据路径)
+同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。[PostgreSQL Web 入口](../api/postgres_web.py) · [数据路径](#模型资产和数据路径)
 
 公开 `GET /health` 只返回健康状态。监控、Trace、指标、技能和知识诊断由管理员访问。 [完整权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
 
@@ -151,7 +151,7 @@ RETAIL_QWEN_MODEL_DIR=./data/models
 ## 费用估算与结算策略
 
 - **Web 实时会话**从进程环境读取 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`，每个会话默认 0.5 元。Web 在模块加载时读取这项配置，需在启动命令的环境中预先设置。`build_session_runtime` 为每个会话创建独立账本，并从 harness 传入固定费率，输入 2 元、输出 8 元，单位均为每百万 Token。普通 API／CLI 的预算和费率变量只作用于普通入口。 [Web 入口](../api/web_console.py) · [Harness 配置](../evaluation/harness/config.py)
-- **普通零售 API／CLI**从 `RETAIL_INPUT_CNY_PER_MTOK` 和 `RETAIL_OUTPUT_CNY_PER_MTOK` 读取正数费率，单位同上。`RETAIL_BUDGET_CNY` 的代码默认值为 5 元，示例 `.env` 设置为 1 元。普通入口始终使用通用的 `legacy` 策略，即使也选择了 `deepseek-flash`。 [API／CLI 入口](../api/main.py) · [运行时配置](../agents/retail_runtime.py)
+- **离线脚本/直接运行时**从 `RETAIL_INPUT_CNY_PER_MTOK` 和 `RETAIL_OUTPUT_CNY_PER_MTOK` 读取正数费率，单位同上。`RETAIL_BUDGET_CNY` 的代码默认值为 5 元，示例 `.env` 设置为 1 元（早期独立 `api/main.py` 入口已移除）。[运行时配置](../agents/retail_runtime.py)
 
 账本在请求发出前按估计输入上界和请求允许的最大输出量预留预算。收到有效用量后，通用 `legacy` 策略把普通输入、缓存读取和缓存写入合并，按同一输入费率结算，再计入输出。Web 的模型名精确为 `deepseek-flash` 时，harness 选择 `deepseek_flash_cache_20261024`。这项策略使用固定历史费率，普通输入及缓存写入为 2 元、缓存读取为 0.04 元、输出为 8 元，单位均为每百万 Token。它以请求预留时间按 UTC+8 判定，周一至周五的 09:00–12:00、14:00–18:00 按全价，其余时段按半价，起始时间计入、结束时间排除，且没有法定节假日日历。Web 的其他模型使用 `legacy`，仍按 Web 固定费率估算。响应缺少有效用量时，本地账本按预留金额记账。 [账本实现](../evaluation/retail_ledger.py)
 
@@ -222,7 +222,7 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
 
 ## 真实模型录制
 
-[历史 P5C 工作台](../assets/p5c-workbench.jpg)和[USD 退货演示](../assets/p5c-s12-demo.gif)保留旧版界面，当前消费者界面见[项目首页](../README.md)。
+[历史 P5C 工作台](../assets/p5c-workbench.jpg)保留旧版界面，最新真实模型中文消费者界面 30 秒演示见[首页 GIF](../assets/live-demo-cn-v130.gif)与[项目首页](../README.md)。
 
 启动 Web 工作台，从「录制回放」选择「真实模型录制 · 三轮取消订单」。在 HTTPS 或本地 localhost／127.0.0.1 页面，浏览器读取公开 JSONL 后会与录制元数据中的 SHA-256 比对。可从任意回合查看 LangGraph 路径、模型输出、MCP 工具结果、Response Guard 和 SQLite 快照。选择第 2 轮，查看订单字段 `status` 从 `pending` 变为 `cancelled`。 [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据](../web/replays/06-real-cancel-order-zh.meta.json)
 
@@ -236,7 +236,7 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
 | 本地账本 | ¥0.01856924，保留 6 位小数的回放值为 ¥0.018569。本次上限 ¥0.45，零未结算预留、零超界。费率按官方 Token 元数据与时段在本地结算，供应商最终账单未独立核实 |
 | 公开文件 SHA-256 | `71fdf17148d337f16d8f79ca95e6ebb82eaaf6eb340332ee48ec9ca93c8f0208` |
 
-[控制台回放 GIF](../assets/real-model-demo-zh.gif)使用实际 Web 页面录制，播放速度为 4 倍，在确认或执行后短暂停留。
+最新中文 PostgreSQL Full 栈真实模型 30 秒操作演示见[消费者界面实拍 GIF](../assets/live-demo-cn-v130.gif)；下方保留历史 SQLite 三轮取消录制说明（对应 `web/replays/06-real-cancel-order-zh.jsonl`）。
 
 三轮输入与前面的固定演示相同。第 1 轮核验沙箱身份、加载取消 Skill、读取订单并展示待确认操作，SQLite 订单保持 `pending`。第 2 轮记录后续明确确认，订单只取消一次。第 3 轮经 MCP 查询到 `cancelled` 与一笔沙箱退款，最终答复明确实际到账无法核实。126 条公开事件保留原始顺序、工具输入和结果、已发布回复与 SQLite 差异，并省略模型系统提示、最近请求上下文和供应商响应 ID。原始事件、SQLite 与预算账本在本地保留。回放只读取公开事件。 [DeepSeek 官方模型及计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
 

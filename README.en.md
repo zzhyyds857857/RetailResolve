@@ -8,9 +8,9 @@ An AI support desk for consumer electronics and smart home products. Customers c
 
 **Synthetic retail sandbox.** The Chinese demo uses CNY orders and simulated policies. Refunds, payment methods and human handoffs are sandbox records. No payment processor, carrier or live support desk is connected.
 
-![Customer view showing AirPods 4 troubleshooting and a follow-up](assets/customer-airpods.png)
+![Live DeepSeek consumer UI demo: AirPods 4 troubleshooting to confirmed return and Archer AX55 Hybrid RAG](assets/live-demo-cn-v130.gif)
 
-*Consumer UI captured during scripted acceptance in the Chinese sandbox.*
+*Consumer UI captured live (30s walkthrough) · Chinese CNY PostgreSQL Full stack · real DeepSeek `deepseek-flash` execution (AirPods 4 troubleshooting → CNY 899.00 return preview → confirmed single PostgreSQL write + Archer AX55 66-entry Hybrid RAG citing `RRCN.K1.M4F2`).*
 
 ## From troubleshooting to a return
 

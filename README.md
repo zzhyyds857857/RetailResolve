@@ -8,9 +8,9 @@
 
 **合成零售沙箱。** 中文演示使用人民币订单和模拟政策。退款登记、支付渠道和人工交接均为模拟记录，系统不接入真实支付、物流或人工坐席。
 
-![消费者界面中 AirPods 4 排障及尝试后的追问](assets/customer-airpods.png)
+![消费者界面真实模型演示：AirPods 4 排障转退货预览确认与 Archer AX55 混合检索](assets/live-demo-cn-v130.gif)
 
-*消费者界面实拍 · 中文合成订单环境 · 脚本模型演示。*
+*消费者界面实拍（30 秒完整回放）· 中文合成订单 PostgreSQL Full 栈 · DeepSeek `deepseek-flash` 真实模型执行（AirPods 4 排障 → 退货预览 ¥899.00 → 确认单次落库 `已申请退货` + Archer AX55 66 条知识库 Hybrid RAG 引用 `RRCN.K1.M4F2`）。*
 
 ## 从排障到退货
 
