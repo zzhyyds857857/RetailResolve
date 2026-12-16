@@ -54,12 +54,10 @@
 !/evaluation/
 /evaluation/*
 !/evaluation/__init__.py
-!/evaluation/evaluator.py
 !/evaluation/retail_budget.py
 !/evaluation/retail_ledger.py
 !/evaluation/postgres_ledger.py
 !/evaluation/token_estimation_eval.py
-!/evaluation/context_selection_eval.py
 !/evaluation/retail_metrics.py
 !/evaluation/tau_bridge.py
 !/evaluation/tau_eval_bridge.py
@@ -85,7 +83,6 @@
 !/tests/test_memory.py
 !/tests/test_monitor_eval.py
 !/tests/test_retrieval.py
-!/tests/test_skills.py
 !/tests/test_harness.py
 !/tests/test_retail_actions.py
 !/tests/test_retail_confirmation.py
@@ -96,7 +93,6 @@
 !/tests/test_p5_batch.py
 !/tests/test_p5c_replay_redaction.py
 !/tests/test_retail_plan.py
-!/tests/test_evolve.py
 !/tests/test_retail_ledger.py
 !/tests/test_zh_pilot.py
 !/tests/test_retail_metrics.py
@@ -194,16 +190,11 @@ logs/
 !/knowledge/retail_v2/eval/dev.jsonl
 !/knowledge/retail_v2/eval/holdout.jsonl
 !/knowledge/retail_v2/eval/manifest.json
-!/evaluation/build_retail_knowledge_v2.py
-!/evaluation/retail_knowledge_v2_eval.py
 !/evaluation/retail_knowledge_v2_agent.py
 !/evaluation/retail_support_v2_agent.py
 !/tests/test_retail_knowledge_v2.py
 
 # Public synthetic intent corpus and frozen classifier only.
-!/evaluation/build_semantic_routing.py
-!/evaluation/retail_semantic_experiment.py
-!/evaluation/retail_semantic_agent.py
 !/evaluation/semantic_routing/
 /evaluation/semantic_routing/*
 !/evaluation/semantic_routing/README.md
@@ -252,10 +243,8 @@ logs/
 !/evaluation/p3_data/holdout.jsonl
 !/evaluation/p3_data/manifest.json
 !/tests/test_adaptive_rag.py
-!/evaluation/retail_p3_agent.py
 
 !/evaluation/P31_*.md
-!/evaluation/retail_p31_eval.py
 !/evaluation/p31_data/
 !/evaluation/p31_data/*.json*
 !/tests/test_p31_evidence.py

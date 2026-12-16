@@ -110,13 +110,6 @@ def test_optional_retail_configuration_without_legacy_switch(monkeypatch):
     assert config.task_facts and config.semantic_routing and config.support_enabled
 
 
-def test_skills_use_public_brand_and_keep_legacy_setting_compatible(tmp_path, monkeypatch):
-    from core.skill_loader import SkillManager
-    monkeypatch.setenv("ORDERWEAVE_SKILLS_DIR", str(tmp_path))
-    monkeypatch.setenv("ECHOMIND_SKILLS_DIR", str(tmp_path / "legacy"))
-    assert SkillManager().root_dir == tmp_path
-
-
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows内存接口")
 def test_reranker_memory_stats_do_not_import_experimental_code():
     from mcp_tools.qwen_reranker import memory_peak

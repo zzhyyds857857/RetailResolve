@@ -5,7 +5,6 @@ import pytest
 
 from core.intent_recognizer import IntentCategory, IntentRecognizer, UrgencyLevel
 from core.llm_utils import extract_text_content
-from evaluation.evaluator import IntentEvaluator, IntentTestCase
 
 
 def make_recognizer(threshold=0.5):
@@ -242,37 +241,6 @@ def test_llm_prompt_contains_the_selected_examples_and_history():
     assert '消息: "转人工客服" → 意图: human_handoff' in prompt
     assert "最近对话:" in prompt
     assert "#W9000501" in prompt
-
-
-class _RecordingRecognizer:
-    def __init__(self):
-        self.calls = []
-
-    async def recognize(self, message, history=None):
-        self.calls.append((message, history))
-        return SimpleNamespace(
-            intent=IntentCategory.REFUND,
-            confidence=0.9,
-            reasoning="",
-            raw_intent="refund",
-            recognition_status="ok",
-        )
-
-
-def test_intent_evaluator_passes_sample_history_to_the_production_entry():
-    recognizer = _RecordingRecognizer()
-    history = [{"role": "user", "content": "我想退掉 #W9000501"}]
-    case = IntentTestCase(
-        message="先别申请，查一下它目前的状态。",
-        expected_intent="order_status",
-        history=history,
-    )
-
-    result = asyncio.run(IntentEvaluator(recognizer).evaluate([case]))
-
-    assert recognizer.calls == [(case.message, history)]
-    assert result["cases"][0]["history_messages"] == 1
-    assert result["cases"][0]["raw_intent"] == "refund"
 
 
 def test_entity_extraction_covers_six_target_slot_types():

@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from agents.agent_orchestrator import AgentType
 from agents.retail_agent import RetailTurnResult
-from api import main as plain_api
 from api import web_console
 from api.auth import AuthService, COOKIE
 from mcp_tools import retail_store
@@ -298,58 +297,6 @@ def test_credential_revocation_stops_next_stream_event(web_app, monkeypatch):
         assert response.status_code in (200, 401) and "Published response." not in response.text
         assert client.get(base + "/auth/me").status_code == 401
         assert runtime.service.calls == 1
-
-
-def test_independent_api_rejects_impersonation_and_protects_administration(tmp_path, small_store, monkeypatch):
-    store = small_store(tmp_path / "api.sqlite")
-    service = OfflineService(store)
-    reloads = []
-    runtime = SimpleNamespace(store=store, service=service,
-                              skill_manager=SimpleNamespace(reload=lambda: reloads.append(True)),
-                              tool_manager=None)
-    service.skill_library = SimpleNamespace(summary=lambda: {"skills": []})
-    auth = AuthService.from_env()
-    auth.initialize()
-    _provision(auth)
-    monkeypatch.setattr(plain_api.app.state, "auth", auth, raising=False)
-    monkeypatch.setattr(plain_api, "_retail_runtime", runtime)
-    with closing(TestClient(plain_api.app)) as a, closing(TestClient(plain_api.app)) as b, \
-            closing(TestClient(plain_api.app)) as admin, closing(TestClient(plain_api.app)) as anonymous:
-        _login(a, "/auth", "alpha")
-        _login(b, "/auth", "bravo")
-        _login(admin, "/auth", "ops")
-        result = b.post("/chat", json={"message": "owner-b"})
-        assert result.status_code == 200, result.text
-        assert DRAFT not in result.text
-        assert result.json()["support_state_error"] == "support_state_unavailable"
-        conv_id = result.json()["conv_id"]
-        request_id = result.json()["request_id"]
-        actor_b = auth.authenticate(b.headers["Authorization"].split()[-1], "bearer").business_actor
-        assert store.bound_user_id(actor_b, conv_id) == "b"
-        before = service.snapshot()
-        assert a.post("/chat", json={"message": "read", "conv_id": conv_id}).status_code == 404
-        for field in ("user_id", "client_user_id", "sandbox_customer_id"):
-            response = a.post("/chat", json={"message": "read", field: actor_b})
-            assert response.status_code == 422
-        assert anonymous.post("/chat", json={"message": "read", "conv_id": conv_id},
-                              headers={"X-User-ID": actor_b}).status_code == 401
-        assert anonymous.get("/health").json() == {"status": "ok"}
-        for path in ("/trace/tools", f"/trace/tool/{request_id}", "/monitor", "/metrics", "/skills", "/knowledge/stats"):
-            assert anonymous.get(path).status_code == 401
-            assert a.get(path).status_code == 403
-        for path in ("/skills/reload", "/search?query=refund"):
-            assert anonymous.post(path).status_code == 401
-            assert a.post(path).status_code == 403
-        assert not reloads and service.snapshot() == before
-        trace = admin.get(f"/trace/tool/{request_id}").json()["trace"]
-        assert trace == service.traces[request_id]
-        assert admin.get("/monitor").json()["budget"] == "diagnostic-budget"
-        assert admin.post("/skills/reload").status_code == 200
-        assert reloads == [True]
-        own = a.post("/chat", json={"message": "owner-a"}, headers={"X-User-ID": actor_b}).json()
-        actor_a = auth.authenticate(a.headers["Authorization"].split()[-1], "bearer").business_actor
-        assert store.bound_user_id(actor_a, own["conv_id"]) == "a"
-        assert a.post("/chat", json={"message": "read", "conv_id": own["conv_id"]}).status_code == 200
 
 
 def test_customer_grants_prevent_lookup_and_foreign_order_side_effects(tmp_path, small_store):

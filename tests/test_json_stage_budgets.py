@@ -15,7 +15,6 @@ from agents.agent_orchestrator import (
     Request,
     ResponseComposer,
 )
-from evaluation.evaluator import LLMJudge
 from core.intent_recognizer import IntentRecognizer
 from memory.conversation_memory import MemoryManager
 from mcp_tools.tool_manager import MCPToolManager
@@ -164,29 +163,6 @@ def test_intent_retries_once_when_only_thinking_returned():
         assert result["intent"].value == "refund"
         assert len(client.calls) == 2
         assert client.calls[0]["max_tokens"] >= 2048
-
-    asyncio.run(scenario())
-
-
-def test_judge_json_has_output_budget():
-    async def scenario():
-        client = RecordingClient(
-            [
-                json.dumps(
-                    {
-                        "relevance": 0.9,
-                        "accuracy": 0.8,
-                        "completeness": 0.7,
-                        "helpfulness": 0.85,
-                    }
-                )
-            ]
-        )
-        scores = await LLMJudge(client, "test-model").judge("问题", "回答")
-
-        assert scores.judge_failed is False
-        assert scores.overall > 0
-        assert_json_budget(client.messages.calls[0])
 
     asyncio.run(scenario())
 

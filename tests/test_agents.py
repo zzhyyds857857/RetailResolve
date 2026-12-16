@@ -559,53 +559,6 @@ def test_agent_without_knowledge_call_has_no_hits():
     assert response.knowledge_hits == 0
 
 
-@pytest.mark.parametrize(("rag_result", "expected"), F6_CASES)
-def test_chat_reports_knowledge_used_only_for_valid_hits(
-    monkeypatch, rag_result, expected
-):
-    import api.main as api_main
-    from api.auth import AuthPrincipal
-
-    agent = _TestAgent(_KnowledgeToolClient(), "test-model")
-    agent.set_shared_tools(_knowledge_tools(rag_result))
-
-    principal = AuthPrincipal("u1", "customer", frozenset(), "login")
-
-    def require_owner(verified, conv_id, entry):
-        assert (verified, conv_id, entry) == (principal, "c1", "api")
-
-    def set_scope(actor, conv_id, customers):
-        assert (actor, conv_id, customers) == ("account:u1", "c1", frozenset())
-
-    async def handle_turn(message, user_id, conv_id):
-        assert user_id == principal.business_actor
-        result = await agent.handle(make_request(message=message, user_id=user_id, conv_id=conv_id))
-        return SimpleNamespace(
-            **{name: getattr(result, name) for name in ("agent_type", "tools_used", "knowledge_hits", "latency_ms")},
-            request_id="request", response=result.content, escalated=False, agent_types=[],
-            primary_agent="", supporting_agents=[], support_enabled=False, support_scope="",
-            support_stage="", support_state_error="", support_context_limit=False,
-        )
-
-    monkeypatch.setattr(api_main, "_retail_runtime", SimpleNamespace(
-        service=SimpleNamespace(handle_turn=handle_turn),
-        store=SimpleNamespace(set_customer_scope=set_scope),
-    ))
-
-    response = asyncio.run(
-        api_main.chat(
-            api_main.ChatRequest(
-                message="请处理退款", conv_id="c1"
-            ),
-            principal,
-            SimpleNamespace(require_owner=require_owner),
-        )
-    )
-
-    assert response.knowledge_used is expected
-    assert "search_knowledge_base" in response.tools_used
-
-
 def test_failed_business_response_drops_hits_from_the_run_result():
     hit = ToolResult(
         success=True,

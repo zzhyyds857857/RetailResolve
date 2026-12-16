@@ -39,10 +39,31 @@ def _split_policy(policy: str) -> Tuple[str, Dict[str, str]]:
     return preamble, sections
 
 
+def split_front_matter(raw: str) -> Tuple[Dict[str, Any], str]:
+    """解析 Markdown 文件顶部的简单 front matter（不引入 PyYAML 依赖）。"""
+    text = raw.lstrip()
+    if not text.startswith("---"):
+        return {}, raw
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, raw
+    meta: Dict[str, Any] = {}
+    end_idx: Optional[int] = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            end_idx = idx
+            break
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        meta[key.strip()] = value.strip().strip("\"'")
+    if end_idx is None:
+        return {}, raw
+    return meta, "\n".join(lines[end_idx + 1:])
+
+
 class RetailSkillLibrary:
     def __init__(self, policy_text: str, root_dir: Optional[Path] = None, *, language: str = "zh"):
-        from core.skill_loader import split_front_matter
-
         self.policy_text = policy_text
         self._english = language == "en"
         self.preamble, self.sections = _split_policy(policy_text)

@@ -7,6 +7,8 @@ web/replays/00-cancel-order-zh.jsonl -text
 web/replays/06-real-cancel-order-zh.jsonl -text
 web/replays/07-p5c-s12-multi.jsonl -text
 web/replays/08-p5c-h09-policy.jsonl -text
+web/replays/09-v120-r1-airpods-return.jsonl -text
+web/replays/10-v120-k4-hybrid-rag.jsonl -text
 evaluation/p3_data/** -text
 evaluation/p31_data/** -text
 

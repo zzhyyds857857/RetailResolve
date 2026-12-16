@@ -4,7 +4,7 @@ from __future__ import annotations
 import dotenv
 import pytest
 
-# 阻止测试导入 api.main 等模块时自动加载本地密钥或运行配置。
+# 阻止测试导入运行入口模块时自动加载本地密钥或运行配置。
 dotenv.load_dotenv = lambda *args, **kwargs: False
 
 

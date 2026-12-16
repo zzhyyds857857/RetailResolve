@@ -44,7 +44,6 @@ from agents.retail_tools import (
     retail_v2_knowledge_tool,
 )
 from core.intent_recognizer import IntentRecognizer
-from core.skill_loader import SkillManager
 from evaluation.retail_ledger import (
     BudgetedClient,
     RetailLedger,
@@ -681,7 +680,7 @@ class RetailRuntime:
     memory: Optional[MemoryManager]
     tool_manager: Optional[MCPToolManager]
     knowledge_base: Optional[KnowledgeBase]
-    skill_manager: Optional[SkillManager]
+    skill_manager: Any
     agent: Any
     service: RetailService
     mcp_client: RetailMCPClient
@@ -1142,23 +1141,12 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             language=language,
         )
     else:
-        skills_dir = _env_text(
-            "ORDERWEAVE_SKILLS_DIR", _env_text("ECHOMIND_SKILLS_DIR", str(_PROJECT_ROOT / "skills"))
-        )
-        skill_manager = SkillManager(
-            root_dir=skills_dir,
-            max_prompt_chars=int(
-                _env_text("ORDERWEAVE_SKILLS_MAX_PROMPT_CHARS", _env_text("ECHOMIND_SKILLS_MAX_PROMPT_CHARS", "5000"))
-            ),
-        )
-        skill_manager.load()
         agent = RetailAgent(
             client=client.for_stage("agent"),
             model=config.model,
             store=store,
             tool_manager=tool_manager,
-            # 按需 Skill 模式下旧关键词注入的中文 Skill 不再使用。
-            skill_manager=None if skill_library is not None else skill_manager,
+            skill_manager=None,
             policy_text=policy_text,
             policy_source=(
                 f"{config.policy_path} "
