@@ -31,7 +31,7 @@ export interface ReplayMetadata {
   cost_cny?: number;
   sha256: string;
   capture?: "evaluation_trace";
-  scenario?: "S12" | "H09";
+  scenario?: "S12" | "H09" | "R1" | "K4";
   usage?: Usage;
   evidence_index_sha256?: string;
 }

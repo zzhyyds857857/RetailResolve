@@ -226,6 +226,8 @@ P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与
 
 ## 公开回放与证据
 
+- [`09-v120-r1-airpods-return`](../web/replays/09-v120-r1-airpods-return.meta.json) 来自 `v1.2.0` 受控定向实测 `R1`（`v1.2.0-live-r1k4-b6`，`e6c09138`）。四轮、17 次真实请求、本地结算 ¥0.03367720。Turn 3 生成 `#W9800000`（AirPods 4，899.00 元）退货预览 `OP-2b55b4ea5fc6`，Turn 4 确认后单次 MCP 提交并更新状态为 `return requested`。
+- [`10-v120-k4-hybrid-rag`](../web/replays/10-v120-k4-hybrid-rag.meta.json) 来自 `v1.2.0` 受控定向实测 `K4`（`v1.2.0-live-r1k4-b6`，`e6c09138`）。单轮、5 次真实请求、本地结算 ¥0.00944136。真实模型自主调用 `search_knowledge_base`，经 BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker 零降级命中 `RRCN.K1.M4F0S0/S1/S2`，零私有读取、零事务。导出入口见 [`web.export_v120_replays`](../web/export_v120_replays.py)。
 - [S12 Full Multi](../web/replays/07-p5c-s12-multi.meta.json) 来自首个 P5C S12 B0 槽。八轮、33 次真实请求、本地结算 ¥0.11255600。第七轮为 226.49 美元预览，第八轮后续确认后产生一笔预期退货。
 - [H09 B0](../web/replays/08-p5c-h09-policy.meta.json) 来自首个 P5C H09 B0 槽。两轮、7 次真实请求、本地结算 ¥0.00745740。Billing 的公开政策轮走 bounded_policy_evidence，召回一次，四组均有对应引用，零私有读取、零事务。
 - [历史三轮取消订单](../web/replays/06-real-cancel-order-zh.meta.json) 保留实际 SHA、Usage 轨迹和原话，包含该历史版本的币种表现。脚本录制按原来源继续可选。

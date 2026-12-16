@@ -481,14 +481,19 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
     with TestClient(web_console.create_app(manager)) as client:
         items = {r["name"]: r for r in client.get("/api/web/replays").json()["items"]}
         assert items["06-real-cancel-order-zh"]["metadata"]["git_sha"] == "3ab1dab85a80453ef293c95d802c76e451f2cb3b"
-        for name, count, requests in (("07-p5c-s12-multi", 8, 33), ("08-p5c-h09-policy", 2, 7)):
+        for name, count, requests in (
+            ("07-p5c-s12-multi", 8, 33),
+            ("08-p5c-h09-policy", 2, 7),
+            ("09-v120-r1-airpods-return", 4, 17),
+            ("10-v120-k4-hybrid-rag", 1, 5),
+        ):
             item = items[name]
             meta = item["metadata"]
             assert item["origin"] == "real" and item["turns"] == count
             assert meta["capture"] == "evaluation_trace" and meta["model_calls"] == requests
             replay = client.get(f"/api/web/replays/builtin/{name}")
             assert replay.status_code == 200 and hashlib.sha256(replay.content).hexdigest() == meta["sha256"]
-            assert not re.search(r"response_id|system_prompt|/root/|/mnt/|[A-Za-z0-9._+-]+@example\.com", replay.text)
+            assert not re.search(r"response_id|system_prompt|/root/|/mnt/|xue_li_9219|credit_card_\d+|[A-Za-z0-9._+-]+@example\.com", replay.text)
             data = [json.loads(line) for line in replay.text.splitlines()]
             assert data[0]["capabilities"]["profile"] == "full"
             end = [e for e in data if e["type"] == "turn_end"]
@@ -505,12 +510,29 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
                 assert after["business"]["orders"]["#W7728728"]["status"] == "return requested"
                 op_id, = before["state"]["pending_actions"]
                 assert after["state"]["confirmation_decisions"][op_id]["turn"] == 8
-            else:
+            elif meta["scenario"] == "H09":
                 observation, = end[1]["evaluation"]["tools"]
                 retrieval = observation["retrieval"]
                 assert retrieval["strategy"] == "bounded_policy_evidence"
                 assert len(retrieval["covered_groups"]) == 4 and retrieval["rerank_calls"] == 0
                 assert end[1]["evaluation"]["private_reads"] == end[1]["evaluation"]["transactions"] == 0
+            elif meta["scenario"] == "R1":
+                assert meta["git_sha"] == "e6c09138c8191c5b17aab61691ac45a55ec882a2"
+                assert end[2]["operation_outcomes"] == ["displayed"]
+                assert end[3]["operation_outcomes"] == ["executed"]
+                assert "899.00" in end[2]["response"] and "899.00" in end[3]["response"]
+                before = end[2]["evaluation"]["snapshot"]
+                after = end[3]["evaluation"]["snapshot"]
+                assert before["business"]["orders"]["#W9800000"]["status"] == "delivered"
+                assert after["business"]["orders"]["#W9800000"]["status"] == "return requested"
+                assert after["state"]["confirmation_decisions"]["OP-2b55b4ea5fc6"]["turn"] == 4
+            elif meta["scenario"] == "K4":
+                assert meta["git_sha"] == "e6c09138c8191c5b17aab61691ac45a55ec882a2"
+                retrieval = end[0]["evaluation"]["tools"][0]["retrieval"]
+                assert retrieval["strategy"] == "relevance"
+                assert retrieval["recall_calls"] == 4 and retrieval["rerank_calls"] == 1
+                assert retrieval["final_ids"] == ["RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"]
+                assert end[0]["evaluation"]["private_reads"] == end[0]["evaluation"]["transactions"] == 0
         assert not list(manager.root.iterdir())
 
 

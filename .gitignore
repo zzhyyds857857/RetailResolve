@@ -67,6 +67,7 @@
 !/evaluation/tau_user_worker.py
 !/evaluation/prepare_assets.py
 !/evaluation/score_results.py
+!/evaluation/cn_rag_ablation.py
 !/evaluation/embedding_requirements.in
 !/evaluation/embedding_requirements.lock
 !/evaluation/README.md
@@ -125,6 +126,7 @@
 !/web/nginx.conf
 !/web/nginx.multi.conf
 !/web/export_p5c_replays.py
+!/web/export_v120_replays.py
 !/web/src/
 !/web/public/
 !/web/replays/

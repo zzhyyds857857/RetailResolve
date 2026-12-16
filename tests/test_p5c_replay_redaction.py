@@ -36,3 +36,39 @@ def test_existing_identity_email_and_payment_redaction_still_works():
     assert redact_text(text, {"Demo Customer", "demo_customer"}) == (
         "[已脱敏], [已脱敏], [邮箱已脱敏], [支付账户已脱敏]"
     )
+
+
+def test_v120_exporter_partitions_turns_and_verifies_sha256sums(tmp_path):
+    import hashlib
+    from web.export_v120_replays import partition_settles, verify_sha256sums
+
+    journal = [
+        {"event": "INIT"},
+        {"event": "SETTLE", "stage": "plan"},
+        {"event": "SETTLE", "stage": "intent"},
+        {"event": "SETTLE", "stage": "roles"},
+        {"event": "SETTLE", "stage": "plan"},
+        {"event": "SETTLE", "stage": "roles"},
+        {"event": "SETTLE", "stage": "plan"},
+        {"event": "SETTLE", "stage": "roles"},
+        {"event": "SETTLE", "stage": "confirm"},
+        {"event": "SETTLE", "stage": "plan"},
+        {"event": "SETTLE", "stage": "roles"},
+        {"event": "SETTLE", "stage": "plan"},
+        {"event": "SETTLE", "stage": "retrieval"},
+        {"event": "SETTLE", "stage": "roles"},
+    ]
+    r1_turns, k4_turns = partition_settles(journal)
+    assert [len(t) for t in r1_turns] == [3, 2, 2, 3]
+    assert [len(t) for t in k4_turns] == [3]
+
+    sample = b'{"ok": true}\n'
+    (tmp_path / "sample.json").write_bytes(sample)
+    good = hashlib.sha256(sample).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text(f"{good}  sample.json\n", encoding="utf-8")
+    _, verified = verify_sha256sums(tmp_path)
+    assert verified == {"sample.json": good}
+
+    (tmp_path / "sample.json").write_bytes(b'{"tampered": true}\n')
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        verify_sha256sums(tmp_path)
