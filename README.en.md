@@ -14,7 +14,7 @@ An AI support desk for consumer electronics and smart home products. Customers c
 
 ## From troubleshooting to a return
 
-The following AirPods 4 walkthrough illustrates the intended flow. A live model has yet to complete this end-to-end evaluation.
+The following AirPods 4 walkthrough illustrates the end-to-end flow (completed by DeepSeek `deepseek-flash` in the controlled `v1.2.0` targeted live check `R1`, covering two-stage preview, single MCP submission, and PostgreSQL final-state verification; see Evidence and limits below).
 
 1. **“My earbuds won’t connect.”** Ask for the model when unclear. Technical uses applicable guidance. Support distinguishes suggested steps from steps the customer says they tried.
 2. **“I tried everything. I want a return.”** Billing checks ownership and the matching item. The return preview for demo order `#W9800000` shows **CNY 899.00** and the original payment method.
@@ -66,7 +66,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Use a clean shell without `RETAIL_POSTGRES_DSN`. Open [the developer workbench](http://127.0.0.1:8010) and select recorded replay (录制回放). Historical USD recordings require no model key or model calls.
+Use a clean shell without `RETAIL_POSTGRES_DSN`. Open [the developer workbench](http://127.0.0.1:8010) and select recorded replay (录制回放). Bundled public replays (`web/replays/`, including `07-p5c-s12-multi` for an 8-turn troubleshoot-to-return flow, `08-p5c-h09-policy` for read-only policy grounding, `06-real-cancel-order-zh` for a 3-turn Chinese cancellation, plus scripted demos) require no model key or model calls.
 
 ### B · PostgreSQL + Multi + Lite
 
@@ -114,8 +114,10 @@ Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench s
 | DeepSeek · `19b1ba2` → `a54d2a6` | Tool block passed. The original stream hit the output limit. One retest passed · PASS_AFTER_RETEST |
 | Live business run · `a54d2a6` | **NOT_MEASURED** · Evaluation concurrency conflict stopped the run. 1 FAIL, 19 NOT_RUN, no completed case |
 | Docker Compose & `v1.2.0` RC real-component acceptance · `PR #84–#86` + `fix/final-release-readiness` | Zero-cost offline-fixture acceptance passed for single Lite (`:8080`), single Full (`:8081`, including `evaluation.cn_retrieval` fixed-corpus **12/12 positive, 3/3 negative**), dual Lite (`:8082`), and isolated acceptance stack (`:8083`); latest `v1.2.0` RC images verified in isolated stacks for PostgreSQL integration (`23 passed, 1 skipped` Lite/CN + `1 passed` `test_cn_full_case`), K4 real Hybrid RAG + Qwen Reranker (3/3 hits + 5/5 negatives empty), and Chinese policy Q&A (cn-v1 Lite/Full & USD compat); dual Full, public deployment, production HA and large-scale QPS load tests remain unverified |
+| `v1.2.0` targeted live-model check · `e6c09138` (main batch `v1.2.0-live-r1k4-b6`) | DeepSeek `deepseek-flash`, **`R1 + K4` both PASS** (22 settled requests, `UNKNOWN = 0`, CNY 0.0431; combined `b3+b4+b6` total 45 requests, CNY 0.1006). `R1` completed AirPods 4 (`#W9800000`) troubleshooting → return preview → confirmed single MCP write with PostgreSQL final state `return requested`; `K4` exercised autonomous Hybrid RAG (`BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker`) with zero degradation, matching `RRCN.K1.M4F0S0/S1/S2` and zero fabricated citations. **Targeted 2-case verification only; not a large-scale statistical accuracy rate** |
+| `v1.2.1` Chinese boundary fixes · `99cfe7b1` | Fixed Chinese order-before-verb target extraction in `agents/retail_plan.py` (surfaced by `v1.2.0` batch `b4`) and `cn-v1` model troubleshooting guidance guard; local offline CI regression **`532 passed, 8 skipped, 0 failed`** (no paid live-model re-run on `v1.2.1`) |
 
-Results have separate denominators. Latest live real-model business success rate remains **NOT_MEASURED**; public deployment, production HA and large-scale load tests remain unverified. See [test evidence](docs/TESTING.md), [Docker deployment](docs/DEPLOYMENT.md) and [evaluation methods](evaluation/README.md).
+Results have separate denominators. The `v1.2.0` `R1 + K4` run is a targeted 2-case live-model verification, so overall large-scale live-model statistical accuracy remains **NOT_MEASURED**; `v1.2.1` is verified by offline regressions only; public deployment, production HA and large-scale load tests remain unverified. See [test evidence](docs/TESTING.md), [Docker deployment](docs/DEPLOYMENT.md) and [evaluation methods](evaluation/README.md).
 
 ## Credits and license
 

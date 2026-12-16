@@ -14,7 +14,7 @@
 
 ## 从排障到退货
 
-以 AirPods 4 为例，以下是可以演示的流程，真实模型尚未完成这条端到端评测。
+以 AirPods 4 为例，以下是端到端演示流程（已在 `v1.2.0` 受控定向实测 `R1` 中由 DeepSeek `deepseek-flash` 完成两阶段预览、单次 MCP 提交与 PostgreSQL 终态核验；详见下方验证范围）：
 
 1. **“我的耳机连不上。”** 型号不明确时先澄清。Technical 根据适用资料排障，Support 分开记录已建议和用户明确尝试过的步骤。
 2. **“都试过了，想退货。”** Billing 通过授权工具核对同一商品的订单。演示订单 `#W9800000` 的退货预览显示 **¥899.00** 和原支付方式。
@@ -66,7 +66,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-打开 [开发者工作台](http://127.0.0.1:8010) 的「录制回放」。播放旧版 USD 案例无需模型密钥，不会调用模型。使用干净终端，不设置 `RETAIL_POSTGRES_DSN`。
+打开 [开发者工作台](http://127.0.0.1:8010) 的「录制回放」。内置公开回放（`web/replays/`，含 `07-p5c-s12-multi` 八轮排障转退货、`08-p5c-h09-policy` 只读政策取证、`06-real-cancel-order-zh` 中文三轮取消订单及基础脚本演示）无需模型密钥，不会调用模型。使用干净终端，不设置 `RETAIL_POSTGRES_DSN`。
 
 ### B · PostgreSQL + Multi + Lite
 
@@ -114,8 +114,10 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 | DeepSeek · `19b1ba2` → `a54d2a6` | 普通工具块通过，原流式达到输出上限失败，单次补测通过 · PASS_AFTER_RETEST |
 | 真实模型业务 · `a54d2a6` | **NOT_MEASURED** · 评测并发冲突触发停止，1 FAIL、19 NOT_RUN，无完整场景 |
 | Docker Compose 部署与 `v1.2.0` 候选实组件验收 · `PR #84–#86` + `fix/final-release-readiness` | 三套正式方案（Lite 单 `:8080` / Full 单 `:8081`，含 `evaluation.cn_retrieval` 固定语料 **12/12 正例、3/3 负例** / Lite 双 `:8082`）与独立验收栈（`:8083`）零费用离线夹具验收通过；最新 `v1.2.0` 候选镜像在独立隔离环境中完成 PostgreSQL 集成（Lite/CN `23 passed, 1 skipped` + `test_cn_full_case` `1 passed`）、K4 真实 Hybrid RAG + Qwen 重排（3/3 命中 + 5/5 负例为空）与中文政策问答（cn-v1 Lite/Full 与 USD 兼容）验收；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证 |
+| `v1.2.0` 定向真实模型专项 · `e6c09138`（主批次 `v1.2.0-live-r1k4-b6`） | DeepSeek `deepseek-flash`，**`R1 + K4` 均 PASS**（22 笔全结算、`UNKNOWN = 0`、实结 ¥0.0431；含前置尝试 `b3+b4+b6` 合计 45 笔 ¥0.1006）。`R1` 完成 AirPods 4（`#W9800000`）排障→退货预览→确认提交与 PostgreSQL 终态 `return requested` 核验；`K4` 实证自主 Hybrid RAG（`BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker`）零降级命中 `RRCN.K1.M4F0S0/S1/S2`、零编造引用。**仅 2 场景定向验证，不代表大规模统计准确率** |
+| `v1.2.1` 中文边界修复 · `99cfe7b1` | 基于 `v1.2.0` 批次 `b4` 暴露的局限修复 `agents/retail_plan.py` 中文“先订单号后动词”目标提取，并修复 `cn-v1` 型号排障指引误拦截；本地离线 CI 回归 **`532 passed, 8 skipped, 0 failed`**（`v1.2.1` 本身未重跑付费真实模型） |
 
-各批次分母独立。最新完整真实模型业务成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
+各批次分母独立。`v1.2.0` 的 `R1 + K4` 属于 2 场景定向真实模型验证，最新大规模真实模型统计成功率仍为 **NOT_MEASURED**；`v1.2.1` 仅完成离线回归验证；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
 
 ## 来源与许可
 

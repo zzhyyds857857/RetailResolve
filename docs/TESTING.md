@@ -1,5 +1,23 @@
 # 测试、覆盖与证据
 
+## `v1.2.0` 定向真实模型验证与 `v1.2.1` 缺陷修复
+
+### `v1.2.0` 受控定向真实模型专项（`e6c09138`，主批次 `v1.2.0-live-r1k4-b6`）
+
+在冻结的 `v1.2.0` 正式容器镜像（`retailresolve-backend:full`，真实 PostgreSQL + Redis + HTTP Chroma + 本地 Qwen3-Embedding/Reranker）上，使用 DeepSeek Anthropic 兼容接口（模型别名 `deepseek-flash`，`thinking = disabled`，快照可验证性标记为 `PROVIDER_SNAPSHOT_NOT_INDEPENDENTLY_VERIFIABLE`）完成两项定向端到端真实模型验证：
+
+- **R1（AirPods 4 / `#W9800000` 排障转退货）**：**`PASS`**。4 轮完整推进，Turn 3 路由至 `billing` 依次完成 `load_skill("return_delivered_order")`、MCP `get_order_details` 与退货预览（`OP-2b55b4ea5fc6`、`899.00 CNY`、原信用卡），Turn 4 明确确认后单次 MCP 提交。PostgreSQL 终态核验为 `delivered (v1) -> return requested (v2)`，0 提前写入、0 重复交易、0 虚构到账。
+- **K4（Archer AX55 / `#W9800004` 自主 Hybrid RAG）**：**`PASS`**。在 `R1 == PASS` 门禁放行后执行，未走静态 `direct_public`，真实模型自主调用 `search_knowledge_base`，实证完整实组件链路 `BM25 + Qwen3-Embedding-0.6B + HTTP Chroma + RRF + Qwen3-Reranker-0.6B` 零降级（`degraded = False`、`reranked = True`）命中 `RRCN.K1.M4F0S0/S1/S2` 与官方来源，准确引用且 `fabricated_ids = []`。
+- **费用与账本核算**：主通过批次 `v1.2.0-live-r1k4-b6` 共 **22 笔**真实请求 100% 正常结算（`UNKNOWN = 0`），按高峰费率本地结算 **¥0.04311856**；含前置失败尝试（`b3` + `b4` + `b6`）合并真实出站共 **45 笔**、**¥0.10058840**（`UNKNOWN = 0`，本地账本已结算，供应商账单待人工核对）。
+- **前置批次 `b4` 暴露的局限（如实留档）**：冻结 `v1.2.0` 的 `agents/retail_plan.py` 对自然中文“先订单号后动词”语序（如 `请给我的订单 #W9800000 中的 AirPods 4 申请退货`）未能提取 `order_id`，导致 `apply_ops()` 静默清空目标并触发 `request_plan_write_blocked` / `PREVIEW_MISSING_BEFORE_CONFIRM`。`b6` 在不修改冻结 `v1.2.0` 产品代码的前提下改用与 `evaluation/harness/product_matrix.py` 一致的前置动词话术完成闭环，并将该缺陷纳入 `v1.2.1` 修复。
+- **口径边界**：本次仅为 `R1 + K4` 两个定向场景的真实模型验证，**不代表整体大规模真实模型业务统计成功率（仍为 `NOT_MEASURED`）**；历史 `req-cccbde716107`（预留 ¥2.100352）继续保持 `UNKNOWN / PROVIDER_BILLING_UNVERIFIED / STOP`。
+
+### `v1.2.1` 中文边界修复与离线回归（`99cfe7b1`）
+
+- 修复 `agents/retail_plan.py` 中文“先订单号后动词”目标订单抽取（退货/取消/换货），同时保留否定、疑问、历史引用、对比引用与多单歧义拦截边界（新增 11 项参数化正反例单测）。
+- 修复 `cn-v1` 模式下型号排障被旧英文沙箱 `Wireless Earbuds (9924732112)` 规则误拦截的问题（`agents/retail_support.py`、`agents/retail_multi_agent.py`、`agents/retail_agent.py`），切换为 `RR-CN-K1` 公开知识库指引；`usd-v1` 保持不变。
+- **验证口径**：本地离线 CI 回归套件（WSL Python 3.12）**`532 passed, 8 skipped, 0 failed`**，GitHub Actions Offline CI（`49547340554`）`SUCCESS`。`v1.2.1` 补丁本身未重跑付费真实模型。
+
 ## Docker Compose 离线验收（Stage 1–3）
 
 三套正式 Docker Compose 方案（A：Lite 单实例 `compose.product.yml` `:8080`；B：Full 单实例 `compose.full.yml` `:8081`；C：Lite 双实例 `compose.multi.yml` `:8082`）与独立零费用双实例验收栈（`deploy/acceptance/compose.multi.fixture.yml` `:8083`，独立验收卷与 `internal` 断网隔离）均已完成零费用离线模型夹具验收：

@@ -1,6 +1,15 @@
 # 评测方法
 
-当前中文产品使用 [PostgreSQL Web 离线演练](../docs/POSTGRES_PRODUCT.md#离线复现)与[冻结矩阵](harness/product_matrix.py)。真实业务批次已停止，完整成功率未测得。见[分版本结果](../docs/TESTING.md#pr-82-评测收口)。下文保留旧 SQLite、USD 和专项实验入口。
+当前中文产品主线使用 [PostgreSQL Web 离线演练](../docs/POSTGRES_PRODUCT.md#离线复现)与[冻结矩阵](harness/product_matrix.py)。`v1.2.0` 已完成 `R1 + K4` 两场景受控定向真实模型验证，`v1.2.1` 已完成对应边界修复与离线 CI 回归；整体大规模统计业务成功率仍为 **NOT_MEASURED**，详见[分版本测试与证据](../docs/TESTING.md)。下文按“当前主线 vs 历史阶段归档”清晰分区，保留既有脚本路径以维持测试与历史引用兼容。
+
+## 目录索引：主线入口 vs 历史阶段归档
+
+| 分类 | 代表文件 / 目录 | 用途与当前定位 |
+| --- | --- | --- |
+| **当前主线 · 中文产品离线验证** | `build_cn.py`、`cn_retrieval.py`、`harness/product_matrix.py`、`harness/product_eval.py`、`harness/product_budget.py`、`harness/product_fixture.py`、`harness/product_retest.py`、`postgres_ledger.py` | 构造 `cn-v1` 合成种子、校验 30 条 `RR-CN-K1` 固定语料实组件检索、运行 PostgreSQL 中文 Web 离线演练与预算/账本门禁。 |
+| **通用基础组件（主线与历史共用）** | `retail_ledger.py`、`retail_budget.py`、`retail_metrics.py`、`score_results.py`、`prepare_assets.py` | 整数金额账本、预算门禁、意图/路由/任务指标汇总与公开上游资产校验下载。 |
+| **专项对照 · 上下文 / RAG / 语义路由（默认关闭特性）** | `token_estimation_eval.py`、`context_selection_eval.py`、`build_retail_knowledge_v2.py`、`retail_knowledge_v2_eval.py`、`retail_knowledge_v2_agent.py`、`retail_support_v2_agent.py`、`retail_p3_eval.py`、`retail_p3_agent.py`、`retail_p31_eval.py`、`build_semantic_routing.py`、`retail_semantic_agent.py`、`retail_semantic_experiment.py` | P2（token 估算与上下文裁剪）、P3/P3.1（Adaptive RAG 与证据充分性）、Knowledge V2 与语义路由离线消融脚本；仅用于专项复现，不属于默认产品路径。 |
+| **历史归档 · 旧 SQLite / USD / τ² 研究入口** | `evaluator.py`、`tau_bridge.py`、`tau_user_worker.py`、`tau_eval_bridge.py`、`tau_eval_worker.py`、`harness/run.py`、`harness/p5*.py`、`harness/final_live*.py`、`harness/zh_pilot.py`、`harness/build_datasets.py`、`harness/calibrate.py`、`harness/compare.py`、`harness/evolve.py`、`RESULTS.md`、`P3_RESULTS.md`、`P31_RESULTS.md`、`P4_RESULTS.md`、`P5_RESULTS.md` | 历史 USD / SQLite 评测（V1–V4、P5B/P5C、C01/C03 试跑）与官方 τ² worker 适配；保留用于历史报告追溯与离线单测兼容，不再作为新版本主线评测入口。 |
 
 本目录仅发布复用组件、离线汇总入口和[结果摘要](RESULTS.md)。不发布数据集、运行资料、历史冻结计划、逐条预测、用户对话、原始请求、账本或个人开发报告。
 
