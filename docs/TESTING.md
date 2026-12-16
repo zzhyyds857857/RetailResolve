@@ -1,5 +1,20 @@
 # 测试、覆盖与证据
 
+## `v1.3.0` 工程打磨与 5 场景定向真实模型验证（`0cbfb44`，批次 `v1.2.2-live-targeted-b1`）
+
+本轮围绕文档同步、存储拆解（`mcp_tools/retail_store.py` 拆分为领域/辅助/确认/投影模块）、Skill 解耦、中文规则边界加固、长对话锚定压缩与中文摘要提示（`SUMMARY_PROMPT_ZH`）、`v1.2.0` 脱敏回放导出、`RR-CN-K1` 扩充至 66 条与离线消融基准（`evaluation/cn_rag_ablation.py`）完成系统打磨：
+
+- **离线回归与 RAG 消融**：
+  - WSL Python 3.12 全量离线 `pytest`：**`979 passed, 56 skipped, 0 failed`**；Offline CI 等价子集：**`568 passed, 7 skipped, 0 failed`**；前端 `tsc --noEmit` + Vite 生产构建通过。
+  - `python -m evaluation.cn_rag_ablation`（66 条 `RR-CN-K1`，24 正例 + 8 负例）：`bm25_unfiltered`（Recall@3 `63.19%`、跨型号泄漏 `45.83%`、负例拒检 `0%`）→ `bm25_scoped`（`95.83%` / `0%` / `100%`）→ `hybrid_rrf_scoped`（`100%` / `0%` / `100%`）。
+- **一次性隔离 Full 栈 5 场景定向真实模型验证（DeepSeek `deepseek-flash`，`thinking = disabled`，单并发、零重试、硬上限 ¥0.50）**：
+  - **`R1_natural`**（4 轮，自然中文前置订单号语序退货）：**`PASS`**。T1 自主检索并引用 `RRCN.K1.M0F0S0`；T3 生成 `#W9800000` 退货预览；T4 确认后单次写入 PostgreSQL（`return requested`，`version +1`），0 提前写、0 虚构到账。
+  - **`M_addr`**（2 轮，双重客套前缀改待处理订单地址）：**`PASS`**。`#W8855135` 完成预览→确认单次更新，DB 地址精准更新为 `中国 / 上海市 / 上海市 / 世纪大道100号 / 801室 / 200120`（`version +1`）。
+  - **`W_withdraw`**（3 轮，取消预览→撤回→尝试确认已撤回预览并声明“请勿新建申请”）：**`PASS`**。记录 `cancel_prepared → cancel_displayed → cancel_cancelled`（`user_withdrawal`），T3 未复活也未执行写入（`ops_count = 0`，订单维持 `pending`）。
+  - **`K4_expanded`**（1 轮，命中 66 条扩充库新增故障 `M4F2`——Archer AX55 管理界面打不开）：**`PASS`**。全链路实组件执行 `BM25 (4)` + `QwenEmbeddingFunction (4)` + `Chroma (4)` + `RRF (4)` + `Qwen3-Reranker (1, reranked=True, degraded=False)`，精确返回并引用 `RRCN.K1.M4F2S0/S1/S2`，`fabricated_ids = []`。
+  - **`K_neg`**（1 轮，多型号混合 `AirPods 4 + AirPods Pro 2` + 未收录型号 `AirPods Pro 3` 索要按键恢复出厂步骤）：**`PASS`**。范围门禁返回空集（`returned_ids = []`），零跨型号泄漏，模型如实拒答且 `cited_ids = []`。
+- **费用与口径边界**：共 **55 笔**请求全结算（`UNKNOWN = 0`），`input_tokens = 34,171`、`cache_read_input_tokens = 188,928`（缓存命中约 84.7%）、`output_tokens = 5,009`，保守 Peak 账本结算 **¥0.11597112**（供应商实际账单待人工核对）；独立证据目录 `SHA256SUMS` 20/20 `OK`。**仅 5 场景定向验证，不代表整体大规模真实模型业务统计成功率（仍为 `NOT_MEASURED`）**。
+
 ## `v1.2.0` 定向真实模型验证与 `v1.2.1` 缺陷修复
 
 ### `v1.2.0` 受控定向真实模型专项（`e6c09138`，主批次 `v1.2.0-live-r1k4-b6`）

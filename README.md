@@ -14,7 +14,7 @@
 
 ## 从排障到退货
 
-以 AirPods 4 为例，以下是端到端演示流程（已在 `v1.2.0` 受控定向实测 `R1` 中由 DeepSeek `deepseek-flash` 完成两阶段预览、单次 MCP 提交与 PostgreSQL 终态核验；详见下方验证范围）：
+以 AirPods 4 为例，以下是端到端演示流程（已在 `v1.2.0` 受控定向实测 `R1` 及 `v1.3.0` 5 场景定向实测 `R1_natural` 中由 DeepSeek `deepseek-flash` 完成两阶段预览、单次 MCP 提交与 PostgreSQL 终态核验；详见下方验证范围）：
 
 1. **“我的耳机连不上。”** 型号不明确时先澄清。Technical 根据适用资料排障，Support 分开记录已建议和用户明确尝试过的步骤。
 2. **“都试过了，想退货。”** Billing 通过授权工具核对同一商品的订单。演示订单 `#W9800000` 的退货预览显示 **¥899.00** 和原支付方式。
@@ -116,8 +116,9 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 | Docker Compose 部署与 `v1.2.0` 候选实组件验收 · `PR #84–#86` + `fix/final-release-readiness` | 三套正式方案（Lite 单 `:8080` / Full 单 `:8081`，含 `evaluation.cn_retrieval` 固定语料 **12/12 正例、3/3 负例** / Lite 双 `:8082`）与独立验收栈（`:8083`）零费用离线夹具验收通过；最新 `v1.2.0` 候选镜像在独立隔离环境中完成 PostgreSQL 集成（Lite/CN `23 passed, 1 skipped` + `test_cn_full_case` `1 passed`）、K4 真实 Hybrid RAG + Qwen 重排（3/3 命中 + 5/5 负例为空）与中文政策问答（cn-v1 Lite/Full 与 USD 兼容）验收；Full 双实例、公网部署、生产高可用与大规模 QPS 压测未验证 |
 | `v1.2.0` 定向真实模型专项 · `e6c09138`（主批次 `v1.2.0-live-r1k4-b6`） | DeepSeek `deepseek-flash`，**`R1 + K4` 均 PASS**（22 笔全结算、`UNKNOWN = 0`、实结 ¥0.0431；含前置尝试 `b3+b4+b6` 合计 45 笔 ¥0.1006）。`R1` 完成 AirPods 4（`#W9800000`）排障→退货预览→确认提交与 PostgreSQL 终态 `return requested` 核验；`K4` 实证自主 Hybrid RAG（`BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker`）零降级命中 `RRCN.K1.M4F0S0/S1/S2`、零编造引用。**仅 2 场景定向验证，不代表大规模统计准确率** |
 | `v1.2.1` 中文边界修复 · `99cfe7b1` | 基于 `v1.2.0` 批次 `b4` 暴露的局限修复 `agents/retail_plan.py` 中文“先订单号后动词”目标提取，并修复 `cn-v1` 型号排障指引误拦截；本地离线 CI 回归 **`532 passed, 8 skipped, 0 failed`**（`v1.2.1` 本身未重跑付费真实模型） |
+| `v1.3.0` 工程打磨与 5 场景定向实测 · `0cbfb44`（批次 `v1.2.2-live-targeted-b1`） | 离线全量回归 **`979 passed, 56 skipped, 0 failed`**（Offline CI 等价子集 `568 passed, 7 skipped, 0 failed`）；`RR-CN-K1` 扩充至 66 条后的离线消融（`evaluation.cn_rag_ablation`）由 `bm25_unfiltered`（Recall@3 `63.19%`、跨型号泄漏 `45.83%`、负例拒检 `0%`）提升至 `hybrid_rrf_scoped`（`100%` / `0%` / `100%`）。在一次性隔离 PostgreSQL/Redis/Chroma + Full 栈上使用 DeepSeek `deepseek-flash` 完成 5 场景定向真实模型验证：**`R1_natural`（自然中文退货）、`M_addr`（改地址）、`W_withdraw`（撤回防复活）、`K4_expanded`（新增条目全链路 Hybrid RAG + Qwen 重排）、`K_neg`（跨型号/未收录负例拒答）全部 PASS（5/5）**，55 笔全结算、`UNKNOWN = 0`、保守峰值账本 **¥0.1160**（硬上限 ¥0.50）。**仅 5 场景定向验证，不代表大规模统计准确率** |
 
-各批次分母独立。`v1.2.0` 的 `R1 + K4` 属于 2 场景定向真实模型验证，最新大规模真实模型统计成功率仍为 **NOT_MEASURED**；`v1.2.1` 仅完成离线回归验证；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
+各批次分母独立。`v1.2.0`（2 场景）与 `v1.3.0`（5 场景）均为小规模定向真实模型验证，最新大规模真实模型统计成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
 
 ## 来源与许可
 
