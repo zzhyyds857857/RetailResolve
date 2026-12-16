@@ -29,7 +29,17 @@
 
 ### 动态 Skill
 
-[RetailSkillLibrary](../core/retail_skills.py) 将常驻政策与动作章节分开。按需模式让模型先用 `load_skill` 获取该动作的政策和操作指南，`SkillGateHook` 再检查写工具对应的加载记录。compiled 上下文可以恢复已持久化的工具往返，window 只维护可见轮次窗口。inline 是兼容方式。技能内容提供办理规则，身份、交易授权与工具权限由其各自的服务端校验。 [钩子](../agents/retail_hooks.py) · [Skill 历史审查](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/RETAIL_SKILL_AUDIT.md)
+[RetailSkillLibrary](../core/retail_skills.py) 将常驻政策与动作章节分开。按需模式（`on_demand`，当前产品默认主线）让模型先用 `load_skill` 获取该动作的政策和操作指南，`SkillGateHook` 再检查写工具对应的加载记录。compiled 上下文可以恢复已持久化的工具往返，window 只维护可见轮次窗口。[SkillManager](../core/skill_loader.py)（`inline` 静态关键词注入）仅保留用于单 Agent 兼容与历史消融，与主线按需 Skill 仅共享轻量 front-matter 解析函数。技能内容提供办理规则，身份、交易授权与工具权限由其各自的服务端校验。 [钩子](../agents/retail_hooks.py) · [Skill 历史审查](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/RETAIL_SKILL_AUDIT.md)
+
+### 默认主线与默认关闭 / 兼容模块边界
+
+| 能力维度 | 默认主线实现 | 默认关闭 / 兼容路径 | 保留理由与边界 |
+| --- | --- | --- | --- |
+| Skill 加载 | `core/retail_skills.py`（`on_demand` + `SkillGateHook`） | `core/skill_loader.py`（`inline` 静态注入） | 仅服务历史单 Agent 兼容与单元测试 |
+| 上下文策略 | `core/context_engine.py`（`compiled` + `legacy` 压缩） | `core/context_selection.py`（`adaptive` / `tokenizer`） | 仅在显式配置时用于 P2 消融对照 |
+| 检索策略 | Full `relevance`（Hybrid + Qwen Rerank） | `mcp_tools/adaptive_retrieval.py`（`adaptive`） | 默认关闭，仅用于 P3/P3.1 专项对照 |
+| 记忆召回与画像 | Full `legacy` 记忆；Lite 关闭 | `on_demand` 记忆召回、`memory/profile_validation.py` | 默认关闭，避免未授权跨会话偏好漂移 |
+| 结构化事实与语义路由 | `agents/retail_plan.py` + `core/intent_recognizer.py` | `memory/task_facts.py`、`core/retail_semantic_router.py` | 默认关闭，作为可选增强/消融保留 |
 
 ## 上下文与记忆
 

@@ -41,15 +41,14 @@ def _split_policy(policy: str) -> Tuple[str, Dict[str, str]]:
 
 class RetailSkillLibrary:
     def __init__(self, policy_text: str, root_dir: Optional[Path] = None, *, language: str = "zh"):
-        from core.skill_loader import SkillManager
+        from core.skill_loader import split_front_matter
 
         self.policy_text = policy_text
         self._english = language == "en"
         self.preamble, self.sections = _split_policy(policy_text)
-        parser = SkillManager.__new__(SkillManager)
         skills: Dict[str, RetailSkill] = {}
         for path in sorted(Path(root_dir or _DEFAULT_DIR).glob("*/SKILL.md")):
-            meta, body = parser._split_front_matter(path.read_text(encoding="utf-8"))
+            meta, body = split_front_matter(path.read_text(encoding="utf-8"))
             if meta.get("agents") != _MARKER or str(meta.get("enabled", "true")).lower() == "false":
                 continue
             wanted = tuple(s.strip() for s in str(meta.get("policy_sections") or "").split(",") if s.strip())

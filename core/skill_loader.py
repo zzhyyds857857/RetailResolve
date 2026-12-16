@@ -1,7 +1,7 @@
-"""Skill 加载器。
+"""静态关键词 Skill 加载器（兼容 / 消融路径）。
 
-Skill 是可在运行时热重载的业务指令，用于增强 Agent 的 system prompt。
-它承载语气、流程、合规边界和客服话术，让运营无需发版即可调整。
+用于旧版零售单 Agent `inline` 模式的热重载静态注入；当前主线产品默认使用
+`core.retail_skills`（`on_demand` 按需加载 + `SkillGateHook` 门禁）。
 """
 import json
 import logging
@@ -13,6 +13,36 @@ from typing import Any, Dict, Iterable, List, Optional
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
+
+
+def split_front_matter(raw: str) -> tuple[Dict[str, Any], str]:
+    """解析 Markdown 文件顶部的简单 front matter。
+
+    刻意不引入 PyYAML，使这种轻量格式不增加运行时依赖。
+    供本模块与 `core.retail_skills` 共用。
+    """
+    text = raw.lstrip()
+    if not text.startswith("---"):
+        return {}, raw
+
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}, raw
+
+    meta: Dict[str, Any] = {}
+    end_idx: Optional[int] = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            end_idx = idx
+            break
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        meta[key.strip()] = value.strip().strip("\"'")
+
+    if end_idx is None:
+        return {}, raw
+    return meta, "\n".join(lines[end_idx + 1:])
 
 
 @dataclass
@@ -276,32 +306,7 @@ class SkillManager:
         )
 
     def _split_front_matter(self, raw: str) -> tuple[Dict[str, Any], str]:
-        """解析 Markdown 文件顶部的简单 front matter。
-
-        刻意不引入 PyYAML，使这种轻量格式不增加运行时依赖。
-        """
-        text = raw.lstrip()
-        if not text.startswith("---"):
-            return {}, raw
-
-        lines = text.splitlines()
-        if not lines or lines[0].strip() != "---":
-            return {}, raw
-
-        meta: Dict[str, Any] = {}
-        end_idx: Optional[int] = None
-        for idx, line in enumerate(lines[1:], start=1):
-            if line.strip() == "---":
-                end_idx = idx
-                break
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            meta[key.strip()] = value.strip().strip("\"'")
-
-        if end_idx is None:
-            return {}, raw
-        return meta, "\n".join(lines[end_idx + 1:])
+        return split_front_matter(raw)
 
     @staticmethod
     def _first_heading(body: str) -> Optional[str]:
