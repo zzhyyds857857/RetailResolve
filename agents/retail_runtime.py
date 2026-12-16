@@ -1185,7 +1185,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             type(projection_ceiling) is int and projection_ceiling > 0
         )
         summarizer = None if preserve_history else make_llm_summarizer(
-            client.for_stage("compact", count_turn=True), config.model)
+            client.for_stage("compact", count_turn=True), config.model, language=language)
         context_engine = ContextEngine(
             store, language=language, budget_tokens=config.context_budget_tokens,
             summarizer=summarizer, preserve_history=preserve_history,

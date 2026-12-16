@@ -426,21 +426,9 @@ class RetailService:
 
     @staticmethod
     def _pending_brief(pending: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        return [
-            {
-                "op_id": item.get("op_id"),
-                "kind": item.get("kind"),
-                "order_id": item.get("order_id"),
-                "args": item.get("args"),
-                "item_ids": (item.get("items") or {}).get("item_ids", []),
-                "payment_method_id": item.get("payment_method_id"),
-                "amount": item.get("amount"),
-                "status": item.get("status"),
-                "prepared_turn": item.get("prepared_turn"),
-                "displayed_turn": item.get("displayed_turn"),
-            }
-            for item in pending
-        ]
+        from agents.retail_agent_observability import pending_brief
+
+        return pending_brief(pending)
 
     # 每一轮对话的入口
     async def handle_turn(
@@ -1328,25 +1316,15 @@ class RetailService:
 
     def _loaded_skills(self, client_user_id, conv_id) -> List[str]:
         """本会话此前成功加载过的 Skill；只来自消息日志中的真实工具结果。"""
-        names: List[str] = []
-        for row in self.store.conversation_log(client_user_id, conv_id):
-            if row["kind"] != "tool_result":
-                continue
-            for block in row["content"]:
-                try:
-                    value = json.loads(block.get("content") or "{}")
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(value, dict) and value.get("success") and value.get("skill") and "playbook" in value:
-                    if value["skill"] not in names:
-                        names.append(value["skill"])
-        return names
+        from agents.retail_agent_observability import loaded_skills_from_log
+
+        return loaded_skills_from_log(self.store.conversation_log(client_user_id, conv_id))
 
     @staticmethod
     def _mentioned_order_ids(text):
-        from agents.retail_response_guard import _ORDER_ID, _order_id
+        from agents.retail_agent_observability import mentioned_order_ids
 
-        return {_order_id(match.group()) for match in _ORDER_ID.finditer(text or "")}
+        return mentioned_order_ids(text)
 
     def _user_order_ids(self, client_user_id, conv_id, message) -> set:
         """本会话用户消息中出现过的订单号（含本轮），只用于允许复述，不作为订单事实证据。"""
@@ -1384,27 +1362,9 @@ class RetailService:
 
     @staticmethod
     def _verified_order_focus(message, owner, traces, events):
-        mentioned = refund_order_ids(message)
-        if not owner or len(mentioned) != 1:
-            return None
-        target = next(iter(mentioned))
-        for trace in traces:
-            if (trace.get("tool_name") != "get_order_details" or trace.get("result_success") is not True
-                    or trace.get("skipped") or trace.get("blocked_by_guard") or trace.get("success") is False):
-                continue
-            result = trace.get("result") or {}
-            order = result.get("order") or {}
-            addressed = (trace.get("input") or {}).get("order_id")
-            if result.get("success") is True and (order.get("order_id"), order.get("user_id")) == (
-                target, owner,
-            ) and refund_order_ids(addressed or "") == {target}:
-                return target
-        if any(event.get("order_id") == target and event.get("event_type") in (
-            "cancel_executed", "return_requested", "exchange_executed", "modify_items_executed",
-            "modify_address_executed", "modify_payment_executed",
-        ) for event in events):
-            return target
-        return None
+        from agents.retail_agent_observability import verified_order_focus
+
+        return verified_order_focus(message, owner, traces, events)
 
     def _order_evidence(self, client_user_id, conv_id, text, bound_user_id, pending, tool_traces=()):
         """回复中提到的本人订单以业务库当前记录作为核对证据。
@@ -1435,37 +1395,9 @@ class RetailService:
         conv_id: str,
     ) -> None:
         """保留本次进程内最近工具轨迹，供 /trace 端点核对。"""
-        trace = {
-            "request_id": result.request_id,
-            "conv_id": conv_id,
-            "client_user_id": client_user_id,
-            "turn": result.turn,
-            "agent_type": result.agent_type.value,
-            "success": result.success,
-            "tools_used": list(result.tools_used),
-            "tool_traces": list(result.tool_traces),
-            "knowledge_hits": result.knowledge_hits,
-            "escalated": result.escalated,
-            "latency_ms": result.latency_ms,
-            "response_guard": result.response_guard,
-            "workflow": result.workflow,
-            "agent_types": list(result.agent_types),
-            "primary_agent": result.primary_agent,
-            "supporting_agents": list(result.supporting_agents),
-            "routing_reason": result.routing_reason,
-            "semantic_routing": dict(result.semantic_routing),
-            "routing_confidence": result.routing_confidence,
-            "composer_used": result.composer_used,
-            "fallback_used": result.fallback_used,
-            "role_traces": list(result.role_traces),
-            "support": {
-                "enabled": result.support_enabled,
-                "scope": result.support_scope,
-                "stage": result.support_stage,
-                "error": result.support_state_error,
-                "context_limit": result.support_context_limit,
-            },
-        }
+        from agents.retail_agent_observability import build_trace_record
+
+        trace = build_trace_record(result, client_user_id, conv_id)
         with self._log_lock:
             if result.request_id in self._traces:
                 self._traces[result.request_id] = trace
@@ -1502,83 +1434,39 @@ class RetailService:
     ) -> None:
         if self.event_log_path is None:
             return
-        row = {
-            "type": "turn",
-            "run_id": self.run_id,
-            "case_id": self.case_id,
-            "conv_id": conv_id,
-            "client_user_id": client_user_id,
-            "retail_user_id": bound_user_id,
-            "turn": result.turn,
-            "request_id": result.request_id,
-            "user_message": message,
-            "assistant_message": result.response,
-            "agent_success": result.success,
-            "tools_used": result.tools_used,
-            "tool_traces": result.tool_traces,
-            "knowledge_hits": result.knowledge_hits,
-            "escalated": result.escalated,
-            "latency_ms": result.latency_ms,
-            "response_guard": result.response_guard,
-            "workflow": result.workflow,
-            "agent_types": result.agent_types,
-            "primary_agent": result.primary_agent,
-            "supporting_agents": result.supporting_agents,
-            "routing_reason": result.routing_reason,
-            "semantic_routing": dict(result.semantic_routing),
-            "routing_confidence": result.routing_confidence,
-            "composer_used": result.composer_used,
-            "fallback_used": result.fallback_used,
-            "role_traces": result.role_traces,
-            "support": {
-                "enabled": result.support_enabled,
-                "scope": result.support_scope,
-                "stage": result.support_stage,
-                "error": result.support_state_error,
-                "context_limit": result.support_context_limit,
-            },
-            "prepared_op_ids": result.prepared_op_ids,
-            "trace": result.spans,
-            "context": result.context,
-            "display_appended": result.display_appended,
-            "display_failed": display_failed,
-            "pending_before": self._pending_brief(pending_before),
-            "pending_after": self._pending_brief(
-                self.store.active_pending(client_user_id, conv_id)
-            ),
-            "store_events": new_events,
-            "memory_error": result.memory_error,
-            "budget": self.ledger_summary() if self.ledger_summary else None,
-            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        }
+        from agents.retail_agent_observability import build_turn_event_row
+
+        row = build_turn_event_row(
+            run_id=self.run_id,
+            case_id=self.case_id,
+            result=result,
+            message=message,
+            client_user_id=client_user_id,
+            conv_id=conv_id,
+            bound_user_id=bound_user_id,
+            pending_before=pending_before,
+            pending_after=self.store.active_pending(client_user_id, conv_id),
+            new_events=new_events,
+            display_failed=display_failed,
+            ledger_summary=self.ledger_summary,
+        )
         self._write_jsonl(row)
 
     def _write_jsonl(self, row: Dict[str, Any]) -> None:
         assert self.event_log_path is not None
-        self.event_log_path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(row, ensure_ascii=False, sort_keys=True)
-        with self._log_lock:
-            with self.event_log_path.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+        from agents.retail_agent_observability import append_jsonl
+
+        append_jsonl(self.event_log_path, self._log_lock, row)
 
     def summary(self) -> Dict[str, Any]:
-        stats = self.store.stats()
-        return {
-            "mode": "retail",
-            "agent_mode": (
-                "multi" if hasattr(self.agent, "orchestrator") else "single"
-            ),
-            "agent": {
-                "type": self.agent.agent_type.value,
-                "requests": self.agent.stats.total,
-                "success": self.agent.stats.success,
-                "avg_ms": round(self.agent.stats.avg_ms, 1),
-                "tools": list(self.agent.get_tools()),
-            },
-            "store": stats,
-            "case_id": self.case_id,
-            "run_id": self.run_id,
-            "event_log": str(self.event_log_path) if self.event_log_path else None,
-            "budget": self.ledger_summary() if self.ledger_summary else None,
-            "support_enabled": self.support_enabled,
-        }
+        from agents.retail_agent_observability import build_service_summary
+
+        return build_service_summary(
+            agent=self.agent,
+            store_stats=self.store.stats(),
+            case_id=self.case_id,
+            run_id=self.run_id,
+            event_log_path=self.event_log_path,
+            ledger_summary=self.ledger_summary,
+            support_enabled=self.support_enabled,
+        )

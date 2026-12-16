@@ -384,14 +384,30 @@ State that the summary covers turns 1-{upto}.
 Conversation:
 {text}"""
 
+SUMMARY_PROMPT_ZH = """请为后续继续接手处理的零售售后客服 Agent 总结较早轮次的对话内容。
+保留后续办理所需的全部具体事实：已核验的用户身份、订单号、商品编号（item_id）、型号与规格选择、收货地址、
+支付方式、金额、哪些操作已准备／已确认／已执行／已撤回、用户改口后的最新决定（以最新决定为准）以及尚未解答的问题。
+不要编造或补全任何未出现的事实；摘要仅供参考，不构成交易授权。用紧凑条目写出，不超过 300 字，并注明覆盖第 1-{upto} 轮。
 
-def make_llm_summarizer(client: Any, model: str, max_tokens: int = 600) -> Callable[[str, int], Any]:
+对话记录：
+{text}"""
+
+
+def make_llm_summarizer(
+    client: Any,
+    model: str,
+    max_tokens: int = 600,
+    *,
+    language: str = "en",
+) -> Callable[[str, int], Any]:
+    template = SUMMARY_PROMPT_ZH if str(language).lower() == "zh" else SUMMARY_PROMPT_EN
+
     async def summarize(text: str, upto: int) -> str:
         from core.llm_utils import extract_text_content
 
         resp = await client.messages.create(
             model=model, max_tokens=max_tokens, temperature=0.0,
-            messages=[{"role": "user", "content": SUMMARY_PROMPT_EN.format(upto=upto, text=text[-60000:])}])
+            messages=[{"role": "user", "content": template.format(upto=upto, text=text[-60000:])}])
         return extract_text_content(resp.content)
 
     return summarize

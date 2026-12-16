@@ -482,3 +482,31 @@ def test_long_dialogue_request_pressure_compacts_duplicate_snapshots_and_unrelat
     assert results["cat_9"]["product"]["variants"]
     assert results["ord_11"]["order"]["order_id"] == ORDER
     assert store.conversation_log("u_demo", "conv_press") == pristine_log
+
+
+@pytest.mark.parametrize(("language", "expected_marker"), [
+    ("zh", "摘要仅供参考，不构成交易授权"),
+    ("en", "State that the summary covers turns 1-4"),
+])
+def test_llm_summarizer_selects_localized_prompt(language, expected_marker):
+    from types import SimpleNamespace
+    from core.context_engine import make_llm_summarizer
+
+    captured = []
+
+    async def fake_create(**kwargs):
+        captured.append(kwargs)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok summary")])
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=fake_create))
+    summarize = make_llm_summarizer(client, "scripted-model", language=language)
+    out = asyncio.run(summarize("turn 1 user: hi", 4))
+    assert out == "ok summary"
+    assert len(captured) == 1
+    assert expected_marker in captured[0]["messages"][0]["content"]
+
+
+def test_retrieval_tool_manager_alias_matches_legacy_name():
+    from mcp_tools.tool_manager import MCPToolManager, RetrievalToolManager
+
+    assert RetrievalToolManager is MCPToolManager

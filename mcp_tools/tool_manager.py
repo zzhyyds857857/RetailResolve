@@ -176,8 +176,13 @@ class Tool:
     breaker: CircuitBreaker = field(default_factory=CircuitBreaker, init=False)
 
 
-class MCPToolManager:
-    """带缓存、熔断和降级的进程内工具注册表。"""
+class RetrievalToolManager:
+    """带查询改写、重排、缓存、熔断和降级的进程内检索工具注册表。
+
+    注意：本类是进程内检索编排器，并非 stdio MCP 协议客户端（真实 MCP
+    业务工具转发位于 `mcp_tools.retail_client.RetailMCPClient`）。
+    旧名 `MCPToolManager` 作为兼容别名保留。
+    """
 
     def __init__(
         self,
@@ -839,3 +844,7 @@ class MCPToolManager:
             }
             for name, tool in self._tools.items()
         }
+
+
+# 历史兼容别名；新代码优先使用 RetrievalToolManager，避免与 stdio MCP 客户端混淆。
+MCPToolManager = RetrievalToolManager
