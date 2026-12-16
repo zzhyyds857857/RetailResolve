@@ -2,7 +2,7 @@
 
 ## 从语料到可引用证据
 
-中文产品 cn-v1 启用 Full 时使用 [RR-CN-K1](../mcp_tools/model_knowledge.py) 的六个明确型号、30 条技术摘要和通用配对资料。模拟政策 RR-CN-1 单独加载，见[固定数据与来源](POSTGRES_PRODUCT.md#中文展示环境-cn-v1)。按型号和故障筛选证据，不将通用商品映射成特定品牌。技术资料不能证明订单成交价或退款进度。
+中文产品 cn-v1 启用 Full 时使用 [RR-CN-K1](../mcp_tools/model_knowledge.py) 的六个明确型号、共 **66 条**技术摘要（每款覆盖 4 类高频故障，完整保留 `v1.2.0` 原有 30 条 `F0/F1` 证据 ID 向后兼容）和通用配对资料。模拟政策 RR-CN-1 单独加载，见[固定数据与来源](POSTGRES_PRODUCT.md#中文展示环境-cn-v1)。按型号和故障筛选证据，不将通用商品映射成特定品牌。技术资料不能证明订单成交价或退款进度。
 
 下述 46 条统计属于旧 USD 语料。公开 [Knowledge V2](../knowledge/retail_v2/README.md) 包含 46 条中文证据，使用稳定的 `RRV2.*` ID。语料清单记录来源、许可、构建输入和哈希。政策为固定 τ² 零售政策，商品信息从限定种子字段提取，排障步骤有明确适用范围。公开商品目录可提供沙箱中的变体可用性，订单状态与成交金额来自业务工具。
 
@@ -18,14 +18,20 @@ flowchart LR
     E --> A["适用的建议与引用"]
 ```
 
-图示为 Hybrid 路径。Dense 使用 Chroma 和配置的向量编码器，BM25 在固定语料内建立倒排索引。Hybrid 用等权 RRF 融合候选。选用 Qwen 重排时，运行时向独立 Python worker 传入查询与候选，记录排序和降级状态。工具返回证据 ID、适用内容及检索信息。 [知识库](../mcp_tools/knowledge_base.py) · [BM25 和融合](../mcp_tools/hybrid_retrieval.py) · [重排](../mcp_tools/tool_manager.py)
+图示为 Hybrid 路径。Dense 使用 Chroma 和配置的向量编码器，BM25 在固定语料内建立倒排索引。Hybrid 用等权 RRF 融合候选。选用 Qwen 重排时，运行时向独立 Python worker 传入查询与候选，记录排序和降级状态。进程内检索编排由 `RetrievalToolManager`（历史兼容别名 `MCPToolManager`）负责，与承载真实业务工具的 stdio MCP 客户端 `RetailMCPClient` 彼此独立。工具返回证据 ID、适用内容及检索信息。 [知识库](../mcp_tools/knowledge_base.py) · [BM25 和融合](../mcp_tools/hybrid_retrieval.py) · [检索编排](../mcp_tools/tool_manager.py)
 
 ### 运行边界
 
 - 普通零售 API/CLI 可以启用知识检索。公开推荐语料 ID 是 `retail-knowledge-v2`。启动核验集合 ID 与语料，实验应使用独立集合或存储路径。
 - 旧语料路径需要历史固定文件。Web Lite 关闭检索与 Support。Full 的公共 V2 集合经过语料、向量身份和证据 ID 校验后供会话查询，每个会话的 ToolManager 继续独占其预算模型客户端。中文语义分类是另一个可选组件，知识库搜索本身不负责决定业务授权。
 - 旧版 USD V2 Support 仅覆盖固定 Wireless Earbuds 蓝牙发现、配对与连接步骤；`cn-v1` Full 另通过受限公开排障（`source="direct_public"`）跟踪 6 型号 30 段摘要的建议与尝试状态。未知或不适用时不编造建议。 [证据过滤](../agents/retail_tools.py) · [Support 状态](../agents/retail_support.py)
-- **`direct_public` 与真实 `search_knowledge_base` 边界**：`cn-v1` 首轮完全匹配型号与症状的公开问句可走 `agents/public_pairing.py` 受限流式直出（记为 `source="direct_public"`），不调用 `search_knowledge_base`、BM25、Chroma 或 Qwen Reranker，**不计为 Hybrid RAG 检索**；自然语言排障查询（如 `K4`）走真实 `search_knowledge_base`（适用性过滤 + BM25/Dense RRF + Qwen 重排）。`evaluation.cn_retrieval` 的 **12 正例 / 3 负例**实组件验收仅衡量该固定 30 条语料（脚本化改写）的精确召回与拒答边界，不能等同于通用 RAG 准确率。
+- **`direct_public` 与真实 `search_knowledge_base` 边界**：`cn-v1` 首轮完全匹配型号与症状的公开问句可走 `agents/public_pairing.py` 受限流式直出（记为 `source="direct_public"`），不调用 `search_knowledge_base`、BM25、Chroma 或 Qwen Reranker，**不计为 Hybrid RAG 检索**；自然语言排障查询（如 `K4`）走真实 `search_knowledge_base`（适用性过滤 + BM25/Dense RRF + Qwen 重排）。历史 `v1.2.0` 的 `evaluation.cn_retrieval` **12 正例 / 3 负例**实组件验收对应原 30 条 `F0/F1` 语料；扩充至 66 条后的零费用离线确定性消融入口见 [`evaluation.cn_rag_ablation`](../evaluation/cn_rag_ablation.py)（使用 BM25 + 字符 n-gram 向量代理，不替代真实 Qwen3-Embedding/Reranker 实测）：
+
+| 离线消融模式（66 条语料 · 24 正例 + 12 负例） | Recall@3 | MRR@3 | 跨型号串型率 | 负例拒答率 |
+| --- | ---: | ---: | ---: | ---: |
+| `bm25_unfiltered`（无适用性过滤） | 63.19% | 80.56% | 45.83% | 0.00% |
+| `bm25_scoped`（`applicable_rows` + BM25） | 95.83% | 95.83% | 0.00% | 100.00% |
+| `hybrid_rrf_scoped`（`applicable_rows` + BM25 + 离线字符向量代理 + RRF） | 100.00% | 100.00% | 0.00% | 100.00% |
 - **Memory 与知识库存储边界**：Lite 不初始化 Redis 或 Chroma；Full 的公开知识使用独立集合（Qwen 1024 维），与私有记忆（Redis 工作记忆 + Chroma 私有情景/画像集合，MiniLM 384 维）严格隔离。
 - 2026-12-01 的历史 L3 观察到 Hybrid、重排、证据引用和反馈，保留当时未完成退货闭环的原判。后续 PR #58 的 S12 三次完成八轮排障、反馈、Billing 交接和合法退货申请。证据限于固定语料、启用配置和这组业务场景。 [后续实测](../evaluation/RESULTS.md#pr-58-定向结果与上下文精简) [证据等级](TESTING.md#当前功能与有效证据) · [配置](GETTING_STARTED.md#配置参考)
 

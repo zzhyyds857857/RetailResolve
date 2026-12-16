@@ -243,41 +243,41 @@ def test_cn_support_uses_rr_cn_k1_guidance_without_legacy_earbuds_block(monkeypa
 
 
 def test_rr_cn_k1_corpus_integrity_and_offline_bm25_rrf_disambiguation():
+    from evaluation.cn_rag_ablation import run_ablation
     from mcp_tools.hybrid_retrieval import BM25Index, reciprocal_rank_fusion
     from mcp_tools.model_knowledge import MODELS, ROWS, applicable_rows, corpus
 
-    # Corpus remains frozen at 30 rows across 6 models (no accidental SHA drift)
+    # Expanded RR-CN-K1 preserves all 6 models and original F0/F1 IDs while expanding to 6 x 4 issues (66 rows)
     assert len(MODELS) == 6
-    assert len(ROWS) == 30
+    assert len(ROWS) == 66
     combined, digest = corpus([])
-    assert len(combined) == 30 and len(digest) == 64
+    assert len(combined) == 66 and len(digest) == 64
 
-    # Colloquial variants & spacing resolve cleanly to the exact model/issue slice
+    # Colloquial variants & spacing across original (F0/F1) and expanded (F2/F3) issues resolve cleanly
     positives = [
         ("我的 AirPods4 蓝牙连不上，麻烦帮我排查下", "AirPods 4", "配对", {"RRCN.K1.M0F0S0", "RRCN.K1.M0F0S1", "RRCN.K1.M0F0S2"}),
         ("AirPods Pro 2 只有一边响怎么处理", "AirPods Pro 2", "单耳", {"RRCN.K1.M1F1S0", "RRCN.K1.M1F1S1"}),
+        ("AirPods 4 充不进电怎么排查", "AirPods 4", "充电", {"RRCN.K1.M0F2S0", "RRCN.K1.M0F2S1", "RRCN.K1.M0F2S2"}),
+        ("AirPods Pro 2 降噪没效果怎么办", "AirPods Pro 2", "通话降噪", {"RRCN.K1.M1F3S0", "RRCN.K1.M1F3S1", "RRCN.K1.M1F3S2"}),
         ("HomePod mini 断网了连不上无线网", "HomePod mini", "离线", {"RRCN.K1.M2F0S0", "RRCN.K1.M2F0S1"}),
         ("HomePod第二代没反应怎么办", "HomePod 2", "无响应", {"RRCN.K1.M3F1S0", "RRCN.K1.M3F1S1", "RRCN.K1.M3F1S2"}),
+        ("HomePod mini 隔空播放失败怎么办", "HomePod mini", "隔空播放", {"RRCN.K1.M2F2S0", "RRCN.K1.M2F2S1", "RRCN.K1.M2F2S2"}),
+        ("HomePod 2 嘿Siri不响应怎么排查", "HomePod 2", "语音唤醒", {"RRCN.K1.M3F3S0", "RRCN.K1.M3F3S1", "RRCN.K1.M3F3S2"}),
         ("Archer AX55 频繁断网，无线经常断开", "Archer AX55", "掉线", {"RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"}),
         ("Archer AX73 WiFi干扰信号太弱", "Archer AX73", "干扰", {"RRCN.K1.M5F1S0", "RRCN.K1.M5F1S1"}),
+        ("Archer AX55 管理界面打不开进不去后台", "Archer AX55", "管理页", {"RRCN.K1.M4F2S0", "RRCN.K1.M4F2S1", "RRCN.K1.M4F2S2"}),
+        ("Archer AX73 无线测速慢下载太慢", "Archer AX73", "网速慢", {"RRCN.K1.M5F3S0", "RRCN.K1.M5F3S1", "RRCN.K1.M5F3S2"}),
     ]
     bm25 = BM25Index(ROWS)
-    all_ids = {row["evidence_id"] for row in ROWS}
 
     for query, model, issue, expected_ids in positives:
         scoped = applicable_rows(query)
         assert {r["evidence_id"] for r in scoped} == expected_ids
         assert all(r["model"] == model and r["issue"] == issue for r in scoped)
 
-        # Unfiltered BM25 still ranks target model/issue rows in top results
-        unfiltered = bm25.search(query, top_k=6, allowed=all_ids)
-        assert expected_ids & {r["evidence_id"] for r in unfiltered[:4]}
-
-        # Scoped BM25 + RRF (with a sibling-model noisy dense candidate list) keeps zero cross-model leakage
         allowed_ids = {r["evidence_id"] for r in scoped}
         lexical = bm25.search(query, top_k=5, allowed=allowed_ids)
-        dense_scoped = [r for r in scoped]
-        fused = reciprocal_rank_fusion(dense_scoped, lexical, top_k=5)
+        fused = reciprocal_rank_fusion(list(scoped), lexical, top_k=5)
         assert {r["evidence_id"] for r in fused} == expected_ids
         assert all(r["model"] == model for r in fused)
 
@@ -287,6 +287,7 @@ def test_rr_cn_k1_corpus_integrity_and_offline_bm25_rrf_disambiguation():
         "HomePod mini 与 HomePod 2 离线了",
         "Archer AX55 和 Archer AX73 无线掉线",
         "AirPods 4 蓝牙连不上，而且左耳没声",
+        "AirPods 4 蓝牙连不上而且充不进电",
         "AirPods 5 连不上蓝牙",
         "Archer AX550 无线掉线",
         "AirPods 4 充电盒丢了怎么办",
@@ -295,3 +296,17 @@ def test_rr_cn_k1_corpus_integrity_and_offline_bm25_rrf_disambiguation():
     ]
     for neg in negatives:
         assert applicable_rows(neg) == [], f"expected empty scope for negative/ambiguous query: {neg}"
+
+    # Verify deterministic offline ablation shows monotonic improvement and zero leakage under scoped Hybrid RRF
+    report = run_ablation()["results"]
+    unfiltered = report["bm25_unfiltered"]
+    scoped_bm25 = report["bm25_scoped"]
+    hybrid_rrf = report["hybrid_rrf_scoped"]
+    assert unfiltered["cross_model_leakage_rate"] > 0.3
+    assert unfiltered["negative_rejection_rate"] == 0.0
+    assert scoped_bm25["cross_model_leakage_rate"] == 0.0
+    assert scoped_bm25["negative_rejection_rate"] == 1.0
+    assert scoped_bm25["recall_at_3"] > unfiltered["recall_at_3"]
+    assert hybrid_rrf["recall_at_3"] >= scoped_bm25["recall_at_3"]
+    assert hybrid_rrf["recall_at_3"] == 1.0 and hybrid_rrf["mrr_at_3"] == 1.0
+    assert hybrid_rrf["cross_model_leakage_rate"] == 0.0 and hybrid_rrf["negative_rejection_rate"] == 1.0

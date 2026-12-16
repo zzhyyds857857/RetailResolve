@@ -46,7 +46,7 @@ flowchart TD
 虚线表示按条件启用的路径。只有符合条件的公开排障可提前显示受限文本，正式答复替换临时内容。订单和交易草稿不提前发送。
 
 - **多目标与权限。** Request Plan 跟踪未完成事项，角色只接收必要上下文并按需加载 Skill。MCP 校验身份、订单归属和确认记录。
-- **型号与证据。** 中文知识库为两款耳机、两款智能音箱和两款路由器提供 30 段技术摘要。Full 可融合关键词和向量检索并重排。直接引用公开步骤不计为检索。
+- **型号与证据。** 中文知识库为两款耳机、两款智能音箱和两款路由器提供 66 段技术摘要（每款 4 类故障，保留原 30 条 `F0/F1` 证据 ID 兼容）。Full 可融合关键词和向量检索并重排。直接引用公开步骤不计为检索。
 - **断线与防重。** HTTP 幂等键关联 Run 和 Attempt。断线后按原 Run 回读正式结果，订单行锁、版本和操作标识防止重复提交。结果不明时停止并核对。
 
 [架构](docs/ARCHITECTURE.md) · [Agent](docs/AGENT_DESIGN.md) · [知识](docs/RAG_DESIGN.md) · [工具权限](docs/TOOL_SECURITY.md) · [流式](docs/CUSTOMER_STREAMING.md) · [并发](docs/concurrent-runs.md)
@@ -66,7 +66,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-打开 [开发者工作台](http://127.0.0.1:8010) 的「录制回放」。内置公开回放（`web/replays/`，含 `07-p5c-s12-multi` 八轮排障转退货、`08-p5c-h09-policy` 只读政策取证、`06-real-cancel-order-zh` 中文三轮取消订单及基础脚本演示）无需模型密钥，不会调用模型。使用干净终端，不设置 `RETAIL_POSTGRES_DSN`。
+打开 [开发者工作台](http://127.0.0.1:8010) 的「录制回放」。内置公开回放（`web/replays/`，含最新版 `09-v120-r1-airpods-return` `v1.2.0` AirPods 4 退货闭环、`10-v120-k4-hybrid-rag` `v1.2.0` Archer AX55 混合检索，以及历史 `07-p5c-s12-multi`、`08-p5c-h09-policy`、`06-real-cancel-order-zh` 和基础脚本演示）无需模型密钥，不会调用模型。使用干净终端，不设置 `RETAIL_POSTGRES_DSN`。
 
 ### B · PostgreSQL + Multi + Lite
 

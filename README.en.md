@@ -46,7 +46,7 @@ flowchart TD
 Dashed edges are conditional. Only eligible public troubleshooting can show constrained text before publication. The final reply replaces the preview. Private order and transaction drafts stay internal.
 
 - **Multiple goals and permissions.** Request Plan tracks unfinished work. Roles receive scoped context and load skills on demand. MCP checks identity, order ownership and confirmation.
-- **Models and evidence.** The Chinese corpus adds 30 technical summaries for two earbud, two smart speaker and two router models. Full can fuse keyword and dense results and rerank them. Direct public guidance is counted separately from retrieval.
+- **Models and evidence.** The Chinese corpus provides 66 technical summaries across two earbud, two smart speaker and two router models (4 fault categories per model, keeping the original 30 `F0/F1` IDs backward-compatible). Full can fuse keyword and dense results and rerank them. Direct public guidance is counted separately from retrieval.
 - **Recovery and duplicate prevention.** HTTP idempotency keys link a Run to its Attempt. After a disconnect, clients read the original Run. Row locks, order versions and operation IDs protect writes. Uncertain outcomes require reconciliation.
 
 [Architecture](docs/ARCHITECTURE.md) · [Agents](docs/AGENT_DESIGN.md) · [Retrieval](docs/RAG_DESIGN.md) · [Tool permissions](docs/TOOL_SECURITY.md) · [Streaming](docs/CUSTOMER_STREAMING.md) · [Concurrency](docs/concurrent-runs.md)
@@ -66,7 +66,7 @@ uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Use a clean shell without `RETAIL_POSTGRES_DSN`. Open [the developer workbench](http://127.0.0.1:8010) and select recorded replay (录制回放). Bundled public replays (`web/replays/`, including `07-p5c-s12-multi` for an 8-turn troubleshoot-to-return flow, `08-p5c-h09-policy` for read-only policy grounding, `06-real-cancel-order-zh` for a 3-turn Chinese cancellation, plus scripted demos) require no model key or model calls.
+Use a clean shell without `RETAIL_POSTGRES_DSN`. Open [the developer workbench](http://127.0.0.1:8010) and select recorded replay (录制回放). Bundled public replays (`web/replays/`, including `09-v120-r1-airpods-return` for the `v1.2.0` CNY AirPods 4 return flow, `10-v120-k4-hybrid-rag` for `v1.2.0` Archer AX55 Hybrid RAG, plus historical `07-p5c-s12-multi`, `08-p5c-h09-policy`, `06-real-cancel-order-zh`, and scripted demos) require no model key or model calls.
 
 ### B · PostgreSQL + Multi + Lite
 
