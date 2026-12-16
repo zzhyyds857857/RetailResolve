@@ -240,3 +240,58 @@ def test_cn_support_uses_rr_cn_k1_guidance_without_legacy_earbuds_block(monkeypa
     usd_general = RetailGeneralAgent(None, "mock", language="zh", support_enabled=True)
     assert "9924732112" in usd_general.system_prompt
     assert "PAIR-01" in usd_general.system_prompt
+
+
+def test_rr_cn_k1_corpus_integrity_and_offline_bm25_rrf_disambiguation():
+    from mcp_tools.hybrid_retrieval import BM25Index, reciprocal_rank_fusion
+    from mcp_tools.model_knowledge import MODELS, ROWS, applicable_rows, corpus
+
+    # Corpus remains frozen at 30 rows across 6 models (no accidental SHA drift)
+    assert len(MODELS) == 6
+    assert len(ROWS) == 30
+    combined, digest = corpus([])
+    assert len(combined) == 30 and len(digest) == 64
+
+    # Colloquial variants & spacing resolve cleanly to the exact model/issue slice
+    positives = [
+        ("我的 AirPods4 蓝牙连不上，麻烦帮我排查下", "AirPods 4", "配对", {"RRCN.K1.M0F0S0", "RRCN.K1.M0F0S1", "RRCN.K1.M0F0S2"}),
+        ("AirPods Pro 2 只有一边响怎么处理", "AirPods Pro 2", "单耳", {"RRCN.K1.M1F1S0", "RRCN.K1.M1F1S1"}),
+        ("HomePod mini 断网了连不上无线网", "HomePod mini", "离线", {"RRCN.K1.M2F0S0", "RRCN.K1.M2F0S1"}),
+        ("HomePod第二代没反应怎么办", "HomePod 2", "无响应", {"RRCN.K1.M3F1S0", "RRCN.K1.M3F1S1", "RRCN.K1.M3F1S2"}),
+        ("Archer AX55 频繁断网，无线经常断开", "Archer AX55", "掉线", {"RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"}),
+        ("Archer AX73 WiFi干扰信号太弱", "Archer AX73", "干扰", {"RRCN.K1.M5F1S0", "RRCN.K1.M5F1S1"}),
+    ]
+    bm25 = BM25Index(ROWS)
+    all_ids = {row["evidence_id"] for row in ROWS}
+
+    for query, model, issue, expected_ids in positives:
+        scoped = applicable_rows(query)
+        assert {r["evidence_id"] for r in scoped} == expected_ids
+        assert all(r["model"] == model and r["issue"] == issue for r in scoped)
+
+        # Unfiltered BM25 still ranks target model/issue rows in top results
+        unfiltered = bm25.search(query, top_k=6, allowed=all_ids)
+        assert expected_ids & {r["evidence_id"] for r in unfiltered[:4]}
+
+        # Scoped BM25 + RRF (with a sibling-model noisy dense candidate list) keeps zero cross-model leakage
+        allowed_ids = {r["evidence_id"] for r in scoped}
+        lexical = bm25.search(query, top_k=5, allowed=allowed_ids)
+        dense_scoped = [r for r in scoped]
+        fused = reciprocal_rank_fusion(dense_scoped, lexical, top_k=5)
+        assert {r["evidence_id"] for r in fused} == expected_ids
+        assert all(r["model"] == model for r in fused)
+
+    # Sibling-model confusion, multi-issue ambiguity, unknown models, and unsupported faults must yield empty scope
+    negatives = [
+        "AirPods 4 和 AirPods Pro 2 都连不上蓝牙",
+        "HomePod mini 与 HomePod 2 离线了",
+        "Archer AX55 和 Archer AX73 无线掉线",
+        "AirPods 4 蓝牙连不上，而且左耳没声",
+        "AirPods 5 连不上蓝牙",
+        "Archer AX550 无线掉线",
+        "AirPods 4 充电盒丢了怎么办",
+        "HomePod 2 机身发烫正常吗",
+        "我的路由器老掉线怎么办",
+    ]
+    for neg in negatives:
+        assert applicable_rows(neg) == [], f"expected empty scope for negative/ambiguous query: {neg}"

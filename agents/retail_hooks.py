@@ -157,11 +157,19 @@ _FEEDBACK = {
         "customer's verified order records. Mention only the verified customer's orders, use amounts and statuses "
         "exactly as recorded, and do not repeat details of orders that are not theirs.",
     "inconsistent_order_status": "It gives an order status that differs from the order record.",
+    "inconsistent_current_order_status": "It states a current order status that conflicts with the verified order record.",
+    "unverified_current_order_status": "It asserts a current order status without a verified order lookup in this turn.",
     "ambiguous_order_status": "It gives an order status without making clear which order it belongs to.",
     "unsupported_submission_claim": "It says an action was submitted or carried out, but no such action is recorded "
         "in this conversation.",
+    "unsupported_operation_claim": "It claims a business operation was completed or carried out, but no matching "
+        "verified business event exists for that order or operation.",
     "unsupported_handoff_claim": "It says a human handoff was recorded, but none is recorded in this conversation.",
     "unsupported_identity_claim": "It says the identity is verified, but no identity is verified in this conversation.",
+    "foreign_currency": "It uses a non-CNY currency unit in the CNY sandbox; report amounts strictly in CNY based "
+        "on verified order records or official previews.",
+    "unverified_cny_amount": "It states a price or CNY amount that cannot be verified from a uniquely identified "
+        "order record; refer to verified order details or the official preview instead.",
     "unverified_external_status": "It asserts refund arrival, warehouse receipt or email delivery, which cannot be "
         "verified here; say these are not verified. When a refund entry is recorded, report its amount and "
         "label the payment method separately. Use a separate sentence for unverified arrival. Avoid saying the "

@@ -736,10 +736,14 @@ def constrain_response(
                 return "Order status: unverified" if english else "订单状态：尚未核实"
             status = str(order["status"]).lower()
             allowed = {status}
-            translated = {"delivered": "已送达", "return requested": "已申请退货"}.get(status)
-            if translated:
-                allowed.update({translated, f"{status}（{translated}）", f"{translated}（{status}）",
-                                f"{status} ({translated})", f"{translated} ({status})"})
+            for alias, canonical in _STATUS_ALIASES.items():
+                if canonical == status or (canonical == "pending" and status == "pending (item modified)"):
+                    allowed.add(alias)
+                    if not alias.isascii():
+                        allowed.update({
+                            f"{status}（{alias}）", f"{alias}（{status}）",
+                            f"{status} ({alias})", f"{alias} ({status})",
+                        })
             if match.group(1).strip().strip("*` ").lower() in allowed:
                 return match.group()
             findings.append("inconsistent_order_status")

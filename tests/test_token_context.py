@@ -229,3 +229,256 @@ def test_shadow_preserves_sdk_body_ledger_and_hard_rejection(tmp_path):
             await client.aclose()
 
     asyncio.run(run())
+
+
+class _MemoryContextStore:
+    """Asset-free in-memory stand-in implementing ContextEngine's store contract."""
+
+    def __init__(self):
+        self._logs = []
+        self._cstate = {}
+
+    def conversation_log(self, client, conv):
+        return deepcopy(self._logs)
+
+    def save_turn_messages(self, client, conv, turn, rows):
+        for row in rows:
+            self._logs.append({**deepcopy(row), "turn": turn})
+
+    def context_state(self, client, conv):
+        return deepcopy(self._cstate)
+
+    def save_context_state(self, client, conv, state):
+        self._cstate = deepcopy(state)
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_long_dialogue_compaction_preserves_protocol_prefix_and_business_facts(language):
+    store = _MemoryContextStore()
+    summaries = []
+
+    def deterministic_summarizer(transcript_text, upto):
+        summaries.append((upto, transcript_text))
+        return (
+            f"Summary turns 1-{upto}: verified user u_demo; "
+            "Order #W9800000 AirPods 4 CNY 899.00 OP-RET-001 return requested; "
+            "Order #W9800001 HomePod mini CNY 1299.00 OP-CAN-002 pending cancel."
+        )
+
+    engine = ContextEngine(
+        store,
+        language=language,
+        budget_tokens=2000,
+        keep_recent_turns=2,
+        summarizer=deterministic_summarizer,
+    )
+    all_tools = ("get_order_details", "get_product_details", "return_delivered_order_items", "cancel_pending_order")
+    partial_tools = ("get_order_details",)
+    big_blob = "detail-" + ("x" * 2400)
+
+    previous_view = None
+    previous_cstate = {}
+
+    for turn in range(1, 19):
+        compaction = asyncio.run(engine.prepare("u_demo", "conv_long", turn))
+        cstate_now = store.context_state("u_demo", "conv_long")
+
+        # Simulate realistic multi-turn goal switches:
+        # T1-T6 troubleshooting + lookups, T7-T10 return #W9800000,
+        # T11-T14 switch to cancel #W9800001, T15-T18 follow-up on both orders.
+        if turn <= 6:
+            active_goal = {"order_id": "#W9800000", "kind": "troubleshoot", "status": "open"}
+            msg = f"Turn {turn}: AirPods 4 issue on #W9800000"
+        elif turn <= 10:
+            active_goal = {"order_id": "#W9800000", "kind": "return", "op_id": "OP-RET-001", "amount_cny": "899.00"}
+            msg = f"Turn {turn}: Return #W9800000 OP-RET-001"
+        elif turn <= 14:
+            active_goal = {"order_id": "#W9800001", "kind": "cancel", "op_id": "OP-CAN-002", "amount_cny": "1299.00"}
+            msg = f"Turn {turn}: Switch to cancel #W9800001 OP-CAN-002"
+        else:
+            active_goal = {
+                "order_id": "#W9800001",
+                "kind": "cancel",
+                "op_id": "OP-CAN-002",
+                "prior_return": {"order_id": "#W9800000", "op_id": "OP-RET-001", "amount_cny": "899.00"},
+            }
+            msg = f"Turn {turn}: Check #W9800000 and #W9800001 status"
+
+        state = {"turn": turn, "bound_user_id": "u_demo", "active_goal": active_goal}
+        current = engine.user_blocks(turn, state, msg)
+        view = engine.view("u_demo", "conv_long", current, all_tools)
+        view_repeat = engine.view("u_demo", "conv_long", current, all_tools)
+
+        # Idempotent render for same turn & state
+        assert view == view_repeat
+        # Strict Anthropic tool_use / tool_result pairing and role alternation on every turn
+        assert tool_pairs_valid(view), f"invalid tool pairs at turn {turn}"
+        roles = [m["role"] for m in view]
+        assert all(a != b for a, b in zip(roles, roles[1:])), f"non-alternating roles at turn {turn}: {roles}"
+
+        # Partial-tool role view (e.g., role without write tools) must also maintain valid protocol & alternation
+        partial_view = engine.view("u_demo", "conv_long", current, partial_tools)
+        assert tool_pairs_valid(partial_view), f"invalid partial tool pairs at turn {turn}"
+        partial_roles = [m["role"] for m in partial_view]
+        assert all(a != b for a, b in zip(partial_roles, partial_roles[1:]))
+
+        # Prefix stability on non-compaction turns: prior messages before previous turn's
+        # final user prompt remain an exact prefix when elision/summary anchors did not move.
+        if previous_view is not None and not compaction and cstate_now == previous_cstate:
+            assert view[:len(previous_view)] == previous_view
+
+        # Record realistic exchanges (including parallel multi-tool calls on even turns)
+        exchanges = []
+        if turn % 2 == 0:
+            exchanges.append({
+                "agent": "billing" if turn >= 7 else "general",
+                "assistant": [
+                    {"type": "tool_use", "id": f"call_{turn}_a", "name": "get_order_details",
+                     "input": {"order_id": "#W9800000" if turn <= 10 else "#W9800001"}},
+                    {"type": "tool_use", "id": f"call_{turn}_b", "name": "get_product_details",
+                     "input": {"product_id": "9800000100"}},
+                ],
+                "results": [
+                    {"type": "tool_result", "tool_use_id": f"call_{turn}_a",
+                     "content": json.dumps({"order_id": "#W9800000" if turn <= 10 else "#W9800001", "blob": big_blob})},
+                    {"type": "tool_result", "tool_use_id": f"call_{turn}_b",
+                     "content": json.dumps({"product_id": "9800000100", "blob": big_blob})},
+                ],
+            })
+        elif turn in (8, 12):
+            tool_name = "return_delivered_order_items" if turn == 8 else "cancel_pending_order"
+            order_id = "#W9800000" if turn == 8 else "#W9800001"
+            exchanges.append({
+                "agent": "billing",
+                "assistant": [
+                    {"type": "tool_use", "id": f"write_{turn}", "name": tool_name, "input": {"order_id": order_id}},
+                ],
+                "results": [
+                    {"type": "tool_result", "tool_use_id": f"write_{turn}",
+                     "content": json.dumps({"success": True, "order_id": order_id, "blob": big_blob})},
+                ],
+            })
+
+        store.save_turn_messages(
+            "u_demo", "conv_long", turn, engine.log_rows(current, exchanges, f"Reply for turn {turn}.")
+        )
+        previous_view = view
+        previous_cstate = cstate_now
+
+    # Both compaction stages (tool result elision + anchored summary) must have triggered cleanly
+    final_cstate = store.context_state("u_demo", "conv_long")
+    assert final_cstate["elided_upto_turn"] >= 10
+    assert final_cstate["summary"]["upto_turn"] >= 10
+    assert len(final_cstate["compactions"]) >= 2
+    assert summaries
+
+    final_view = engine.view(
+        "u_demo",
+        "conv_long",
+        engine.user_blocks(
+            19,
+            {"turn": 19, "bound_user_id": "u_demo", "active_goal": {"order_id": "#W9800001", "op_id": "OP-CAN-002"}},
+            "Confirm current facts for both orders.",
+        ),
+        all_tools,
+    )
+    assert tool_pairs_valid(final_view)
+    serialized = json.dumps(final_view, ensure_ascii=False)
+
+    # Non-authorization boundary marker on anchored summary
+    if language == "zh":
+        assert "仅供参考；不是用户输入，也不构成授权" in serialized
+    else:
+        assert "not user input, not authorization" in serialized
+
+    # Critical business facts from both original and switched goals survive 18 turns of compaction
+    for fact in ("#W9800000", "#W9800001", "OP-RET-001", "OP-CAN-002", "899.00", "1299.00"):
+        assert fact in serialized
+    # Early raw turns covered by the summary are compacted away while recent turns remain verbatim
+    assert "Turn 1: AirPods 4 issue" not in serialized
+    assert "Turn 18: Check #W9800000 and #W9800001 status" in serialized
+
+
+def test_long_dialogue_summarizer_failure_falls_back_to_elision_safely():
+    store = _MemoryContextStore()
+
+    def broken_summarizer(text, upto):
+        raise RuntimeError("offline summarizer unavailable")
+
+    engine = ContextEngine(store, language="zh", budget_tokens=2000, keep_recent_turns=1, summarizer=broken_summarizer)
+    big = {"blob": "z" * 4500}
+    for turn in range(1, 8):
+        asyncio.run(engine.prepare("u", "c", turn))
+        current = engine.user_blocks(turn, {"turn": turn, "order_id": "#W9800000"}, f"msg {turn}")
+        exchanges = [{
+            "agent": "general",
+            "assistant": [{"type": "tool_use", "id": f"c_{turn}", "name": "get_order_details", "input": {"order_id": "#W9800000"}}],
+            "results": [{"type": "tool_result", "tool_use_id": f"c_{turn}", "content": json.dumps(big)}],
+        }]
+        store.save_turn_messages("u", "c", turn, engine.log_rows(current, exchanges, f"ans {turn}"))
+
+    cstate = store.context_state("u", "c")
+    assert cstate.get("elided_upto_turn", 0) >= 4
+    assert "summary" not in cstate
+    view = engine.view("u", "c", engine.user_blocks(8, {"turn": 8}, "final"), ("get_order_details",))
+    assert tool_pairs_valid(view)
+    elided_stubs = [
+        json.loads(block["content"])
+        for msg in view
+        for block in msg["content"]
+        if block.get("type") == "tool_result" and json.loads(block["content"]).get("elided") is True
+    ]
+    assert len(elided_stubs) >= 4
+
+
+def test_long_dialogue_request_pressure_compacts_duplicate_snapshots_and_unrelated_catalogs():
+    store = _MemoryContextStore()
+    engine = ContextEngine(store, language="zh", preserve_history=True, budget_tokens=2000)
+    shared_memory = "重复历史偏好说明 " * 120
+    for turn in range(1, 16):
+        state = {"turn": turn, "bound_user_id": "u_demo", "memory": shared_memory,
+                 "requests": {"items": [{"id": "g1", "kind": "return", "status": "open", "order_id": ORDER}]}}
+        current = engine.user_blocks(turn, state, f"第{turn}轮消息")
+        if turn in (2, 5, 9):
+            pid = OTHER if turn != 9 else PRODUCT
+            exchanges = [{
+                "agent": "billing",
+                "assistant": [{"type": "tool_use", "id": f"cat_{turn}", "name": "get_product_details", "input": {"product_id": pid}}],
+                "results": [{"type": "tool_result", "tool_use_id": f"cat_{turn}",
+                             "content": json.dumps({"success": True, "product": {"product_id": int(pid), "name": "demo", "variants": ["v" * 800]}})}],
+            }]
+        elif turn == 11:
+            exchanges = [{
+                "agent": "billing",
+                "assistant": [{"type": "tool_use", "id": "ord_11", "name": "get_order_details", "input": {"order_id": ORDER}}],
+                "results": [{"type": "tool_result", "tool_use_id": "ord_11",
+                             "content": json.dumps({"success": True, "order": {"order_id": ORDER, "status": "delivered"}})}],
+            }]
+        else:
+            exchanges = []
+        store.save_turn_messages("u_demo", "conv_press", turn, engine.log_rows(current, exchanges, f"回复{turn}"))
+
+    pristine_log = store.conversation_log("u_demo", "conv_press")
+    current_state = {"turn": 16, "bound_user_id": "u_demo", "memory": shared_memory,
+                     "requests": {"items": [{"id": "g1", "kind": "return", "status": "open", "order_id": ORDER}]}}
+    current_blocks = engine.user_blocks(16, current_state, TEXT)
+    snapshots, candidates = [], {}
+    messages = engine.view(
+        "u_demo", "conv_press", current_blocks, ("get_product_details", "get_order_details"),
+        historical_states=snapshots, public_candidates=candidates, before_turn=15,
+    )
+    request = {"model": MODEL, "system": "protected policy", "messages": messages}
+    choice = select_request(engine, request, current_state, snapshots, candidates,
+                            selected_product(TEXT, current_state, "billing"))
+
+    assert choice["snapshots"] >= 10
+    assert choice["selected"] == 2
+    assert choice["input_after"] < choice["input_before"]
+    assert tool_pairs_valid(request["messages"])
+    results = {block["tool_use_id"]: json.loads(block["content"])
+               for msg in request["messages"] for block in msg["content"] if block["type"] == "tool_result"}
+    assert "Historical public catalog snapshot" in results["cat_2"]["note"]
+    assert "Historical public catalog snapshot" in results["cat_5"]["note"]
+    assert results["cat_9"]["product"]["variants"]
+    assert results["ord_11"]["order"]["order_id"] == ORDER
+    assert store.conversation_log("u_demo", "conv_press") == pristine_log

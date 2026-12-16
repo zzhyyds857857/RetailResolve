@@ -797,3 +797,121 @@ def test_chinese_order_first_natural_phrasings_and_safety_boundaries(kind, messa
     ops = {"add": [{"kind": kind, "quote": quote, "order_id": order_id}]}
     plan = apply_ops(empty_plan(), ops, message, "", 1, 0)["plan"]
     assert authorizes_write(plan, kind, order_id) is allowed
+
+
+@pytest.mark.parametrize(
+    ("kind", "message", "quote", "order_id", "allowed"),
+    [
+        # Long Chinese product description in order-first return/exchange
+        ("return", "请把我的订单 #W9800000 里面的 AirPods Pro 2 无线主动降噪蓝牙耳机（白色充电盒版）申请退货，退回原卡。",
+         "请把我的订单 #W9800000 里面的 AirPods Pro 2 无线主动降噪蓝牙耳机（白色充电盒版）申请退货", "#W9800000", True),
+        # modify_items order-first positive & negative
+        ("modify_items", "请帮我把订单 #W1013897 里的耳机换成白色款，先展示修改详情。",
+         "请帮我把订单 #W1013897 里的耳机换成白色款", "#W1013897", True),
+        ("modify_items", "给我的订单 #W1013897 修改商品规格，先看下差价。",
+         "给我的订单 #W1013897 修改商品规格", "#W1013897", True),
+        ("modify_items", "请别改订单 #W1013897 的商品规格。",
+         "请别改订单 #W1013897 的商品规格", "#W1013897", False),
+        ("modify_items", "订单 #W1013897 的商品规格可以修改吗？",
+         "订单 #W1013897 的商品规格可以修改吗", "#W1013897", False),
+        # modify_address order-first positive & negative
+        ("modify_address", "帮我把订单 #W1013897 的收货地址改成北京市朝阳区建国路88号。",
+         "帮我把订单 #W1013897 的收货地址改成北京市朝阳区建国路88号", "#W1013897", True),
+        ("modify_address", "请给订单 #W1013897 修改一下配送地址。",
+         "请给订单 #W1013897 修改一下配送地址", "#W1013897", True),
+        ("modify_address", "先不改订单 #W1013897 的收货地址，我先查下状态。",
+         "先不改订单 #W1013897 的收货地址", "#W1013897", False),
+        ("modify_address", "之前给订单 #W1013897 修改过配送地址，现在生效了吗？",
+         "之前给订单 #W1013897 修改过配送地址", "#W1013897", False),
+        # modify_payment order-first positive & negative
+        ("modify_payment", "把订单 #W1013897 的支付方式换成礼品卡，先给我看预览。",
+         "把订单 #W1013897 的支付方式换成礼品卡", "#W1013897", True),
+        ("modify_payment", "麻烦给我的订单 #W1013897 更换付款方式。",
+         "麻烦给我的订单 #W1013897 更换付款方式", "#W1013897", True),
+        ("modify_payment", "不要把订单 #W1013897 的支付方式换成礼品卡。",
+         "不要把订单 #W1013897 的支付方式换成礼品卡", "#W1013897", False),
+        ("modify_payment", "给订单 #W1013897 和 #W1080318 更换付款方式。",
+         "给订单 #W1013897 和 #W1080318 更换付款方式", "#W1013897", False),
+        # Negated verbs that previously missed _NEGATED_SCOPE
+        ("exchange", "先不换订单 #W9800002 里的音箱了。",
+         "先不换订单 #W9800002 里的音箱了", "#W9800002", False),
+        ("cancel", "先不取消订单 #W1013897。",
+         "先不取消订单 #W1013897", "#W1013897", False),
+    ],
+)
+def test_chinese_order_first_modify_and_negation_boundaries(kind, message, quote, order_id, allowed):
+    from agents.retail_plan import authorizes_write
+
+    ops = {"add": [{"kind": kind, "quote": quote, "order_id": order_id}]}
+    plan = apply_ops(empty_plan(), ops, message, "", 1, 0)["plan"]
+    assert authorizes_write(plan, kind, order_id) is allowed
+
+
+@pytest.mark.parametrize(
+    ("actual_status", "draft", "expect_finding"),
+    [
+        ("pending", "订单 #W1000001 的订单状态：待处理。", False),
+        ("pending", "订单 #W1000001 的订单状态：处理中。", False),
+        ("pending", "订单 #W1000001 的订单状态：pending（待处理）。", False),
+        ("pending (item modified)", "订单 #W1000001 的订单状态：待处理。", False),
+        ("cancelled", "订单 #W1000001 的订单状态：已取消。", False),
+        ("cancelled", "订单 #W1000001 的订单状态：cancelled（已取消）。", False),
+        ("shipped", "订单 #W1000001 的订单状态：已发货。", False),
+        ("exchange requested", "订单 #W1000001 的订单状态：已申请换货。", False),
+        ("pending", "订单 #W1000001 的订单状态：已取消。", True),
+        ("delivered", "订单 #W1000001 的订单状态：已发货。", True),
+    ],
+)
+def test_response_guard_chinese_labeled_status_aliases(actual_status, draft, expect_finding):
+    from agents.retail_response_guard import constrain_response
+
+    trace = {
+        "tool_name": "get_order_details",
+        "input": {"order_id": "#W1000001"},
+        "success": True,
+        "result_success": True,
+        "result": {
+            "success": True,
+            "order": {
+                "order_id": "#W1000001",
+                "user_id": "u1",
+                "status": actual_status,
+                "items": [],
+            },
+        },
+    }
+    guarded = constrain_response(
+        draft,
+        traces=[trace],
+        events=[],
+        pending_before=[],
+        pending_after=[],
+        turn=1,
+        bound_user_id="u1",
+        language="zh",
+    )
+    assert ("inconsistent_order_status" in guarded.record["findings"]) is expect_finding
+    if not expect_finding:
+        assert guarded.text == draft
+
+
+def test_publish_check_hook_revises_aligned_guard_findings():
+    from agents.agent_loop import LoopContext
+    from agents.retail_hooks import PublishCheckHook, REVISABLE
+
+    expected = {
+        "unsupported_operation_claim",
+        "inconsistent_current_order_status",
+        "unverified_current_order_status",
+        "foreign_currency",
+        "unverified_cny_amount",
+    }
+    assert expected.issubset(REVISABLE)
+
+    hook = PublishCheckHook()
+    req = SimpleNamespace(publish_check=lambda text, traces: ["foreign_currency", "unsupported_operation_claim"])
+    ctx = LoopContext(req=req, agent=SimpleNamespace(language="zh"), state={})
+    feedback = hook.pre_publish(ctx, "订单已提交，金额 $100。", [])
+    assert feedback is not None
+    assert "non-CNY currency" in feedback
+    assert "no matching verified business event" in feedback

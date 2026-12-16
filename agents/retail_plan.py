@@ -59,7 +59,8 @@ _PLURAL_ORDERS = re.compile(
 )
 _EXTRA_ORDER = re.compile(r"\b(?:another|one more|a (?:different|separate))\s+order\b|另(?:外(?:的)?)?一?(?:笔|单|个|张)(?:订单)?", re.I)
 _NEGATED_SCOPE = re.compile(
-    r"\b(?:not|never|(?:is|are|was|were|do|does|did|should|would|ca|could)n['’]t)\b|并非|不(?:退|是|用|想|要|需要)|别(?:退|取消)",
+    r"\b(?:not|never|(?:is|are|was|were|do|does|did|should|would|ca|could)n['’]t)\b"
+    r"|并非|不(?:退|换|改|取消|是|用|想|要|需要)|别(?:退|换|改|取消)",
     re.I,
 )
 _SAME_ORDER = re.compile(r"\b(?:the|that|this) same (?:order|request)\b|同一(?:笔|单|个|张)|同一个请求|还是那(?:笔|单)", re.I)
@@ -161,7 +162,7 @@ _ORDER_FIRST_CANCEL = re.compile(
 
 
 _ORDER_FIRST_CANCEL_ACTION = re.compile(
-    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
     r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,20}(?:申请取消|办理取消|直接取消|取消掉|取消(?=\s*(?:[。，,]|$)))",
     re.I,
 )
@@ -178,15 +179,36 @@ _CANCEL_PREVIEW_SCOPE = re.compile(
 
 
 _ORDER_FIRST_RETURN = re.compile(
-    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单|商品|耳机|音箱|路由器)?\s*)?"
-    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,28}(?:(?:只退|退掉|退回|要退|想退)(?!款)|申请退货|办理退货|退货)",
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单|商品|耳机|音箱|路由器)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,48}(?:(?:只退|退掉|退回|要退|想退)(?!款)|申请退货|办理退货|退货)",
     re.I,
 )
 
 
 _ORDER_FIRST_EXCHANGE = re.compile(
-    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先)?(?:给|为|把|对)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
-    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,28}(?:办理换货|申请换货|换货|换成)",
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,48}(?:办理换货|申请换货|换货|换成)",
+    re.I,
+)
+
+
+_ORDER_FIRST_MODIFY_ITEMS = re.compile(
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,48}(?:(?:修改|更改|变更)(?:一下)?(?:商品|物品|规格|款式)|(?:商品|物品|耳机|音箱|路由器)[^，。；！？,.;!?\n]{0,16}(?:换成|改为|改成|换为))",
+    re.I,
+)
+
+
+_ORDER_FIRST_MODIFY_ADDRESS = re.compile(
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,36}(?:(?:修改|更改|变更)(?:一下)?(?:收货|配送)?地址|(?:收货|配送)?地址(?:改成|改为|换到|换为|换成|改到))",
+    re.I,
+)
+
+
+_ORDER_FIRST_MODIFY_PAYMENT = re.compile(
+    r"(?:^|[，。；,.;])\s*(?:(?:请|麻烦|烦请|帮我|我想|我要|只|先){0,2}(?:给|为|把|对|将)?(?:我的|这笔|该|这单)?(?:订单)?\s*)?"
+    r"[#＃]?W\d+[^，。；！？,.;!?\n]{0,36}(?:(?:修改|更改|变更|更换)(?:一下)?(?:支付|付款)方式|(?:支付|付款)方式(?:改成|改为|换成|换为))",
     re.I,
 )
 
@@ -202,6 +224,12 @@ def _quoted_order(quote: str, kind: str) -> str:
         kind == "return" and _ORDER_FIRST_RETURN.search(quote) and not _NEGATED_SCOPE.search(quote)
     ) or (
         kind == "exchange" and _ORDER_FIRST_EXCHANGE.search(quote) and not _NEGATED_SCOPE.search(quote)
+    ) or (
+        kind == "modify_items" and _ORDER_FIRST_MODIFY_ITEMS.search(quote) and not _NEGATED_SCOPE.search(quote)
+    ) or (
+        kind == "modify_address" and _ORDER_FIRST_MODIFY_ADDRESS.search(quote) and not _NEGATED_SCOPE.search(quote)
+    ) or (
+        kind == "modify_payment" and _ORDER_FIRST_MODIFY_PAYMENT.search(quote) and not _NEGATED_SCOPE.search(quote)
     )
     if (order_first and len(orders) == 1
             and not (_COMPARISON.search(quote) or _ORDER_HISTORY.search(quote)
@@ -396,7 +424,7 @@ def apply_ops(plan: Dict[str, Any], ops: Dict[str, Any], message: str, previous_
                                      if _TARGET_CLARIFIER.search(clause)} - {""}
                         order_id = next(iter(clarified)) if len(clarified) == 1 else ""
                         quoted_order = order_id
-                    elif kind == "cancel" and len(cited_orders) > 1 and not quoted_order:
+                    elif kind != "modify_user_address" and len(cited_orders) > 1 and not quoted_order:
                         reason = "ambiguous_target"
                     elif reference_only or (cited_orders == {order_id} and not quoted_order):
                         order_id = quoted_order
