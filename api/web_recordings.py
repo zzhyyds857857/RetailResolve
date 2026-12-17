@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from api.web_security import LIVE_NODES, LIVE_ROLES
+from api.web_security import LIVE_NODES, LIVE_ROLES, LIVE_STAGES
 
 MAX_RECORDING_BYTES = 16 * 1024 * 1024
 MAX_RECORD_LINE = 256 * 1024
@@ -117,13 +117,17 @@ def _number(value) -> bool:
 
 def _project(record: dict) -> dict | None:
     kind = record.get("type")
-    if kind not in ("turn_start", "turn_end", "turn_error", "start", "end"):
+    if kind not in ("turn_start", "turn_end", "turn_error", "start", "end", "stage"):
         return None
     turn, seq, ts = (record.get(key) for key in ("turn", "seq", "ts"))
     if type(turn) is not int or turn < 1 or type(seq) is not int or seq < 1 or not _number(ts):
         raise RecordingUnavailable("Invalid recording event")
     safe = {"type": kind, "turn": turn, "seq": seq, "ts": ts}
-    if kind in ("start", "end"):
+    if kind == "stage":
+        if record.get("stage") not in LIVE_STAGES:
+            return None
+        safe["stage"] = record["stage"]
+    elif kind in ("start", "end"):
         if record.get("kind") != "node" or record.get("name") not in LIVE_NODES:
             return None
         ident = _text(record.get("id"), 128)

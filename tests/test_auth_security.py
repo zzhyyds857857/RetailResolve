@@ -367,3 +367,116 @@ def test_web_publication_same_key_conflict_keeps_original_customer_view(tmp_path
     with pytest.raises(ValueError, match="Conflicting formal publication"):
         store.publish_turn("actor", "session", turn, "message", "replacement", [], {}, {})
     assert store.web_publication("actor", "session", turn) == first
+
+
+def test_project_customer_order_whitelist_and_payment_masking():
+    from api.web_security import project_customer_order
+
+    user_payments = {
+        "credit_card_3951670": {"source": "credit_card", "brand": "visa", "last_four": "6791"},
+        "paypal_8194385": {"source": "paypal"},
+        "gift_card_6486968": {"source": "gift_card", "balance": 490.0},
+    }
+    payload = {
+        "order_id": "#W8855135",
+        "user_id": "xue_li_9219",
+        "status": "cancelled",
+        "secret_debug": "internal-only",
+        "fulfillments": [{"tracking_id": ["TRK-PRIVATE"]}],
+        "address": {
+            "country": "中国",
+            "state": "上海市",
+            "city": "上海市",
+            "address1": "世纪大道100号",
+            "address2": "801室",
+            "zip": "200120",
+            "internal_note": "do-not-expose",
+        },
+        "items": [
+            {"name": "空气净化器", "price": 3529.33, "item_id": "4035304400",
+             "options": {"color": "白色", "internal_sku": "SKU-999"}},
+            {"name": "瑜伽垫", "price": 660.66, "item_id": "2733768059",
+             "options": {"material": "TPE"}},
+        ],
+        "payment_history": [
+            {"transaction_type": "payment", "amount": 4189.99, "currency": "CNY",
+             "payment_method_id": "credit_card_3951670"},
+            {"transaction_type": "refund", "amount": 4189.99, "currency": "CNY",
+             "payment_method_id": "gift_card_6486968"},
+            {"transaction_type": "payment", "amount": 100.0, "currency": "CNY",
+             "payment_method_id": "paypal_8194385"},
+        ],
+    }
+    projected = project_customer_order({"order_id": "#W8855135", "status": "cancelled"}, payload, user_payments, "CNY")
+    assert projected["order_id"] == "#W8855135"
+    assert projected["status"] == "cancelled"
+    assert projected["currency"] == "CNY"
+    assert projected["total"] == 4189.99
+    assert [set(item) for item in projected["items"]] == [{"name", "price", "options"}] * 2
+    assert projected["items"][0]["options"] == {"color": "白色"}
+    assert projected["address"] == {
+        "country": "中国", "state": "上海市", "city": "上海市",
+        "address1": "世纪大道100号", "address2": "801室", "zip": "200120",
+    }
+    assert projected["payments"] == [
+        {"transaction_type": "payment", "amount": 4189.99, "currency": "CNY", "method_label": "Visa · 尾号 6791"},
+        {"transaction_type": "refund", "amount": 4189.99, "currency": "CNY", "method_label": "礼品卡"},
+        {"transaction_type": "payment", "amount": 100.0, "currency": "CNY", "method_label": "PayPal"},
+    ]
+    serialized = json.dumps(projected, ensure_ascii=False)
+    for forbidden in ("credit_card_3951670", "gift_card_6486968", "paypal_8194385",
+                      "490", "xue_li_9219", "internal-only", "TRK-PRIVATE", "do-not-expose", "SKU-999"):
+        assert forbidden not in serialized
+
+    returned = project_customer_order(
+        {"order_id": "#W9800000", "status": "return requested"},
+        {"status": "return requested", "items": [{"name": "无线耳机", "price": 899, "options": {}}],
+         "return_items": ["9800000200"], "return_payment_method_id": "credit_card_3951670"},
+        user_payments, "CNY",
+    )
+    assert returned["return_summary"] == {"item_count": 1, "method_label": "Visa · 尾号 6791"}
+
+
+def test_project_event_maps_stages_without_leaking_diagnostics_or_drafts():
+    from api.web_security import project_event
+
+    stage = project_event({
+        "type": "point", "seq": 5, "turn": 1, "ts": 100.0,
+        "kind": "stage", "name": "searching_knowledge", "data": {"secret": DRAFT},
+    })
+    assert stage == {"type": "stage", "seq": 5, "turn": 1, "ts": 100.0, "stage": "searching_knowledge"}
+    assert project_event({
+        "type": "point", "seq": 6, "turn": 1, "ts": 101.0,
+        "kind": "stage", "name": "unknown_stage",
+    }) is None
+    guard = project_event({
+        "type": "point", "seq": 7, "turn": 1, "ts": 102.0,
+        "kind": "guard", "name": "response_guard", "data": {"draft": DRAFT, "record": {"secret": PRIVATE_B}},
+    })
+    assert guard == {"type": "stage", "seq": 7, "turn": 1, "ts": 102.0, "stage": "verifying_reply"}
+    revision = project_event({
+        "type": "point", "seq": 8, "turn": 1, "ts": 103.0,
+        "kind": "revision", "name": "billing", "data": {"draft": DRAFT, "feedback": PRIVATE_B},
+    })
+    assert revision == {"type": "stage", "seq": 8, "turn": 1, "ts": 103.0, "stage": "verifying_reply"}
+    assert project_event({
+        "type": "point", "seq": 9, "turn": 1, "ts": 104.0,
+        "kind": "tool", "name": "get_order_details", "data": {"order_id": ORDER_B},
+    }) is None
+
+
+def test_knowledge_endpoint_requires_auth_and_returns_readonly_rr_cn_k1(web_app):
+    app, _ = web_app
+    with TestClient(app) as client, closing(TestClient(app)) as anonymous:
+        _provision(app.state.auth)
+        assert anonymous.get("/api/web/knowledge").status_code == 401
+        _login(client, "/api/web/auth", "alpha", browser=True)
+        res = client.get("/api/web/knowledge")
+        assert res.status_code == 200
+        assert res.headers.get("cache-control") == "no-store"
+        body = res.json()
+        assert body["corpus_id"] == "RR-CN-K1"
+        assert body["total"] == 66 and len(body["items"]) == 66
+        assert len(body["models"]) == 6
+        assert all(item["evidence_id"].startswith("RRCN.K1.") for item in body["items"])
+        assert client.post("/api/web/knowledge", json={}).status_code == 405

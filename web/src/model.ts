@@ -3,11 +3,12 @@
 export type Json = any;
 
 export interface LiveEvent {
-  type: "session" | "text_delta" | "turn_start" | "start" | "end" | "point" | "db" | "turn_end" | "turn_error";
+  type: "session" | "text_delta" | "stage" | "turn_start" | "start" | "end" | "point" | "db" | "turn_end" | "turn_error";
   seq?: number;
   run_id?: string;
   session_id?: string;
   text?: string;
+  stage?: string;
   published_turn?: PublishedTurn;
   review_required?: boolean;
   turn?: number;

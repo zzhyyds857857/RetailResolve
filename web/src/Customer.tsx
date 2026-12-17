@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, type StoredSession } from "./api";
 import { emptyState, reducer, type PublishedTurn, type State } from "./model";
+import { progressLabelForEvent } from "./customerText";
 import { Chat, Developer, Order } from "./components/CustomerPanels";
 import { LangContext } from "./i18n";
 import "./customer.css";
@@ -46,14 +47,6 @@ const sandbox = (
     合成数据沙箱
   </span>
 );
-const progress: Record<string, string> = {
-  prepare_state: "正在读取会话",
-  select_role: "正在分配客服",
-  technical: "正在分析商品问题",
-  billing: "正在核对订单与售后信息",
-  compose_roles: "正在整理答复",
-  update_result: "正在核对处理结果",
-};
 const runSlot = (id: string) => "rr.run." + id;
 function title(r?: Room) {
   const op = r?.history.flatMap((h) => h.previews).at(-1);
@@ -319,7 +312,7 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
       return;
     }
     if (!text || room.busy || room.review || room.readonly || room.loading || leaving) return;
-    patch(key, { busy: true, draft: "", pending: text, error: "", run: undefined, progress: "正在提交请求" });
+    patch(key, { busy: true, draft: "", pending: text, error: "", run: undefined, progress: "正在提交请求…" });
     try {
       if (!key) {
         const s = await api.createSession(profile.mode, "zh", profile.profile);
@@ -346,13 +339,11 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                 (a, b) => a.business_turn - b.business_turn,
               )
             : current.history;
+          const nextProgress = progressLabelForEvent(event);
           patch(key, {
             state,
             history,
-            progress:
-              event.type === "start" && event.name
-                ? progress[event.name] || "客服正在处理"
-                : current.progress,
+            progress: nextProgress || current.progress,
             pending: event.type === "turn_start" || pub ? undefined : current.pending,
             review: current.review || event.review_required || event.error === "review_required",
           });
@@ -526,7 +517,14 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                 <br />
                 <small>{account.account_id.slice(0, 8)}</small>
               </div>
-              <button aria-label="退出登录" title="退出登录" onClick={logout} disabled={leaving}>
+              <button
+                className="tip-btn"
+                aria-label="退出登录"
+                data-tip="退出登录"
+                data-tip-pos="top-right"
+                onClick={logout}
+                disabled={leaving}
+              >
                 <LogOut />
               </button>
             </div>
@@ -554,8 +552,10 @@ function Workspace({ account, profile, expire }: { account: Account; profile: Pr
                   )}
                   {id && !r.readonly && (
                     <button
+                      className="tip-btn"
                       aria-label="归档会话"
-                      title="归档会话"
+                      data-tip="归档会话"
+                      data-tip-pos="bottom-right"
                       disabled={r.busy || r.loading}
                       onClick={archive}
                     >

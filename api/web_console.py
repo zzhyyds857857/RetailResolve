@@ -49,7 +49,7 @@ from api.web_turn_evidence import EvidenceError, GraphEvidence, certify_writes, 
 from api.web_session_storage import (
     initialize_checkpoint, initialize_ledger, open_business_readonly, read_formal_history, recipe_fingerprint,
 )
-from api.web_security import CUSTOMER_FIELDS, project_business, project_event
+from api.web_security import CUSTOMER_FIELDS, project_business, project_event, public_knowledge_catalog
 from core.retail_web_attempt import WebAttempt, current_attempt
 from monitor import live_events  # noqa: E402
 
@@ -1181,6 +1181,11 @@ def build_router(manager: SessionManager, *, postgres=False, registry_factory=We
         if postgres:
             result["database"] = "postgresql"
         return result
+
+    @router.get("/knowledge")
+    async def knowledge(principal: Principal):
+        _ = principal
+        return JSONResponse(public_knowledge_catalog(), headers={"Cache-Control": "no-store"})
 
     @router.post("/sessions")
     async def create_session(body: SessionInput, principal: Principal, auth: Auth):

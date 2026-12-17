@@ -21,6 +21,34 @@ from monitor.retail_metrics import observe_tool
 
 logger = logging.getLogger(__name__)
 
+_KNOWLEDGE_STAGE_TOOLS = frozenset({
+    "search_knowledge_base", "get_product_details", "list_all_product_types", "calculate",
+})
+_ORDER_STAGE_TOOLS = frozenset({
+    "find_user_id_by_email", "find_user_id_by_name_zip", "get_user_details", "get_order_details",
+})
+_WRITE_STAGE_TOOLS = frozenset({
+    "cancel_pending_order", "return_delivered_order_items", "exchange_delivered_order_items",
+    "modify_pending_order_items", "modify_pending_order_address", "modify_pending_order_payment",
+    "modify_user_address",
+})
+
+
+def _public_tool_stage(name: str, req: Any) -> Optional[str]:
+    """Map an authorized, pre-validated tool call to a coarse customer-safe stage code."""
+    if name in _KNOWLEDGE_STAGE_TOOLS:
+        return "searching_knowledge"
+    if name in _ORDER_STAGE_TOOLS:
+        return "checking_order"
+    if name == "transfer_to_human_agents":
+        return "handoff"
+    if name in _WRITE_STAGE_TOOLS:
+        pending = getattr(req, "retail_pending", None) or ()
+        if any(isinstance(item, dict) and item.get("status") == "displayed" for item in pending):
+            return "processing_action"
+        return "preparing_preview"
+    return None
+
 
 class LoopHook:
     """钩子基类；默认全部为空操作，子类只覆盖需要的阶段。"""
@@ -170,6 +198,7 @@ async def _run_tool_loop(
         if getattr(req, "retail_policy_topic", ""):
             from agents.retail_citations import collect_policy_evidence
 
+            live_events.emit("stage", "searching_knowledge")
             answer, evidence = await collect_policy_evidence(req, tools.get("search_knowledge_base"), agent_name)
             for trace in evidence:
                 name = trace["tool_name"]
@@ -283,6 +312,8 @@ async def _run_tool_loop(
                     else:
                         try:
                             # 调用注册的 Python Handler
+                            if stage := _public_tool_stage(name, req):
+                                live_events.emit("stage", stage)
                             handler_success = False
                             try:
                                 value = spec.handler(req, args)

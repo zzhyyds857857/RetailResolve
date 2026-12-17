@@ -36,6 +36,32 @@ export interface ReplayMetadata {
   evidence_index_sha256?: string;
 }
 
+export interface KnowledgeSourceRef {
+  source_id: string;
+  path: string;
+  locator: string;
+  accessed: string;
+}
+
+export interface KnowledgeItem {
+  evidence_id: string;
+  category: string;
+  brand: string;
+  model: string;
+  issue: string;
+  title: string;
+  content: string;
+  policy_release: string;
+  source_refs: KnowledgeSourceRef[];
+}
+
+export interface KnowledgeCatalog {
+  corpus_id: string;
+  total: number;
+  models: string[];
+  items: KnowledgeItem[];
+}
+
 export interface ReplayItem {
   source: "builtin" | "recorded";
   name: string;
@@ -162,6 +188,8 @@ export const api = {
   },
   profiles: (signal?: AbortSignal) => fetch("/api/web/profiles", { signal })
     .then((r) => json<{ profile: RuntimeProfile; mode: string; language: Lang; database?: "postgresql" }>(r)),
+  knowledge: (signal?: AbortSignal) => fetch("/api/web/knowledge", { signal, cache: "no-store" })
+    .then((r) => json<KnowledgeCatalog>(r)),
   createSession: (mode: string, language: Lang, profile: RuntimeProfile) =>
     fetch("/api/web/sessions", {
       method: "POST",

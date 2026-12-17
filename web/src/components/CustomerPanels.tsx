@@ -1,6 +1,7 @@
-import { customerText, productName } from "../customerText";
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, ArrowDown, Check, CircleAlert, Clock3, Copy, CreditCard, History, Package, PackageSearch, PackageX, RotateCcw, Wrench, X } from "lucide-react";
+import { customerText, formatOrderAddress, productName } from "../customerText";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, ArrowDown, BookOpen, Check, CircleAlert, Clock3, Copy, CreditCard, ExternalLink, History, MapPin, Package, PackageSearch, PackageX, RotateCcw, Search, Wrench, X } from "lucide-react";
+import { api, type KnowledgeCatalog } from "../api";
 import type { Room } from "../Customer";
 import type { PendingAction } from "../model";
 import { operationLabel, statusLabel, useT } from "../i18n";
@@ -8,6 +9,14 @@ import { AgentReply } from "./AgentReply";
 import { GraphView } from "./GraphView";
 import { TraceTree } from "./TraceTree";
 import { DbPanel } from "./DbPanel";
+import { UiSelect } from "./UiSelect";
+
+interface OrderPayment {
+  transaction_type: "payment" | "refund";
+  amount: number;
+  currency: string;
+  method_label: string;
+}
 
 export function Order({
   room,
@@ -23,6 +32,16 @@ export function Order({
   close: () => void;
 }) {
   const t = useT();
+  const order = orders[current] || {};
+  const currency = order.currency || "CNY";
+  const items: Array<{ name: string; price: number; options: Record<string, string> }> = order.items || [];
+  const total = typeof order.total === "number"
+    ? order.total
+    : items.reduce((sum, item) => sum + (typeof item.price === "number" ? item.price : 0), 0);
+  const payments: OrderPayment[] = Array.isArray(order.payments) ? order.payments : [];
+  const paidEntries = payments.filter((p) => p.transaction_type === "payment");
+  const refundEntries = payments.filter((p) => p.transaction_type === "refund");
+  const addressText = formatOrderAddress(order.address);
   const ops = Object.values(room.state.snapshot?.state.pending_actions || {}).filter(
     (x) => x.order_id === current,
   );
@@ -30,40 +49,124 @@ export function Order({
     <aside className="panel open">
       <div className="line">
         <h3>订单详情</h3>
-        <button aria-label="关闭订单" onClick={close}>
+        <button
+          className="tip-btn"
+          aria-label="关闭订单"
+          data-tip="关闭订单"
+          data-tip-pos="bottom-right"
+          onClick={close}
+        >
           <X />
         </button>
       </div>
       <div className="order">
-        <div className="row">
-          <Package />
-          <select aria-label="选择订单" value={current} onChange={(e) => pick(e.target.value)}>
-            {Object.keys(orders).map((k) => (
-              <option key={k} value={k}>{orders[k].items?.length ? productName(orders[k].items[0].name) + (orders[k].items.length > 1 ? " 等 · " : " · ") : ""}{k}</option>
-            ))}
-          </select>
+        <div className="order-picker-row">
+          <Package className="order-picker-icon" aria-hidden="true" />
+          <UiSelect
+            variant="order"
+            ariaLabel="选择订单"
+            value={current}
+            onChange={pick}
+            options={Object.keys(orders).map((k) => {
+              const item = orders[k];
+              const itemTitle = item.items?.length
+                ? productName(item.items[0].name) + (item.items.length > 1 ? ` 等 ${item.items.length} 件` : "")
+                : k;
+              return {
+                value: k,
+                label: itemTitle,
+                meta: `${k} · ${statusLabel(item.status, t)}`,
+              };
+            })}
+          />
         </div>
-        <p>{statusLabel(orders[current].status, t)}</p>
+        <div className="order-status-line">
+          <span className="order-status-text">{statusLabel(order.status, t)}</span>
+          <code className="order-id-chip">{current}</code>
+        </div>
       </div>
-      {orders[current].currency === "CNY" && <small>人民币沙箱 · 支付与退款均为模拟记录</small>}
-      {orders[current].items?.map((item: {name: string; price: number; options: Record<string,string>}, i: number) => (
+      {currency === "CNY" && <small>人民币沙箱 · 支付与退款均为模拟记录</small>}
+
+      <section className="order-section" aria-label="订单总计与支付方式">
+        <div className="line order-kv">
+          <span className="sub">订单总计</span>
+          <b>{total.toFixed(2)} {currency}</b>
+        </div>
+        {paidEntries.length > 0 && (
+          <div className="order-pay-list">
+            {paidEntries.map((entry, idx) => (
+              <div className="line order-kv" key={`pay-${idx}`}>
+                <span className="sub">{paidEntries.length === 1 ? "支付方式" : `支付记录 #${idx + 1}`}</span>
+                <span>{entry.method_label}{paidEntries.length > 1 ? ` · ${entry.amount.toFixed(2)} ${entry.currency}` : ""}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {addressText && (
+        <section className="order-section" aria-label="收货地址">
+          <div className="order-heading">
+            <MapPin />
+            <b>收货地址</b>
+          </div>
+          <p className="order-address">{addressText}</p>
+        </section>
+      )}
+
+      {items.map((item, i) => (
         <div className="product-line" key={i}>
           <b>{productName(item.name)} × 1</b>
-          <p className="sub">{Object.values(item.options).join(" · ")}</p>
-          {typeof item.price === "number" && <span>{item.price.toFixed(2)} {orders[current].currency}</span>}
+          <p className="sub">{Object.values(item.options || {}).join(" · ")}</p>
+          {typeof item.price === "number" && <span>{item.price.toFixed(2)} {currency}</span>}
         </div>
       ))}
-      <b>售后进度</b>
-      {!ops.length && <p className="sub">本会话暂无相关售后操作</p>}
-      {ops.map((op) => (
-        <div className="row step" key={op.op_id}>
-          <Clock3 />
-          <div>
-            {operationLabel(op.kind, t)}
-            <p>{room.review && op.status === "displayed" ? "待核对" : opStatus(op.status)}</p>
+
+      <section className="order-section" aria-label="本地退款登记明细">
+        <b>本地退款登记</b>
+        {refundEntries.length > 0 ? (
+          <>
+            {refundEntries.map((entry, idx) => (
+              <div className="refund-row" key={`ref-${idx}`}>
+                <div className="line">
+                  <span>{entry.method_label}</span>
+                  <b>{entry.amount.toFixed(2)} {entry.currency}</b>
+                </div>
+              </div>
+            ))}
+            <p className="refund-note">模拟登记，不代表银行或支付渠道已到账</p>
+          </>
+        ) : order.return_summary ? (
+          <>
+            <p className="sub">已提交退货申请（{order.return_summary.item_count} 件）· 原路/指定方式：{order.return_summary.method_label}</p>
+            <p className="refund-note">申请已提交，尚未登记退款（模拟登记，不代表已到账）</p>
+          </>
+        ) : order.exchange_summary ? (
+          <>
+            <p className="sub">
+              已提交换货申请 · 差价 {order.exchange_summary.price_difference >= 0 ? "+" : ""}
+              {Number(order.exchange_summary.price_difference).toFixed(2)} {currency}（{order.exchange_summary.method_label}）
+            </p>
+            <p className="refund-note">模拟登记，不代表已结算或到账</p>
+          </>
+        ) : (
+          <p className="sub">暂无本地退款登记</p>
+        )}
+      </section>
+
+      <section className="order-section" aria-label="售后进度">
+        <b>售后进度</b>
+        {!ops.length && <p className="sub">本会话暂无相关售后操作</p>}
+        {ops.map((op) => (
+          <div className="row step" key={op.op_id}>
+            <Clock3 />
+            <div>
+              {operationLabel(op.kind, t)}
+              <p>{room.review && op.status === "displayed" ? "待核对" : opStatus(op.status)}</p>
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </section>
     </aside>
   );
 }
@@ -201,9 +304,30 @@ export function Chat({
 }) {
   const scroll = useRef<HTMLDivElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
+    copyTimer = useRef<number | null>(null),
     [up, lock] = useState(false),
-    [copied, copy] = useState("");
+    [copyState, setCopyState] = useState<{ turn: number; status: "copied" | "failed" } | null>(null);
   const turns = r.state.turns;
+  useEffect(
+    () => () => {
+      if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+  const handleCopy = async (turnNo: number, content: string) => {
+    if (copyTimer.current != null) window.clearTimeout(copyTimer.current);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(content);
+      setCopyState({ turn: turnNo, status: "copied" });
+    } catch {
+      setCopyState({ turn: turnNo, status: "failed" });
+    }
+    copyTimer.current = window.setTimeout(() => {
+      setCopyState((prev) => (prev?.turn === turnNo ? null : prev));
+      copyTimer.current = null;
+    }, 2200);
+  };
   const bottom = () => {
     const el = scroll.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -292,39 +416,47 @@ export function Chat({
                             <div style={{ whiteSpace: "pre-wrap" }}>{turn.partial}</div>
                             <small>正在生成 · 尚未正式发布</small>
                           </>
-                        ) : <p role="status">{r.progress}</p>
+                        ) : <p className="stage-status" role="status"><span className="stage-dot" aria-hidden="true" />{r.progress || "客服正在处理…"}</p>
                       ) : turn.error ? (
                         <p>{turn.interrupted ? "接收中断，请核对原请求。" : "本次处理未完成。"}</p>
                       ) : (
                         <AgentReply text={text} />
                       )}
                       {pub?.previews.map((op) => <Preview key={op.op_id} op={op} room={r} send={send} />)}
-                      {reply && (
-                        <div className="tools">
-                          <button
-                            aria-label="复制回复"
-                            title="复制回复"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(reply);
-                                copy(reply);
-                              } catch {
-                                copy("failed");
+                      {reply && (() => {
+                        const isCopied = copyState?.turn === turn.n && copyState.status === "copied";
+                        const isFailed = copyState?.turn === turn.n && copyState.status === "failed";
+                        const labelText = isCopied ? "已复制" : isFailed ? "无法复制，请手动选择" : "复制回复";
+                        return (
+                          <div className="tools">
+                            <button
+                              type="button"
+                              className={
+                                "tip-btn copy-btn" +
+                                (isCopied ? " is-copied" : "") +
+                                (isFailed ? " is-failed" : "")
                               }
-                            }}
-                          >
-                            {copied === reply ? <Check /> : <Copy />}
-                            {copied === "failed" ? "无法复制，请手动选择文字" : ""}
-                          </button>
-                        </div>
-                      )}
+                              aria-label={labelText}
+                              data-tip={isCopied || isFailed ? undefined : "复制回复"}
+                              data-tip-pos="top"
+                              onClick={() => void handleCopy(turn.n, reply)}
+                            >
+                              {isCopied ? <Check /> : <Copy />}
+                              {isCopied && <span className="copy-label">已复制</span>}
+                              {isFailed && <span className="copy-label">无法复制，请手动选择文字</span>}
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </article>
               );
             })}
             {r.pending && <div className="bubble">{r.pending}</div>}
-            {r.busy && !turns.some((x) => x.running) && <p role="status">{r.progress}</p>}
+            {r.busy && !turns.some((x) => x.running) && (
+              <p className="stage-status" role="status"><span className="stage-dot" aria-hidden="true" />{r.progress || "客服正在处理…"}</p>
+            )}
           </div>
         </div>
       )}
@@ -385,7 +517,9 @@ export function Chat({
                   </button>
                   <button
                     aria-label="发送"
-                    className="primary"
+                    className="primary tip-btn"
+                    data-tip="发送 (Enter)"
+                    data-tip-pos="top-right"
                     disabled={r.busy || !r.draft.trim()}
                     onClick={() => send(r.draft)}
                   >
@@ -401,54 +535,195 @@ export function Chat({
     </div>
   );
 }
+function KnowledgeViewer() {
+  const [catalog, setCatalog] = useState<KnowledgeCatalog | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [model, setModel] = useState("");
+  const [issue, setIssue] = useState("");
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    api
+      .knowledge(controller.signal)
+      .then((res) => {
+        setCatalog(res);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "无法读取知识库");
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  const issues = useMemo(() => {
+    if (!catalog) return [];
+    const scoped = model ? catalog.items.filter((x) => x.model === model) : catalog.items;
+    return Array.from(new Set(scoped.map((x) => x.issue)));
+  }, [catalog, model]);
+
+  useEffect(() => {
+    if (issue && !issues.includes(issue)) setIssue("");
+  }, [issue, issues]);
+
+  const filtered = useMemo(() => {
+    if (!catalog) return [];
+    const needle = query.trim().toLowerCase();
+    return catalog.items.filter((item) => {
+      if (model && item.model !== model) return false;
+      if (issue && item.issue !== issue) return false;
+      if (!needle) return true;
+      return (
+        item.evidence_id.toLowerCase().includes(needle) ||
+        item.model.toLowerCase().includes(needle) ||
+        item.issue.toLowerCase().includes(needle) ||
+        item.title.toLowerCase().includes(needle) ||
+        item.content.toLowerCase().includes(needle)
+      );
+    });
+  }, [catalog, model, issue, query]);
+
+  if (loading) return <p role="status">正在加载 RR-CN-K1 公开知识库…</p>;
+  if (error) return <p role="alert">读取知识库失败：{error}</p>;
+  if (!catalog) return null;
+
+  return (
+    <section className="kb-panel" aria-label="RR-CN-K1 只读知识库">
+      <div className="kb-banner">
+        <BookOpen />
+        <span>
+          只读浏览 · <b>{catalog.corpus_id}</b> 公开排障摘要（共 {catalog.total} 条），仅开发者工作台可见，不提供上传或编辑。
+        </span>
+      </div>
+      <div className="kb-filters">
+        <UiSelect
+          className="kb-select"
+          ariaLabel="按型号筛选"
+          value={model}
+          onChange={setModel}
+          options={[
+            { value: "", label: `全部型号（${catalog.models.length}）` },
+            ...catalog.models.map((m) => ({ value: m, label: m })),
+          ]}
+        />
+        <UiSelect
+          className="kb-select"
+          ariaLabel="按故障类筛选"
+          value={issue}
+          onChange={setIssue}
+          options={[
+            { value: "", label: "全部故障类" },
+            ...issues.map((item) => ({ value: item, label: item })),
+          ]}
+        />
+        <label className="kb-search">
+          <Search />
+          <input
+            aria-label="按证据 ID 或关键词筛选"
+            placeholder="搜索 RRCN.K1.* 或关键词…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <small>显示 {filtered.length} / {catalog.total} 条</small>
+      </div>
+      {!filtered.length ? (
+        <p className="sub">没有匹配的公开知识条目。</p>
+      ) : (
+        <div className="kb-list">
+          {filtered.map((item) => (
+            <article className="kb-card" key={item.evidence_id}>
+              <div className="line kb-meta">
+                <code className="kb-id">{item.evidence_id}</code>
+                <span className="sub">{item.brand} · {item.model} · {item.category} / {item.issue}</span>
+              </div>
+              <p className="kb-content">{item.content}</p>
+              {item.source_refs.length > 0 && (
+                <div className="kb-refs">
+                  {item.source_refs.map((ref, idx) => (
+                    <a key={idx} href={ref.path} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink />
+                      {ref.locator || ref.path}（核对日期 {ref.accessed}）
+                    </a>
+                  ))}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Developer({ room }: { room: Room }) {
   const [n, pin] = useState(0),
+    [view, setView] = useState<"evidence" | "knowledge">("evidence"),
     { state, run } = room;
   const turn = state.turns.find((t) => t.n === n) || state.turns.at(-1);
   return (
     <div className="dev">
-      <div className="row">
+      <div className="row dev-tabs">
+        <button className={view === "evidence" ? "active" : "outline"} onClick={() => setView("evidence")}>
+          执行证据
+        </button>
+        <button className={view === "knowledge" ? "active" : "outline"} onClick={() => setView("knowledge")}>
+          <BookOpen />
+          知识库（RR-CN-K1 · 66）
+        </button>
         <a className="outline" href="?workbench" target="_blank" rel="noopener">
           <History />
           历史评测与原工作台
         </a>
         {run && <small>Run · {run}</small>}
       </div>
-      <div className="row">
-        {state.turns.map((t) => (
-          <button key={t.n} className={turn === t ? "active" : ""} onClick={() => pin(t.n)}>
-            第 {t.n} 轮
-          </button>
-        ))}
-      </div>
-      {state.session ? (
-        <div className="evidence">
-          <section className="col">
-            <h2>LangGraph · {state.session.mode}</h2>
-            <GraphView graph={state.session.graph} turn={turn} />
-            <div className="col-b">
-              {turn && Object.keys(turn.nodes).length ? (
-                <TraceTree turn={turn} onJump={() => pin(turn.n)} />
-              ) : (
-                <p>仅实时回合提供节点轨迹，历史记录只含正式回复。</p>
-              )}
-            </div>
-          </section>
-          <DbPanel
-            snapshot={state.snapshot}
-            changes={turn?.changes || []}
-            turns={[]}
-            viewTurn={0}
-            onViewTurn={() => {}}
-            liveTurn={0}
-            sessionId={state.session.id}
-            projected={false}
-            postgres
-            flashSeq={state.turns.length}
-          />
-        </div>
+      {view === "knowledge" ? (
+        <KnowledgeViewer />
       ) : (
-        <p>选择客服会话查看授权业务证据，或打开历史回放查看完整演示。</p>
+        <>
+          <div className="row">
+            {state.turns.map((t) => (
+              <button key={t.n} className={turn === t ? "active" : ""} onClick={() => pin(t.n)}>
+                第 {t.n} 轮
+              </button>
+            ))}
+          </div>
+          {state.session ? (
+            <div className="evidence">
+              <section className="col">
+                <h2>LangGraph · {state.session.mode}</h2>
+                <GraphView graph={state.session.graph} turn={turn} />
+                <div className="col-b">
+                  {turn && Object.keys(turn.nodes).length ? (
+                    <TraceTree turn={turn} onJump={() => pin(turn.n)} />
+                  ) : (
+                    <p>仅实时回合提供节点轨迹，历史记录只含正式回复。</p>
+                  )}
+                </div>
+              </section>
+              <DbPanel
+                snapshot={state.snapshot}
+                changes={turn?.changes || []}
+                turns={[]}
+                viewTurn={0}
+                onViewTurn={() => {}}
+                liveTurn={0}
+                sessionId={state.session.id}
+                projected={false}
+                postgres
+                flashSeq={state.turns.length}
+              />
+            </div>
+          ) : (
+            <p>选择客服会话查看授权业务证据，或打开历史回放查看完整演示。</p>
+          )}
+        </>
       )}
     </div>
   );

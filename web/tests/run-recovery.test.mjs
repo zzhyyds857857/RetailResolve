@@ -62,7 +62,7 @@ test("provisional text belongs to one running session and is replaced on publica
   assert.equal(end.turns[0].response, "guarded");
 });
 
-import { customerText, productName } from "../src/customerText.ts";
+import { customerText, formatOrderAddress, productName, progressLabelForEvent, STAGE_PROGRESS_LABELS } from "../src/customerText.ts";
 
 test("customer labels keep amounts and masked channel, never promise settlement", () => {
   const raw = "退货申请已提交，订单状态为 return requested（已申请退货）。\n退货商品（item_id × 数量）：5996159312 × 1\n预计申请金额：2895.55 美元\n信用卡尾号 8484（credit_card_8105988）\n到账尚未核实。";
@@ -74,4 +74,64 @@ test("customer labels keep amounts and masked channel, never promise settlement"
   assert.doesNotMatch(text, /return requested|item_id|8105988/);
   assert.equal(productName("Office Chair"), "办公椅");
   assert.equal(productName("Unknown Model"), "Unknown Model");
+});
+
+test("stage and node events map to customer-safe Chinese progress labels", () => {
+  for (const [stage, label] of Object.entries(STAGE_PROGRESS_LABELS)) {
+    assert.equal(progressLabelForEvent({ type: "stage", stage }), label);
+  }
+  assert.equal(progressLabelForEvent({ type: "start", name: "technical" }), STAGE_PROGRESS_LABELS.searching_knowledge);
+  assert.equal(progressLabelForEvent({ type: "start", name: "update_result" }), STAGE_PROGRESS_LABELS.verifying_reply);
+  assert.equal(progressLabelForEvent({ type: "stage", stage: "response_guard" }), undefined);
+  assert.equal(progressLabelForEvent({ type: "stage", stage: "__proto__" }), undefined);
+  assert.equal(progressLabelForEvent({ type: "point", name: "get_order_details" }), undefined);
+});
+
+test("formatOrderAddress formats Chinese and international addresses cleanly", () => {
+  assert.equal(
+    formatOrderAddress({
+      country: "中国",
+      state: "陕西省",
+      city: "西安市",
+      address1: "长安北路786号",
+      address2: "546室",
+      zip: "710000",
+    }),
+    "中国 陕西省 西安市 长安北路786号 546室（邮编 710000）",
+  );
+  assert.equal(
+    formatOrderAddress({
+      country: "中国",
+      state: "上海市",
+      city: "上海市",
+      address1: "世纪大道100号",
+      address2: "801室",
+      zip: "200120",
+    }),
+    "中国 上海市 世纪大道100号 801室（邮编 200120）",
+  );
+  assert.equal(
+    formatOrderAddress({
+      country: "USA",
+      state: "NY",
+      city: "New York",
+      address1: "120 Park Avenue",
+      address2: "Apt 5B",
+      zip: "10017",
+    }),
+    "120 Park Avenue, Apt 5B, New York, NY, 10017, USA",
+  );
+  assert.equal(formatOrderAddress(null), "");
+});
+
+test("api.knowledge fetches read-only RR-CN-K1 catalog without caching", async (t) => {
+  const { api } = await import("../src/api.ts");
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    assert.equal(path, "/api/web/knowledge");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ corpus_id: "RR-CN-K1", total: 66, models: ["AirPods 4"], items: [] });
+  });
+  const catalog = await api.knowledge();
+  assert.equal(catalog.corpus_id, "RR-CN-K1");
+  assert.equal(catalog.total, 66);
 });

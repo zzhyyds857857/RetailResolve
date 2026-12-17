@@ -7,6 +7,7 @@ import { ChatPanel } from "./components/ChatPanel";
 import { DbPanel } from "./components/DbPanel";
 import { GraphView } from "./components/GraphView";
 import { TraceTree } from "./components/TraceTree";
+import { UiSelect } from "./components/UiSelect";
 
 type Source = "live" | "replay";
 
@@ -497,14 +498,21 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
             </div>
           </div>
           {source === "live" && (
-            <label className="control">
+            <div className="control">
               <span>{t("runtimeProfile")}</span>
-              <select className="select" value={profile} disabled={busy}
-                onChange={(event) => chooseProfile(event.target.value === "full" ? "full" : "lite")}>
-                <option value="lite">Lite</option>
-                <option value="full">Full</option>
-              </select>
-            </label>
+              <UiSelect
+                variant="workbench"
+                className="wb-select-compact"
+                ariaLabel={t("runtimeProfile")}
+                value={profile}
+                disabled={busy}
+                onChange={(val) => chooseProfile(val === "full" ? "full" : "lite")}
+                options={[
+                  { value: "lite", label: "Lite" },
+                  { value: "full", label: "Full" },
+                ]}
+              />
+            </div>
           )}
           <div className="control">
             <span>{t("agentMode")}</span>
@@ -518,22 +526,26 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
             ) : <span className="architecture-value">{recording?.mode || state.session?.mode ? t(mode === "single" ? "single" : "multi") : "—"}</span>}
           </div>
           {source === "replay" && (
-            <label className="control recording-control">
+            <div className="control recording-control">
               <span>{t("replayPick")}</span>
-              <select className="select" value={replayKey} onChange={(e) => {
-                tryingDefaultRealReplay.current = false;
-                setShowReplayFallback(false);
-                setReplayKey(e.target.value);
-                setReplayStatus("loading");
-              }} disabled={!replays.length} title={t("replayHint")}>
-                {!replayKey && <option value="">{t("replayPick")}</option>}
-                {replays.map((r) => (
-                  <option key={r.source + "/" + r.name} value={r.source + "/" + r.name}>
-                    {t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · {r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : r.name === V120_R1_REPLAY ? t("r1Recording") : r.name === V120_K4_REPLAY ? t("k4Recording") : r.name === REAL_ZH_REPLAY ? t("s12Recording") : r.name === POLICY_REPLAY ? t("h09Recording") : r.name === HISTORICAL_ZH_REPLAY ? t("realCancelRecording") : r.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <UiSelect
+                variant="workbench"
+                ariaLabel={t("replayPick")}
+                placeholder={t("replayPick")}
+                value={replayKey}
+                disabled={!replays.length}
+                onChange={(val) => {
+                  tryingDefaultRealReplay.current = false;
+                  setShowReplayFallback(false);
+                  setReplayKey(val);
+                  setReplayStatus("loading");
+                }}
+                options={replays.map((r) => ({
+                  value: r.source + "/" + r.name,
+                  label: `${t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · ${r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : r.name === V120_R1_REPLAY ? t("r1Recording") : r.name === V120_K4_REPLAY ? t("k4Recording") : r.name === REAL_ZH_REPLAY ? t("s12Recording") : r.name === POLICY_REPLAY ? t("h09Recording") : r.name === HISTORICAL_ZH_REPLAY ? t("realCancelRecording") : r.name}`,
+                }))}
+              />
+            </div>
           )}
         </div>
         <div className="toolbar-status">
@@ -591,21 +603,28 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
 
       {source === "live" && account && (
         <div className="toolbar-status">
-          <label className="control">
+          <div className="control">
             <span>{lang === "zh" ? "\u4f1a\u8bdd" : "Sessions"}</span>
-            <select className="select" disabled={busy || starting || !storedSessions.length}
-              value={selectedSession?.id ?? ""} onChange={(event) => {
-                const row = storedSessions.find((item) => item.id === event.target.value);
+            <UiSelect
+              variant="workbench"
+              ariaLabel={lang === "zh" ? "\u4f1a\u8bdd" : "Sessions"}
+              placeholder={lang === "zh" ? "\u6253\u5f00\u5386\u53f2\u4f1a\u8bdd" : "Open a previous session"}
+              disabled={busy || starting || !storedSessions.length}
+              value={selectedSession?.id ?? ""}
+              onChange={(val) => {
+                const row = storedSessions.find((item) => item.id === val);
                 if (row) void openStored(row);
-              }}>
-              <option value="" disabled>{lang === "zh" ? "\u6253\u5f00\u5386\u53f2\u4f1a\u8bdd" : "Open a previous session"}</option>
-              {storedSessions.map((row) => <option key={row.id} value={row.id}>
-                {row.updated_at ? new Date(row.updated_at).toLocaleString() : row.id}
-                {" \u00b7 "}{t(row.mode === "single" ? "single" : "multi")}
-                {row.archived ? (lang === "zh" ? " \u00b7 \u5df2\u5f52\u6863" : " \u00b7 Archived") : ""}
-              </option>)}
-            </select>
-          </label>
+              }}
+              options={storedSessions.map((row) => ({
+                value: row.id,
+                label:
+                  (row.updated_at ? new Date(row.updated_at).toLocaleString() : row.id) +
+                  " \u00b7 " +
+                  t(row.mode === "single" ? "single" : "multi") +
+                  (row.archived ? (lang === "zh" ? " \u00b7 \u5df2\u5f52\u6863" : " \u00b7 Archived") : ""),
+              }))}
+            />
+          </div>
           {state.session && !selectedSession?.archived && selectedSession?.state !== "legacy_readonly"
             && <button type="button" className="btn" disabled={busy || starting}
               onClick={() => void archiveSelected()}>{lang === "zh" ? "\u5f52\u6863" : "Archive"}</button>}

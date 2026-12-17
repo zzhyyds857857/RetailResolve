@@ -23,7 +23,7 @@ from api.postgres_storage import PostgresAuth, PostgresSessions
 from api.web_console import (
     MAX_SESSIONS, run_turn, SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
 )
-from api.web_security import project_business
+from api.web_security import project_customer_order
 from mcp_tools.retail_store import _LEGACY_PREVIEW_CURRENCY
 from api.web_turn_evidence import EvidenceError
 from core.retail_web_attempt import WebAttempt
@@ -107,20 +107,15 @@ def read_snapshot(store, actor, session_id, grants):
         operations = {}
         if customer:
             business["users"][customer] = {"user_id": customer}
+            user_row = connection.execute("SELECT payload FROM users WHERE user_id=?", (customer,)).fetchone()
+            user_payments = (json.loads(user_row["payload"]).get("payment_methods")
+                             if user_row and user_row["payload"] else None)
             for item in connection.execute("SELECT order_id,status,payload FROM orders WHERE user_id=? ORDER BY order_id",
                                            (customer,)):
-                order = project_business("orders", dict(item))
-                order["currency"] = market.CURRENCY
-                order["items"] = [
-                    {"name": line["name"], "price": line["price"],
-                     "options": {key: value for key, value in line.get("options", {}).items()
-                                 if key in {"color", "size", "material", "storage", "resolution",
-                                            "zoom", "capacity", "connectivity", "model", "screen size",
-                                            "battery life", "type", "RAM", "ram", "brand", "bundle"}
-                                 and isinstance(value, str)}}
-                    for line in json.loads(item["payload"])["items"]
-                ]
-                business["orders"][item["order_id"]] = order
+                payload = json.loads(item["payload"])
+                business["orders"][item["order_id"]] = project_customer_order(
+                    dict(item), payload, user_payments, market.CURRENCY,
+                )
             operations = {op["op_id"]: op for _, op in _operations(connection, actor, [session_id], grants)}
         return {"bound_user": customer, "business": business, "state": {"pending_actions": operations}}
 
