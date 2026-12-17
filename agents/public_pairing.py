@@ -34,7 +34,7 @@ def model_request(context):
     case = (context.get("support_record") or {}).get("model_case") or {}
     if case.get("turn") != context["turn"] - 1:
         return None
-    rows = [r for r in ROWS if r["title"] == case["topic"]]
+    rows = [r for r in ROWS if r["title"] == case["topic"] or f"{r['model']} {r['issue']}" == case["topic"]]
     if not rows or not case.get("suggested"):
         return None
     if re.fullmatch(r"(?:都试过了|都试了|全试过了)[，, ]?(?:还是不行|还是连不上|没用|没解决)[。！!]?", message):
@@ -61,7 +61,8 @@ async def model_answer(client, model, context, rows, kind):
         return "目前没有核实到适用于该型号和故障的资料，请核对型号或查阅厂商支持页面。"
     tips = [row["content"] for row in rows]
     if kind == "first":
-        text = await select(client, model, rows[0]["title"], tips, 0)
+        topic = f"{rows[0]['model']} {rows[0]['issue']}"
+        text = await select(client, model, topic, tips, 0)
     else:
         case = context["support_record"]["model_case"]
         if kind == "explain":
@@ -83,7 +84,7 @@ def published_case(context, text):
     for row in rows:
         if row["content"] in text.splitlines() and row["evidence_id"] not in suggested:
             suggested.append(row["evidence_id"])
-    return dict(turn=context["turn"], topic=rows[0]["title"], product_id=rows[0]["product_id"],
+    return dict(turn=context["turn"], topic=f"{rows[0]['model']} {rows[0]['issue']}", product_id=rows[0]["product_id"],
                 source="direct_public", suggested=suggested, taken=taken,
                 feedback="unresolved" if kind == "tried" else prior.get("feedback", ""))
 

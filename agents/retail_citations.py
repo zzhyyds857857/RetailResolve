@@ -5,7 +5,7 @@ import re
 
 from agents.retail_tools import retail_v2_evidence_applicable, retail_v2_pairing_question
 from mcp_tools.adaptive_retrieval import adaptive_scope, frozen_evidence, pairing_scope, plan_query
-from mcp_tools.retail_evidence import ground_policy, policy_topic, risky_unverified_claim
+from mcp_tools.retail_evidence import ground_policy, has_explicit_write_intent, policy_topic, risky_unverified_claim
 
 _CITATION = re.compile(r"(?<![\w.])RRV2\.[a-z0-9_.-]*", re.I | re.ASCII)
 _SOURCE = re.compile(r"(RRV2\.[A-Z0-9_.-]+)[ \t]*(?:[|,，][ \t]*)?(?:来源|source)[ \t]*[:：][ \t]*([a-z0-9_./-]+)", re.I)
@@ -148,8 +148,14 @@ def protect_citations(text, req, traces, *, role=None, language="zh"):
                 if grounded == text:
                     return grounded, ""
                 return grounded, "policy_grounded" if " [RRV2." in grounded else "policy_evidence_missing"
-    if not reason and (topic == "external_refund" or risky_unverified_claim(text)):
-        action = "refuse_external" if topic == "external_refund" else "default"
+    pure_external_refund = (
+        topic == "external_refund"
+        and not getattr(req, "retail_pending", None)
+        and not getattr(req, "retail_plan", None)
+        and not has_explicit_write_intent(req.message)
+    )
+    if not reason and (pure_external_refund or risky_unverified_claim(text)):
+        action = "refuse_external" if pure_external_refund else "default"
         reason = "unverified_high_risk_claim"
     if not reason and not matches and not any(
             t.get("tool_name") in _AUTH_READS and t.get("result_success") is True for t in traces):

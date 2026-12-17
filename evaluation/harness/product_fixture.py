@@ -42,7 +42,9 @@ class Fixture:
         if data.get("stream"):
             from mcp_tools.model_knowledge import ROWS
             title = data["messages"][-1]["content"] if ticket.stage == "public_pairing" else "AirPods 4 配对"
-            first, second, *_ = [r for r in ROWS if r["title"] == title]
+            first, second, *_ = [
+                r for r in ROWS if r["title"] == title or f"{r['model']} {r['issue']}" == title
+            ]
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                   stream=Frames([first["content"], "\n" + second["content"]], self.fault))
         text = "请查看订单 #W8770097 的处理结果。"

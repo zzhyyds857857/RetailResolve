@@ -465,7 +465,7 @@ def test_project_event_maps_stages_without_leaking_diagnostics_or_drafts():
     }) is None
 
 
-def test_knowledge_endpoint_requires_auth_and_returns_readonly_rr_cn_k1(web_app):
+def test_knowledge_endpoint_requires_auth_and_returns_readonly_rr_cn_k2(web_app):
     app, _ = web_app
     with TestClient(app) as client, closing(TestClient(app)) as anonymous:
         _provision(app.state.auth)
@@ -475,8 +475,9 @@ def test_knowledge_endpoint_requires_auth_and_returns_readonly_rr_cn_k1(web_app)
         assert res.status_code == 200
         assert res.headers.get("cache-control") == "no-store"
         body = res.json()
-        assert body["corpus_id"] == "RR-CN-K1"
-        assert body["total"] == 66 and len(body["items"]) == 66
+        assert body["corpus_id"] == "RR-CN-K2"
+        assert body["total"] == 192 and len(body["items"]) == 192
         assert len(body["models"]) == 6
-        assert all(item["evidence_id"].startswith("RRCN.K1.") for item in body["items"])
+        assert sum(item["evidence_id"].startswith("RRCN.K1.") for item in body["items"]) == 66
+        assert sum(item["evidence_id"].startswith("RRCN.K2.") for item in body["items"]) == 126
         assert client.post("/api/web/knowledge", json={}).status_code == 405

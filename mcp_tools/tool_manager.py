@@ -46,9 +46,12 @@ def _rerank_preview(item: Any) -> str:
 # 检索链的生产配置；预检和运行记录都从这里读取，避免只改评测常量。
 REWRITE_N = 3
 MIN_RECALL_K = 5
-# 支持资料适用性过滤会排除不适用片段；先扩大召回，避免前 5 条被旧政策
-# 占满后把唯一适用的 PAIR 步骤过滤掉。
-SUPPORT_RECALL_K = 20
+# 支持资料适用性过滤会排除不适用片段；扩大召回以覆盖单型号全部 32 条高相似候选，
+# Hybrid RRF 在 CN-RAG-72 上 Recall@5 = 100%，因此在线 CPU 重排截断至 Top-8 兼顾精度与延迟，
+# 并对 model_support 条目施加经实测校准的保守相关性底线（0.50）拦截明显超纲问题。
+SUPPORT_RECALL_K = 36
+RERANK_MAX_CANDIDATES = 8
+RERANK_MODEL_SUPPORT_MIN_SCORE = 0.50
 
 
 def retrieval_config(top_k: int) -> Dict[str, Any]:
@@ -645,8 +648,19 @@ class RetrievalToolManager:
             )
 
         rerank_start = time.monotonic()
+        # Anchor Qwen reranking & OOS relevance floor for model_support to the real
+        # customer message so broadened fallback tool queries cannot smuggle OOS docs.
+        rerank_query = (
+            original_query
+            if (
+                original_query
+                and self._reranker is not None
+                and any(isinstance(item, dict) and item.get("scope") == "model_support" for item in merged)
+            )
+            else query
+        )
         reranked, was_reranked = await self._rerank(
-            query, merged, top_k, diagnostics=diag
+            rerank_query, merged, top_k, diagnostics=diag
         )
         diag["rerank_ms"] = (time.monotonic() - rerank_start) * 1000
         diag["final_count"] = len(reranked)
@@ -707,13 +721,21 @@ class RetrievalToolManager:
         if self._reranker is not None and len(items) > 1:
             from mcp_tools.qwen_reranker import validate_scores
 
+            pool = items[:RERANK_MAX_CANDIDATES]
             diag["rerank_backend"] = "qwen"
+            diag["rerank_scored_count"] = len(pool)
             try:
-                scores = validate_scores(await asyncio.to_thread(self._reranker.score, query, items), len(items))
-                order = sorted(range(len(items)), key=lambda i: (-scores[i], i))
+                scores = validate_scores(await asyncio.to_thread(self._reranker.score, query, pool), len(pool))
+                order = sorted(range(len(pool)), key=lambda i: (-scores[i], i))
                 diag.update(rerank_status="applied", rerank_complete=True,
                             rerank_order=order, rerank_scores=scores)
-                return [dict(items[i], rerank_score=scores[i]) for i in order[:top_k]], True
+                ranked = [dict(pool[i], rerank_score=scores[i]) for i in order[:top_k]]
+                if ranked and all(isinstance(item, dict) and item.get("scope") == "model_support" for item in ranked):
+                    kept = [item for item in ranked if item["rerank_score"] >= RERANK_MODEL_SUPPORT_MIN_SCORE]
+                    diag["rerank_min_score"] = RERANK_MODEL_SUPPORT_MIN_SCORE
+                    diag["rerank_filtered_out"] = len(ranked) - len(kept)
+                    ranked = kept
+                return ranked, True
             except (BudgetExceeded, TurnRequestLimitExceeded):
                 raise
             except Exception as exc:

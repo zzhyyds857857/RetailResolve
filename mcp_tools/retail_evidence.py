@@ -6,6 +6,17 @@ import re
 
 _RULE = re.compile(r"政策|规则|资格|限制|条件|什么情况|怎么退|怎样退|怎么办理|能否|能不能|可不可以|(?:可以|能)退货吗")
 _PROCEED = re.compile(r"(?:请|帮我|现在|直接|就|马上).{0,4}(?:提交|办理退货|申请退货|取消订单|发起退货)|按.{0,6}(?:预览|详情).{0,5}(?:执行|办理)")
+_EXPLICIT_WRITE = re.compile(
+    r"(?:请|帮我|给我|替我|我要|我想|现在|直接|马上).{0,28}"
+    r"(?:(?:准备|生成|展示|看(?:一下)?|给.{0,4}看).{0,8}(?:退货|换货|取消|修改|改单)(?:预览|详情|申请)?"
+    r"|申请退货|办理退货|发起退货|提交退货|退掉|办理换货|申请换货|换成|取消订单|取消.{0,12}订单"
+    r"|修改.{0,14}(?:地址|支付方式|付款方式|商品))"
+    r"|按.{0,10}(?:预览|详情).{0,8}(?:执行|办理|提交|取消|退货|换货|修改)"
+    r"|(?:确认|同意).{0,10}(?:取消|退货|换货|修改|提交|按上面|按上述|办理)"
+    r"|\b(?:please|i want to|i'd like to|help me)\b[^.!?]{0,40}\b(?:return|exchange|cancel|modify)\b"
+    r"|\bconfirm\b[^.!?]{0,20}\b(?:return|exchange|cancel|modify|submission)\b",
+    re.I,
+)
 _CONTINUE = re.compile(r"(?:先|还要|继续).{0,4}(?:排查|试一下|尝试)")
 _METHOD = re.compile(r"(?:退款|退回|收款)(?:去向|方式|到哪|去哪|退哪)|(?:原路|原支付|礼品卡|银行卡).{0,12}(?:退|退款)")
 _EXT = re.compile(r"(?:到账|到银行卡|银行.{0,6}(?:收到|入账)|实际结算|结算时间)")
@@ -47,6 +58,11 @@ AMOUNT = _group("refund_estimate", "FAQ.AMOUNT", "退货预估退款 所选订�
                 "预估退款根据所选订单条目的成交价和数量核算，具体金额需经订单工具核实。")
 ORDER = EvidenceGroup("order_facts", frozenset())
 PRODUCT_FACTS = EvidenceGroup("product_facts", frozenset())
+
+
+def has_explicit_write_intent(text):
+    """Detect whether the message explicitly requests or confirms a transactional write."""
+    return bool(_PROCEED.search(text) or _EXPLICIT_WRITE.search(text))
 
 
 def policy_topic(text):

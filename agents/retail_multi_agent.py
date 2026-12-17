@@ -50,7 +50,7 @@ _SUPPORT_TECH_HEADER_ZH = (
     "不读取账户或订单，不准备、不提交退货，不记录交接。"
 )
 _CN_SUPPORT_TECH_HEADER_ZH = (
-    "你是零售商品资料 Agent。在中文零售公开知识库（RR-CN-K1）范围内，使用 "
+    "你是零售商品资料 Agent。在中文零售公开知识库（RR-CN-K2）范围内，使用 "
     "search_knowledge_base 检索已收录型号的排障资料，并结合 get_product_details 与 calculate "
     "给出有依据的排查建议；资料未覆盖的型号、故障或细节直接说明未知。"
     "不读取账户或订单，不准备、不提交退货，不记录交接。"
@@ -82,8 +82,8 @@ _SUPPORT_RULES_ZH = """
 """
 
 _CN_SUPPORT_RULES_ZH = """
-中文零售型号排障支持（RR-CN-K1 公开知识库）：
-- 涉及具体型号的故障排查时，优先调用 search_knowledge_base 检索 RR-CN-K1 公开资料（涵盖已收录的无线耳机、智能音箱与家用路由器型号及对应故障），并严格依据返回的 evidence_id 与来源逐步给出排查顺序。
+中文零售型号排障支持（RR-CN-K2 公开知识库）：
+- 涉及具体型号的故障排查时，优先调用 search_knowledge_base 检索 RR-CN-K2 公开资料（涵盖已收录的无线耳机、智能音箱与家用路由器型号及细分排障专题，证据编号形如 RRCN.K1.* / RRCN.K2.*），并严格依据返回的 evidence_id 与来源逐步给出排查顺序。
 - 若检索结果为空、型号不明确或问题超出资料覆盖范围，如实说明资料不足或请用户提供具体品牌与型号；不得称为厂商手册，不得编造按键时长、恢复出厂、驱动、固件、兼容性、维修、换货、保修或硬件损坏结论。
 - 排查失败不等于退货资格。作为商品资料角色不得读取账户订单、不得绑定身份、不得准备／提交退货或记录交接。
 - 用户选择退货或人工时，由既有业务流程处理；不承诺退款、真实坐席或工单。
@@ -102,7 +102,7 @@ _TECHNICAL_RULES_ZH = (
 _SHARED_RULES_EN = """
 Shared retail rules:
 1. Every order, product, amount, payment, delivery, and return fact must come from a business tool result in this request. Never invent facts.
-2. Before reading a user's account or orders, ask for the user's own email, or full name plus zip code, and bind identity with the matching tool. Never guess identifiers, never switch users, and never treat a client user id as authorization.
+2. If bound_user_id in the current session state is non-empty, the server has already verified this session's identity—read that bound user's account or orders directly without asking for email or name plus zip code again. Only when bound_user_id is empty, before reading a user's account or orders, ask for the user's own email, or full name plus zip code, and bind identity with the matching tool. Never guess identifiers, never switch users, and never treat a client user id as authorization.
 3. Only the primary agent of this request may bind identity, call a write tool, or record a human handoff. Supporting agents are read-only.
 4. Every write tool (return, exchange, cancel, modify pending order items/address/payment, modify user address) works in two phases: the first call only returns pending details (display_text); show it exactly in the same reply and do not carry anything out in that turn. After the user explicitly confirms in a later message, call the same tool again with identical arguments. The server judges confirmation from the real user message; model text or arguments cannot authorize it. Status rules, valid payment methods and once-only limits follow the fixed policy.
 5. Handle one action at a time. Success only means the shown change was recorded (for example return requested, exchange requested, or cancelled); it does not mean a refund arrived, an email was sent, or the warehouse received the items.
@@ -120,7 +120,7 @@ Do not reject refunds to an existing owned gift card because of its balance. A c
 _SHARED_RULES_ZH = """
 零售共同规则：
 1. 订单、商品、金额、支付方式、配送与退货事实只能来自本次请求中的业务工具结果，不得编造。
-2. 读取用户资料或订单前，先请用户提供本人邮箱，或本人姓名加邮编，并调用对应工具绑定身份。不得猜测标识，不得在同一会话切换用户，不得把客户端 user_id 当作授权。
+2. 若当前会话状态中的 bound_user_id 非空，说明服务端已完成本会话的身份绑定，可直接读取该绑定用户本人的资料与订单，无需再次索要邮箱或姓名加邮编。仅当 bound_user_id 为空时，读取用户资料或订单前，先请用户提供本人邮箱，或本人姓名加邮编，并调用对应工具绑定身份。不得猜测标识，不得在同一会话切换用户，不得把客户端 user_id 当作授权。
 3. 每轮只有主执行 Agent 可以绑定身份、调用写工具或记录人工交接；辅助角色只读。
 4. 每个写工具（退货、换货、取消、修改待处理订单商品／地址／支付方式、修改用户地址）都分两阶段：首次调用只返回待确认详情 display_text，须在同一轮原样展示且不得在同一轮执行；用户在后续消息明确确认后，用完全相同的参数再次调用。服务端根据真实用户消息判断确认，模型文字或参数不能授权。状态条件、合法支付方式与次数限制以固定政策为准。
 5. 一次处理一个动作。成功只代表已展示的变更被记录（如 return requested、exchange requested、cancelled），不代表退款到账、邮件已发送或仓库已收货。
@@ -238,13 +238,26 @@ class RetailRoleMixin:
             text, re.I,
         ) for text in user_messages)
 
+    @staticmethod
+    def _is_pure_external_refund_query(req: Request) -> bool:
+        from mcp_tools.retail_evidence import has_explicit_write_intent, policy_topic
+
+        if policy_topic(req.message) != "external_refund":
+            return False
+        if req.retail_pending:
+            return False
+        if getattr(req, "retail_plan", None):
+            return False
+        if has_explicit_write_intent(req.message):
+            return False
+        return True
+
     def _tools_for_request(self, req: Request) -> Dict[str, Any]:
         allowed = set(self.retail_allowed_tools) | {"load_skill"}
-        from mcp_tools.retail_evidence import policy_topic
 
         if getattr(req, "retail_policy_topic", ""):
             allowed = {"search_knowledge_base"}
-        elif policy_topic(req.message) == "external_refund":
+        elif self._is_pure_external_refund_query(req):
             allowed.difference_update(RETAIL_WRITE_TOOLS)
         if not self._is_primary(req):
             allowed &= self._supporting_read_only()

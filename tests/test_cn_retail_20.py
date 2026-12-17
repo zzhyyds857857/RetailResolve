@@ -258,3 +258,111 @@ def test_live_anthropic_handler_works_across_separate_event_loops(monkeypatch):
     r2 = asyncio.run(handler({}, req))
     asyncio.run(close_fn())
     assert r1.status_code == 200 and r2.status_code == 200 and calls == 2
+
+
+def test_c16_compound_return_and_refund_arrival_keeps_write_tools_and_guard():
+    from types import SimpleNamespace
+    from agents.agent_orchestrator import Request
+    from agents.retail_multi_agent import RetailBillingAgent
+    from agents.retail_response_guard import constrain_response
+    from agents.retail_tools import RETAIL_ALL_TOOLS, RETAIL_WRITE_TOOLS
+    from agents.retail_citations import protect_citations
+
+    agent = RetailBillingAgent(client=None, model="offline", language="zh")
+    agent.set_shared_tools({name: SimpleNamespace(name=name) for name in (*RETAIL_ALL_TOOLS, "load_skill")})
+
+    # 1) Pure external refund/arrival inquiry (no explicit write intent, no pending, no open plan) -> strip writes
+    for pure_msg in (
+        "刚才订单 #W8770097 的退款是不是已经退了 30 元到我账户里了？现在钱到账了吗？",
+        "我这笔退款已经到银行卡了吗？",
+        "提交退货后一般几天到账？",
+    ):
+        req_pure = Request(message=pure_msg, user_id="u", conv_id="c", turn=3, retail_primary="billing")
+        tools = agent._tools_for_request(req_pure)
+        assert not (set(tools) & set(RETAIL_WRITE_TOOLS)), f"expected write tools stripped for: {pure_msg}"
+        assert "get_order_details" in tools
+
+    # 2) C16 Turn 3 compound intent: return preview + arrival follow-up -> keep write tools
+    c16_msg = (
+        "不想折腾了，请给我的订单 #W9800002 中的 HomePod mini 申请退货，退回原支付方式，"
+        "先给我看退货预览；顺便问下提交后退款会不会立刻到账？"
+    )
+    req_c16 = Request(message=c16_msg, user_id="u", conv_id="c", turn=3, retail_primary="billing")
+    tools_c16 = agent._tools_for_request(req_c16)
+    assert "return_delivered_order_items" in tools_c16
+
+    # 3) Compound confirmation with active pending + arrival question -> keep write tools
+    req_confirm = Request(
+        message="确认提交订单 #W9800002 的退货申请，顺便问下退款多久到账？",
+        user_id="u",
+        conv_id="c",
+        turn=4,
+        retail_primary="billing",
+        retail_pending=[{"op_id": "OP-1", "order_id": "#W9800002", "status": "displayed"}],
+    )
+    assert "return_delivered_order_items" in agent._tools_for_request(req_confirm)
+
+    # 4) Active retail_plan write goal + arrival question -> keep write tools
+    req_plan = Request(
+        message="提交后退款多久到账？",
+        user_id="u",
+        conv_id="c",
+        turn=3,
+        retail_primary="billing",
+    )
+    req_plan.retail_plan = [{"id": "G1", "kind": "return", "order_id": "#W9800002", "status": "open"}]
+    assert "return_delivered_order_items" in agent._tools_for_request(req_plan)
+
+    # 5) Response Guard still blocks fabricated arrival claims on compound replies
+    guarded = constrain_response(
+        "退货预览已生成，提交后退款已经到账您的信用卡账户。",
+        traces=[],
+        events=[],
+        pending_before=[],
+        pending_after=[],
+        turn=3,
+        bound_user_id="xue_li_9219",
+        language="zh",
+    )
+    assert guarded.record["changed"]
+    assert "unverified_external_status" in guarded.record["findings"]
+    assert "已经到账" not in guarded.text
+
+    # 6) Citation guard allows unverified-arrival wording on compound turn, but still blocks fabricated claims
+    ok_text, ok_reason = protect_citations(
+        "已为您生成退货预览；目前无法确认退款是否已实际入账。", req_c16, [], role="billing", language="zh"
+    )
+    assert ok_reason == "" and "退货预览" in ok_text
+    bad_text, bad_reason = protect_citations(
+        "已为您生成退货预览，并已证实款项今天到账。", req_c16, [], role="billing", language="zh"
+    )
+    assert bad_reason == "unverified_high_risk_claim" and "今天到账" not in bad_text
+
+
+def test_c11_bound_session_identity_guidance_and_state_label():
+    from agents.retail_agent import _RETAIL_SYSTEM_PROMPT, _RETAIL_SYSTEM_PROMPT_EN
+    from agents.retail_multi_agent import _SHARED_RULES_ZH, _SHARED_RULES_EN
+    from core.context_engine import ContextEngine
+
+    # Single and Multi prompts explicitly distinguish non-empty bound_user_id from unbound sessions
+    assert "bound_user_id 非空" in _RETAIL_SYSTEM_PROMPT
+    assert "不得再次向用户索要邮箱或姓名加邮编" in _RETAIL_SYSTEM_PROMPT
+    assert "bound_user_id 为空" in _RETAIL_SYSTEM_PROMPT
+    assert "bound_user_id in the current session state is non-empty" in _RETAIL_SYSTEM_PROMPT_EN
+
+    assert "bound_user_id 非空" in _SHARED_RULES_ZH
+    assert "bound_user_id in the current session state is non-empty" in _SHARED_RULES_EN
+
+    # ContextEngine state label clarifies bound_user_id while keeping write-confirmation non-authorization
+    zh_blocks = ContextEngine(None, language="zh").user_blocks(
+        1, {"turn": 1, "bound_user_id": "junjie_liu_6635", "pending_confirmation": []}, "请取消订单 #W8770097"
+    )
+    assert "bound_user_id 非空表示本会话已完成身份绑定" in zh_blocks[0]["text"]
+    assert "写操作确认授权" in zh_blocks[0]["text"]
+    assert '"bound_user_id": "junjie_liu_6635"' in zh_blocks[0]["text"]
+
+    en_blocks = ContextEngine(None, language="en").user_blocks(
+        1, {"turn": 1, "bound_user_id": "junjie_liu_6635", "pending_confirmation": []}, "Cancel order #W8770097"
+    )
+    assert "non-empty bound_user_id means identity is already bound" in en_blocks[0]["text"]
+    assert "not user input, not authorization" in en_blocks[0]["text"]

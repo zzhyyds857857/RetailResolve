@@ -34,6 +34,68 @@ def test_local_scores_preserve_metadata_and_ties():
     assert diag["rerank_complete"] and diag["rerank_order"] == [1, 2, 0]
 
 
+def test_model_support_rerank_applies_min_score_threshold_and_candidate_cap():
+    from mcp_tools.tool_manager import RERANK_MAX_CANDIDATES, RERANK_MODEL_SUPPORT_MIN_SCORE
+
+    seen_counts = []
+
+    class LowScoreReranker:
+        def score(self, query, items):
+            seen_counts.append(len(items))
+            return [0.12 for _ in items]
+
+    manager = MCPToolManager("test", model="test", client=SimpleNamespace(), reranker=LowScoreReranker())
+    items = [
+        {"evidence_id": f"RRCN.K2.M0F4S{i % 3}", "scope": "model_support", "content": f"doc {i}"}
+        for i in range(RERANK_MAX_CANDIDATES + 4)
+    ]
+    diag = {}
+    result, applied = asyncio.run(manager._rerank("AirPods 4 能戴着潜水吗", items, 5, diag))
+    assert applied is True
+    assert seen_counts == [RERANK_MAX_CANDIDATES]
+    assert result == []
+    assert diag["rerank_min_score"] == RERANK_MODEL_SUPPORT_MIN_SCORE
+    assert diag["rerank_filtered_out"] == 5
+
+
+def test_model_support_rerank_anchors_to_original_customer_query():
+    from agents.tools import build_shared_rag_tools
+    from mcp_tools.tool_manager import Tool
+
+    seen_queries = []
+
+    class AnchorReranker:
+        def score(self, query, items):
+            seen_queries.append(query)
+            return [0.12 if "OpenWrt" in query else 0.99 for _ in items]
+
+    class NoRewriteMessages:
+        async def create(self, **kwargs):
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="[]")])
+
+    manager = MCPToolManager(
+        "test",
+        model="test",
+        client=SimpleNamespace(messages=NoRewriteMessages()),
+        reranker=AnchorReranker(),
+        retrieval_strategy="relevance",
+    )
+
+    async def fake_recall(params, context):
+        return [
+            {"id": "RRCN.K2.M5F10S2", "evidence_id": "RRCN.K2.M5F10S2", "scope": "model_support", "content": "固件提醒"},
+            {"id": "RRCN.K1.M5F2S0", "evidence_id": "RRCN.K1.M5F2S0", "scope": "model_support", "content": "管理页排查"},
+        ]
+
+    manager.register(Tool("knowledge_search", "fixture", fake_recall, {}, cache_ttl=0))
+    spec = build_shared_rag_tools(manager)["search_knowledge_base"]
+    req = SimpleNamespace(message="请问 Archer AX73 怎么刷入 OpenWrt 第三方开源固件并配置插件？")
+    # Even if the agent retries with a broadened fallback query, reranking scores against req.message
+    res = asyncio.run(spec.handler(req, {"query": "家用路由器 固件 升级 排障", "top_k": 5}))
+    assert seen_queries == [req.message]
+    assert res["success"] is True and res["reranked"] is True and res["results"] == []
+
+
 def test_local_failure_never_calls_paid_model():
     class Local:
         def score(self, query, items):

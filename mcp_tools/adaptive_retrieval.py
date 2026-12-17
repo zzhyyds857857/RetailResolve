@@ -106,8 +106,12 @@ def pairing_scope(packet) -> bool:
 
 
 def plan_query(original: str, packet=None, *, technical=False, allow_pairing=False) -> Plan:
+    from mcp_tools import retail_market
+    from mcp_tools.model_knowledge import detect_single_model
+
     query = original.strip()
     normalized = normalize_query(query)
+    cn_model = detect_single_model(normalized) if retail_market.CN else None
     products = product_scope(normalized, packet)
     pairing = (allow_pairing and products == {_EARBUDS} and not _UNKNOWN.search(normalized)
                and (not _CATALOG.search(normalized) or bool(_AMBIGUOUS.search(normalized))))
@@ -122,6 +126,10 @@ def plan_query(original: str, packet=None, *, technical=False, allow_pairing=Fal
     mixed = order_live or catalog_live
     if not query or len(query) > MAX_QUERY:
         action = "clarify"
+    elif cn_model is not None and not live and topic not in {"external_refund", "actual_amount"}:
+        # In cn-v1 (RR-CN-K2), avoid hardcoded fault-keyword regexes and let
+        # BM25 + Dense + RRF + Qwen3-Reranker rank or reject within the 32-row model pool.
+        action = "retrieve"
     elif _UNKNOWN.search(normalized) and not (policy and pairing):
         action = "out_of_scope"
     elif topic == "external_refund":

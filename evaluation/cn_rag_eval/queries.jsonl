@@ -1,0 +1,72 @@
+{"id":"Q01","bucket":"colloquial_paraphrase","model":"AirPods 4","query":"戴着 AirPods 4 刷短视频，蓝牙显示连着但声音还是从手机喇叭放出来，怎么办？","gold_ids":["RRCN.K2.M0F4S0"],"acceptable_ids":["RRCN.K2.M0F4S0","RRCN.K2.M0F4S1"]}
+{"id":"Q02","bucket":"colloquial_paraphrase","model":"AirPods 4","query":"AirPods 4 刚打完游戏语音再听歌，声音突然变得像老电话听筒一样闷糊失真怎么恢复？","gold_ids":["RRCN.K2.M0F4S2"],"acceptable_ids":["RRCN.K2.M0F4S2"]}
+{"id":"Q03","bucket":"colloquial_paraphrase","model":"AirPods 4","query":"AirPods 4 听音乐老感觉人声偏到左边去了，一转头声音还跟着跑，是右耳快坏了吗？","gold_ids":["RRCN.K2.M0F9S0"],"acceptable_ids":["RRCN.K2.M0F9S0","RRCN.K2.M0F9S1"]}
+{"id":"Q04","bucket":"colloquial_paraphrase","model":"AirPods Pro 2","query":"我的 AirPods Pro 2 戴着好好的，一动头就自己暂停放歌，摘下来放桌上反倒继续响","gold_ids":["RRCN.K2.M1F8S0"],"acceptable_ids":["RRCN.K2.M1F8S0"]}
+{"id":"Q05","bucket":"colloquial_paraphrase","model":"AirPods Pro 2","query":"手机正用 AirPods Pro 2 看剧，旁边 iPad 一亮屏就把耳机声音抢走了，怎么关掉？","gold_ids":["RRCN.K2.M1F6S0"],"acceptable_ids":["RRCN.K2.M1F6S0","RRCN.K2.M1F6S2"]}
+{"id":"Q06","bucket":"colloquial_paraphrase","model":"AirPods Pro 2","query":"AirPods Pro 2 放进盒子里充一宿还是空的，盒子有电但耳机充不进去该怎么查？","gold_ids":["RRCN.K1.M1F2S1"],"acceptable_ids":["RRCN.K1.M1F2S1","RRCN.K1.M1F2S2"]}
+{"id":"Q07","bucket":"colloquial_paraphrase","model":"HomePod mini","query":"HomePod mini 插在电脑 USB 口上顶上一直闪橙光用不了，是不是坏了？","gold_ids":["RRCN.K2.M2F4S1"],"acceptable_ids":["RRCN.K2.M2F4S1","RRCN.K1.M2F1S2"]}
+{"id":"Q08","bucket":"colloquial_paraphrase","model":"HomePod mini","query":"把手机放桌边充电，老是经过 HomePod mini 就震动弹框把音乐传过去，怎么关掉？","gold_ids":["RRCN.K2.M2F8S1"],"acceptable_ids":["RRCN.K2.M2F8S1","RRCN.K2.M2F8S0"]}
+{"id":"Q09","bucket":"colloquial_paraphrase","model":"HomePod mini","query":"家里刚换了新 Wi-Fi 密码，HomePod mini 连不上网了怎么同步到新网络？","gold_ids":["RRCN.K2.M2F5S0"],"acceptable_ids":["RRCN.K2.M2F5S0","RRCN.K1.M2F0S0"]}
+{"id":"Q10","bucket":"colloquial_paraphrase","model":"HomePod 2","query":"HomePod 2 喊它放歌都答应，但让它查我的提醒事项或者发短信就不让用，怎么回事？","gold_ids":["RRCN.K2.M3F7S0"],"acceptable_ids":["RRCN.K2.M3F7S0","RRCN.K2.M3F7S1"]}
+{"id":"Q11","bucket":"colloquial_paraphrase","model":"HomePod 2","query":"HomePod 2 家庭 App 里看室内温度老显示正在校准，过会儿读数又比空调高两三度正常吗？","gold_ids":["RRCN.K2.M3F9S2"],"acceptable_ids":["RRCN.K2.M3F9S2"]}
+{"id":"Q12","bucket":"colloquial_paraphrase","model":"HomePod 2","query":"HomePod 2 播这首歌声音很大，切下一首又小得听不清，怎么让响度统一一点？","gold_ids":["RRCN.K2.M3F9S1"],"acceptable_ids":["RRCN.K2.M3F9S1"]}
+{"id":"Q13","bucket":"colloquial_paraphrase","model":"Archer AX55","query":"家里办了千兆宽带，接 Archer AX55 不管有线无线测速都死活卡在 94 兆上不去，下载永远十一兆每秒","gold_ids":["RRCN.K2.M4F4S0"],"acceptable_ids":["RRCN.K2.M4F4S0","RRCN.K2.M4F4S1"]}
+{"id":"Q14","bucket":"colloquial_paraphrase","model":"Archer AX55","query":"Archer AX55 晚上所有灯都灭了我还以为断电了，结果手机还能正常上网，怎么把灯开回来？","gold_ids":["RRCN.K2.M4F6S1"],"acceptable_ids":["RRCN.K2.M4F6S1"]}
+{"id":"Q15","bucket":"colloquial_paraphrase","model":"Archer AX55","query":"Archer AX55 测速下载很快，可打王者荣耀老突然飙 460 跳 ping 卡顿，怎么查？","gold_ids":["RRCN.K2.M4F8S0"],"acceptable_ids":["RRCN.K2.M4F8S0","RRCN.K2.M4F8S1"]}
+{"id":"Q16","bucket":"colloquial_paraphrase","model":"Archer AX73","query":"连着 Archer AX73 微信能正常收发消息，但浏览器开什么网页都打不开，刷不出图怎么办？","gold_ids":["RRCN.K2.M5F9S2"],"acceptable_ids":["RRCN.K2.M5F9S2"]}
+{"id":"Q17","bucket":"colloquial_paraphrase","model":"Archer AX73","query":"买了个智能插座给 Archer AX73 配网一直失败，提示不支持 5G 网络怎么弄？","gold_ids":["RRCN.K2.M5F7S0"],"acceptable_ids":["RRCN.K2.M5F7S0"]}
+{"id":"Q18","bucket":"colloquial_paraphrase","model":"Archer AX73","query":"家里别人都正常上网，就孩子平板一到晚上九点或者我这台手机连 Archer AX73 没网怎么查？","gold_ids":["RRCN.K2.M5F9S1"],"acceptable_ids":["RRCN.K2.M5F9S1"]}
+{"id":"Q19","bucket":"exact_term","model":"AirPods 4","query":"AirPods 4 充电盒一直闪琥珀色灯连不上手机是什么含义？","gold_ids":["RRCN.K2.M0F5S1"],"acceptable_ids":["RRCN.K2.M0F5S1","RRCN.K2.M0F5S0"]}
+{"id":"Q20","bucket":"exact_term","model":"AirPods 4","query":"AirPods 4 如何查看固件版本号，为什么找不到手动立即更新固件的按钮？","gold_ids":["RRCN.K2.M0F10S0"],"acceptable_ids":["RRCN.K2.M0F10S0"]}
+{"id":"Q21","bucket":"exact_term","model":"AirPods 4","query":"AirPods 4 语音备忘录测试正常，但微信通话对方听不见声音怎么排查？","gold_ids":["RRCN.K1.M0F3S2"],"acceptable_ids":["RRCN.K1.M0F3S2","RRCN.K1.M0F3S1"]}
+{"id":"Q22","bucket":"exact_term","model":"AirPods Pro 2","query":"AirPods Pro 2 降噪没效果、通透模式异常，如何做耳塞贴合度测试？","gold_ids":["RRCN.K1.M1F3S1"],"acceptable_ids":["RRCN.K1.M1F3S1","RRCN.K1.M1F3S0"]}
+{"id":"Q23","bucket":"exact_term","model":"AirPods Pro 2","query":"AirPods Pro 2 辅助功能里的按压速度和按住持续时间在哪里调整？","gold_ids":["RRCN.K2.M1F8S2"],"acceptable_ids":["RRCN.K2.M1F8S2","RRCN.K2.M1F8S1"]}
+{"id":"Q24","bucket":"exact_term","model":"AirPods Pro 2","query":"AirPods Pro 2 怎么在 Windows 电脑或安卓手机上进入白灯配对模式？","gold_ids":["RRCN.K2.M1F6S1"],"acceptable_ids":["RRCN.K2.M1F6S1","RRCN.K1.M1F0S2"]}
+{"id":"Q25","bucket":"exact_term","model":"HomePod mini","query":"HomePod mini 家庭 App 里的“扬声器与电视”访问权限怎么排查隔空播放被拒？","gold_ids":["RRCN.K1.M2F2S1"],"acceptable_ids":["RRCN.K1.M2F2S1","RRCN.K1.M2F2S0"]}
+{"id":"Q26","bucket":"exact_term","model":"HomePod mini","query":"HomePod mini 在家庭 App 里“重新启动 HomePod”和“移除配件”有什么区别？","gold_ids":["RRCN.K2.M2F10S1"],"acceptable_ids":["RRCN.K2.M2F10S1","RRCN.K1.M2F1S1"]}
+{"id":"Q27","bucket":"exact_term","model":"HomePod mini","query":"HomePod mini 顶部亮起绿光、红光旋转和多彩光分别代表什么状态？","gold_ids":["RRCN.K2.M2F4S2"],"acceptable_ids":["RRCN.K2.M2F4S2","RRCN.K2.M2F4S0"]}
+{"id":"Q28","bucket":"exact_term","model":"HomePod 2","query":"HomePod 2 隔空播放与连续互通里的“接力到 HomePod”怎么开启？","gold_ids":["RRCN.K2.M3F8S0"],"acceptable_ids":["RRCN.K2.M3F8S0"]}
+{"id":"Q29","bucket":"exact_term","model":"HomePod 2","query":"HomePod 2 家庭广播（对讲）其他房间收不到消息如何检查通知权限？","gold_ids":["RRCN.K2.M3F8S2"],"acceptable_ids":["RRCN.K2.M3F8S2"]}
+{"id":"Q30","bucket":"exact_term","model":"HomePod 2","query":"HomePod 2 在家庭 App 里创建立体声组合需要满足哪些同型号和同房间前提？","gold_ids":["RRCN.K2.M3F6S0"],"acceptable_ids":["RRCN.K2.M3F6S0","RRCN.K1.M3F2S2"]}
+{"id":"Q31","bucket":"exact_term","model":"Archer AX55","query":"Archer AX55 输入 tplinkwifi.net 或 192.168.0.1 无痕窗口也进不去管理页怎么办？","gold_ids":["RRCN.K1.M4F2S1"],"acceptable_ids":["RRCN.K1.M4F2S1","RRCN.K1.M4F2S0"]}
+{"id":"Q32","bucket":"exact_term","model":"Archer AX55","query":"Archer AX55 光猫桥接模式 PPPoE 拨号失败、WAN 口亮橙灯怎么核查？","gold_ids":["RRCN.K2.M4F5S0"],"acceptable_ids":["RRCN.K2.M4F5S0","RRCN.K2.M4F6S0"]}
+{"id":"Q33","bucket":"exact_term","model":"Archer AX55","query":"Archer AX55 老款打印机连不上 Wi-Fi 6，怎么把加密方式改为 WPA2-PSK AES？","gold_ids":["RRCN.K2.M4F7S1"],"acceptable_ids":["RRCN.K2.M4F7S1"]}
+{"id":"Q34","bucket":"exact_term","model":"Archer AX73","query":"Archer AX73 5 GHz 使用 DFS 雷达信道或 160 MHz 频宽导致老网卡搜不到怎么办？","gold_ids":["RRCN.K2.M5F7S2"],"acceptable_ids":["RRCN.K2.M5F7S2","RRCN.K2.M5F8S2"]}
+{"id":"Q35","bucket":"exact_term","model":"Archer AX73","query":"Archer AX73 搭配 OneMesh 扩展器组网时卫星节点应该摆在哪里保证回程信号？","gold_ids":["RRCN.K2.M5F10S0"],"acceptable_ids":["RRCN.K2.M5F10S0"]}
+{"id":"Q36","bucket":"exact_term","model":"Archer AX73","query":"Archer AX73 插上移动硬盘后 USB 共享读不出来，如何排查供电与 SMB 设置？","gold_ids":["RRCN.K2.M5F10S1"],"acceptable_ids":["RRCN.K2.M5F10S1"]}
+{"id":"Q37","bucket":"sibling_distractor","model":"AirPods 4","query":"AirPods 4 在地铁里听歌一卡一卡的，手机放裤兜一转身就爆音断续，家里听却正常","gold_ids":["RRCN.K2.M0F7S0"],"acceptable_ids":["RRCN.K2.M0F7S0"]}
+{"id":"Q38","bucket":"sibling_distractor","model":"AirPods 4","query":"AirPods 4 两只都有声音但左边明显比右边小一半，已经关了头部追踪还是不对称","gold_ids":["RRCN.K2.M0F9S1"],"acceptable_ids":["RRCN.K2.M0F9S1"]}
+{"id":"Q39","bucket":"sibling_distractor","model":"AirPods 4","query":"AirPods 4 看视频嘴型和声音慢半拍，打节奏手游开枪声音明显延迟怎么排查？","gold_ids":["RRCN.K2.M0F7S2"],"acceptable_ids":["RRCN.K2.M0F7S2"]}
+{"id":"Q40","bucket":"sibling_distractor","model":"AirPods Pro 2","query":"AirPods Pro 2 左耳彻底没声音，充电盒有电但只看到右耳电量怎么排查？","gold_ids":["RRCN.K1.M1F1S1"],"acceptable_ids":["RRCN.K1.M1F1S1","RRCN.K1.M1F1S0"]}
+{"id":"Q41","bucket":"sibling_distractor","model":"AirPods Pro 2","query":"AirPods Pro 2 蓝牙已经选为音频输出了但两只都彻底哑巴没声，手机也不外放，怎么办？","gold_ids":["RRCN.K2.M1F4S1"],"acceptable_ids":["RRCN.K2.M1F4S1","RRCN.K2.M1F4S0"]}
+{"id":"Q42","bucket":"sibling_distractor","model":"AirPods Pro 2","query":"AirPods Pro 2 按了排查步骤还是连不上，能直接判定质量问题免费换新或退货吗？","gold_ids":["RRCN.K2.M1F10S2"],"acceptable_ids":["RRCN.K2.M1F10S2"]}
+{"id":"Q43","bucket":"sibling_distractor","model":"HomePod mini","query":"两台 HomePod mini 组了立体声之后只有左边响、右边没声，两台也不同步怎么办？","gold_ids":["RRCN.K2.M2F6S1"],"acceptable_ids":["RRCN.K2.M2F6S1"]}
+{"id":"Q44","bucket":"sibling_distractor","model":"HomePod mini","query":"HomePod mini 喊嘿 Siri 没反应，怎么判断是听取唤醒失灵还是音箱断网了？","gold_ids":["RRCN.K1.M2F3S1"],"acceptable_ids":["RRCN.K1.M2F3S1","RRCN.K1.M2F3S0"]}
+{"id":"Q45","bucket":"sibling_distractor","model":"HomePod mini","query":"HomePod mini 更新系统时顶部一直转白圈，下载安装卡住不敢拔电源怎么办？","gold_ids":["RRCN.K2.M2F10S0"],"acceptable_ids":["RRCN.K2.M2F10S0","RRCN.K2.M2F4S0"]}
+{"id":"Q46","bucket":"sibling_distractor","model":"HomePod 2","query":"HomePod 2 家庭里有好几个人用，Siri 老把我认成家人查错歌单怎么排查？","gold_ids":["RRCN.K2.M3F7S2"],"acceptable_ids":["RRCN.K2.M3F7S2"]}
+{"id":"Q47","bucket":"sibling_distractor","model":"HomePod 2","query":"HomePod 2 在线也能唤醒 Siri，但直接播无损音乐和播客老缓冲停顿怎么办？","gold_ids":["RRCN.K2.M3F9S0"],"acceptable_ids":["RRCN.K2.M3F9S0"]}
+{"id":"Q48","bucket":"sibling_distractor","model":"HomePod 2","query":"HomePod 2 首次配对进度条一直卡在正在配置最后超时，路由器开了 AP 隔离有关吗？","gold_ids":["RRCN.K2.M3F5S2"],"acceptable_ids":["RRCN.K2.M3F5S2","RRCN.K2.M3F5S1"]}
+{"id":"Q49","bucket":"sibling_distractor","model":"Archer AX55","query":"新买的 Archer AX55 插在光猫后面上不了网，后台提示 WAN 和 LAN IP 网段冲突怎么办？","gold_ids":["RRCN.K2.M4F5S1"],"acceptable_ids":["RRCN.K2.M4F5S1"]}
+{"id":"Q50","bucket":"sibling_distractor","model":"Archer AX55","query":"Archer AX55 搬到弱电箱用短线直连光猫能跑满千兆，插回客厅墙插网口又跌回 94M 怎么查？","gold_ids":["RRCN.K2.M4F4S2"],"acceptable_ids":["RRCN.K2.M4F4S2","RRCN.K2.M4F4S0"]}
+{"id":"Q51","bucket":"sibling_distractor","model":"Archer AX55","query":"连着 Archer AX55 能上网刷视频，但手机搜不到局域网打印机和 HomePod 投屏，也打不开管理页","gold_ids":["RRCN.K2.M4F9S0"],"acceptable_ids":["RRCN.K2.M4F9S0","RRCN.K1.M4F2S0"]}
+{"id":"Q52","bucket":"sibling_distractor","model":"Archer AX73","query":"以前旧路由器上网正常，换上 Archer AX73 后宽带账号一模一样却一直拨不上号怎么办？","gold_ids":["RRCN.K2.M5F5S2"],"acceptable_ids":["RRCN.K2.M5F5S2","RRCN.K2.M5F5S0"]}
+{"id":"Q53","bucket":"sibling_distractor","model":"Archer AX73","query":"Archer AX73 电源灯亮着但手机完全搜不到 Wi-Fi，机身 2.4G 和 5G 指示灯全灭了怎么查？","gold_ids":["RRCN.K2.M5F6S2"],"acceptable_ids":["RRCN.K2.M5F6S2"]}
+{"id":"Q54","bucket":"sibling_distractor","model":"Archer AX73","query":"Archer AX73 标称 AX5400，为什么手机在客厅测速只有理论速率一部分，是不是虚标？","gold_ids":["RRCN.K1.M5F3S2"],"acceptable_ids":["RRCN.K1.M5F3S2"]}
+{"id":"Q55","bucket":"negative_model_scope","model":null,"query":"AirPods Pro 3 蓝牙连不上手机怎么办？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q56","bucket":"negative_model_scope","model":null,"query":"AirPods 5 充电盒充不进电怎么排查？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q57","bucket":"negative_model_scope","model":null,"query":"AirPods Max 主动降噪没效果怎么处理？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q58","bucket":"negative_model_scope","model":null,"query":"HomePod 3 隔空播放失败怎么解决？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q59","bucket":"negative_model_scope","model":null,"query":"Archer AX550 无线经常掉线怎么排查？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q60","bucket":"negative_model_scope","model":null,"query":"Archer BE800 管理后台进不去怎么办？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q61","bucket":"negative_model_scope","model":null,"query":"AirPods 4 和 AirPods Pro 2 蓝牙都连不上怎么排查？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q62","bucket":"negative_model_scope","model":null,"query":"HomePod mini 和 HomePod 2 离线了怎么重启？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q63","bucket":"negative_model_scope","model":null,"query":"AirPods 4 和 AirPods Pro 3 哪个降噪更强？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q64","bucket":"negative_model_scope","model":null,"query":"我的无线蓝牙耳机连不上手机、网速也很慢怎么查？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q65","bucket":"negative_known_model_oos","model":"AirPods 4","query":"AirPods 4 充电盒丢在地铁上了，能单独补买充电盒吗，官方单买多少钱？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q66","bucket":"negative_known_model_oos","model":"AirPods Pro 2","query":"AirPods Pro 2 掉进滚筒洗衣机泡了半小时，拆开吹干还能免费走保修吗？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q67","bucket":"negative_known_model_oos","model":"HomePod mini","query":"HomePod mini 摔裂了外层织物网罩，去直营店换外壳维修报价是多少钱？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q68","bucket":"negative_known_model_oos","model":"HomePod 2","query":"HomePod 2 机身后面有 3.5mm 音频口可以插线当电脑有线音箱吗？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q69","bucket":"negative_known_model_oos","model":"Archer AX55","query":"Archer AX55 支持插 5G 手机 SIM 流量卡当随身移动路由器用吗？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q70","bucket":"negative_known_model_oos","model":"Archer AX73","query":"Archer AX73 怎么刷入 OpenWrt 第三方开源固件并配置插件？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q71","bucket":"negative_known_model_oos","model":"AirPods Pro 2","query":"AirPods Pro 2 戴着去泳池游泳防水等级是多少，能戴着潜水吗？","gold_ids":[],"acceptable_ids":[]}
+{"id":"Q72","bucket":"negative_known_model_oos","model":"HomePod mini","query":"HomePod mini 能不能自己用螺丝刀拆开更换内置喇叭单元？","gold_ids":[],"acceptable_ids":[]}

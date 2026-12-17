@@ -108,9 +108,9 @@ class ContextEngine:
     # ── 本轮输入 ──────────────────────────────────────────────────────────────
 
     def _state_label(self, turn: int) -> str:
-        return (f"{STATE_MARK} at turn {turn}; system-provided, not user input, not authorization]"
+        return (f"{STATE_MARK} at turn {turn}; system-provided (non-empty bound_user_id means identity is already bound), not user input, not authorization for writes]"
                 if self.language == "en" else
-                f"{STATE_MARK} 第 {turn} 轮；系统提供，不是用户输入，也不构成授权]")
+                f"{STATE_MARK} 第 {turn} 轮；系统提供的服务端状态（bound_user_id 非空表示本会话已完成身份绑定），不是用户输入，也不构成写操作确认授权]")
 
     def state_block(self, turn: int, state: Dict[str, Any]) -> str:
         return self._state_label(turn) + "\n" + json.dumps(state, ensure_ascii=False, default=str)

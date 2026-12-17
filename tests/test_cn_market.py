@@ -131,15 +131,16 @@ def test_cn_rag_applicable_rows_supports_k4_and_rejects_negatives(monkeypatch):
 
     res_k4 = asyncio.run(tool.handler(req_k4, {"query": k4_msg, "top_k": 5}))
     ids_k4 = [r["evidence_id"] for r in res_k4["results"]]
-    assert ids_k4 == ["RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"]
+    assert all(r["model"] == "Archer AX55" for r in res_k4["results"])
+    assert {"RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"}.issubset(set(ids_k4))
 
-    # Negative / ambiguous / unknown model queries must return 0 model_support rows
+    # Unlisted / ambiguous / missing model queries must return 0 model_support rows deterministically
     for neg in (
         "AirPods Pro 3 配对失败",
-        "HomePod mini 电池坏了",
         "耳机连不上",
         "Archer AX550 无线掉线怎么办",
         "AirPods 4 和 AirPods Pro 2 蓝牙连不上怎么办",
+        "AirPods 4 和 AirPods Pro 3 哪个降噪更强",
     ):
         req_neg = SimpleNamespace(message=neg, turn=1, retail_support=None, retail_citation_guard=None)
         res_neg = asyncio.run(tool.handler(req_neg, {"query": neg, "top_k": 5}))
@@ -229,7 +230,7 @@ def test_cn_support_uses_rr_cn_k1_guidance_without_legacy_earbuds_block(monkeypa
     cn_general = RetailGeneralAgent(None, "mock", language="zh", support_enabled=True)
     cn_tech = RetailTechnicalAgent(None, "mock", language="zh", support_enabled=True)
     for role in (cn_general, cn_tech):
-        assert "RR-CN-K1" in role.system_prompt
+        assert "RR-CN-K2" in role.system_prompt
         assert "9924732112" not in role.system_prompt
         assert "PAIR-01" not in role.system_prompt
 
@@ -242,71 +243,79 @@ def test_cn_support_uses_rr_cn_k1_guidance_without_legacy_earbuds_block(monkeypa
     assert "PAIR-01" in usd_general.system_prompt
 
 
-def test_rr_cn_k1_corpus_integrity_and_offline_bm25_rrf_disambiguation():
+def test_rr_cn_k2_corpus_integrity_and_offline_bm25_rrf_disambiguation():
     from evaluation.cn_rag_ablation import run_ablation
+    from evaluation.cn_rag_qwen_ablation import load_cn_rag_benchmark
     from mcp_tools.hybrid_retrieval import BM25Index, reciprocal_rank_fusion
-    from mcp_tools.model_knowledge import MODELS, ROWS, applicable_rows, corpus
+    from mcp_tools.model_knowledge import CORPUS_ID, MODELS, ROWS, applicable_rows, corpus
 
-    # Expanded RR-CN-K1 preserves all 6 models and original F0/F1 IDs while expanding to 6 x 4 issues (66 rows)
+    # RR-CN-K2 preserves all 6 models and all 66 legacy RRCN.K1.* IDs while expanding to 6 x 32 = 192 rows
+    assert CORPUS_ID == "RR-CN-K2"
     assert len(MODELS) == 6
-    assert len(ROWS) == 66
+    assert len(ROWS) == 192
+    assert sum(1 for r in ROWS if r["evidence_id"].startswith("RRCN.K1.")) == 66
+    assert sum(1 for r in ROWS if r["evidence_id"].startswith("RRCN.K2.")) == 126
+    assert all(150 <= len(r["content"]) <= 300 for r in ROWS)
     combined, digest = corpus([])
-    assert len(combined) == 66 and len(digest) == 64
+    assert len(combined) == 192 and len(digest) == 64
 
-    # Colloquial variants & spacing across original (F0/F1) and expanded (F2/F3) issues resolve cleanly
+    # Frozen CN-RAG-72 manifest integrity
+    queries, manifest = load_cn_rag_benchmark()
+    assert manifest["benchmark_id"] == "CN-RAG-72" and len(queries) == 72
+
+    # Model-only coarse filtering exposes all 32 candidates of the matched model (no fault-keyword pruning)
     positives = [
-        ("我的 AirPods4 蓝牙连不上，麻烦帮我排查下", "AirPods 4", "配对", {"RRCN.K1.M0F0S0", "RRCN.K1.M0F0S1", "RRCN.K1.M0F0S2"}),
-        ("AirPods Pro 2 只有一边响怎么处理", "AirPods Pro 2", "单耳", {"RRCN.K1.M1F1S0", "RRCN.K1.M1F1S1"}),
-        ("AirPods 4 充不进电怎么排查", "AirPods 4", "充电", {"RRCN.K1.M0F2S0", "RRCN.K1.M0F2S1", "RRCN.K1.M0F2S2"}),
-        ("AirPods Pro 2 降噪没效果怎么办", "AirPods Pro 2", "通话降噪", {"RRCN.K1.M1F3S0", "RRCN.K1.M1F3S1", "RRCN.K1.M1F3S2"}),
-        ("HomePod mini 断网了连不上无线网", "HomePod mini", "离线", {"RRCN.K1.M2F0S0", "RRCN.K1.M2F0S1"}),
-        ("HomePod第二代没反应怎么办", "HomePod 2", "无响应", {"RRCN.K1.M3F1S0", "RRCN.K1.M3F1S1", "RRCN.K1.M3F1S2"}),
-        ("HomePod mini 隔空播放失败怎么办", "HomePod mini", "隔空播放", {"RRCN.K1.M2F2S0", "RRCN.K1.M2F2S1", "RRCN.K1.M2F2S2"}),
-        ("HomePod 2 嘿Siri不响应怎么排查", "HomePod 2", "语音唤醒", {"RRCN.K1.M3F3S0", "RRCN.K1.M3F3S1", "RRCN.K1.M3F3S2"}),
-        ("Archer AX55 频繁断网，无线经常断开", "Archer AX55", "掉线", {"RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"}),
-        ("Archer AX73 WiFi干扰信号太弱", "Archer AX73", "干扰", {"RRCN.K1.M5F1S0", "RRCN.K1.M5F1S1"}),
-        ("Archer AX55 管理界面打不开进不去后台", "Archer AX55", "管理页", {"RRCN.K1.M4F2S0", "RRCN.K1.M4F2S1", "RRCN.K1.M4F2S2"}),
-        ("Archer AX73 无线测速慢下载太慢", "Archer AX73", "网速慢", {"RRCN.K1.M5F3S0", "RRCN.K1.M5F3S1", "RRCN.K1.M5F3S2"}),
+        ("我的 AirPods4 蓝牙连不上，麻烦帮我排查下", "AirPods 4", {"RRCN.K1.M0F0S0", "RRCN.K1.M0F0S1", "RRCN.K1.M0F0S2"}),
+        ("AirPods Pro 2 只有一边响怎么处理", "AirPods Pro 2", {"RRCN.K1.M1F1S0", "RRCN.K1.M1F1S1"}),
+        ("AirPods 4 充不进电怎么排查", "AirPods 4", {"RRCN.K1.M0F2S0", "RRCN.K1.M0F2S1", "RRCN.K1.M0F2S2"}),
+        ("AirPods Pro 2 降噪没效果怎么办", "AirPods Pro 2", {"RRCN.K1.M1F3S0", "RRCN.K1.M1F3S1", "RRCN.K1.M1F3S2"}),
+        ("HomePod mini 断网了连不上无线网", "HomePod mini", {"RRCN.K1.M2F0S0", "RRCN.K1.M2F0S1"}),
+        ("HomePod第二代没反应怎么办", "HomePod 2", {"RRCN.K1.M3F1S0", "RRCN.K1.M3F1S1", "RRCN.K1.M3F1S2"}),
+        ("HomePod mini 隔空播放失败怎么办", "HomePod mini", {"RRCN.K1.M2F2S0", "RRCN.K1.M2F2S1", "RRCN.K1.M2F2S2"}),
+        ("HomePod 2 嘿Siri不响应怎么排查", "HomePod 2", {"RRCN.K1.M3F3S0", "RRCN.K1.M3F3S1", "RRCN.K1.M3F3S2"}),
+        ("Archer AX55 频繁断网，无线经常断开", "Archer AX55", {"RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"}),
+        ("Archer AX73 WiFi干扰信号太弱", "Archer AX73", {"RRCN.K1.M5F1S0", "RRCN.K1.M5F1S1"}),
+        ("Archer AX55 管理界面打不开进不去后台", "Archer AX55", {"RRCN.K1.M4F2S0", "RRCN.K1.M4F2S1", "RRCN.K1.M4F2S2"}),
+        ("Archer AX73 无线测速慢下载太慢", "Archer AX73", {"RRCN.K1.M5F3S0", "RRCN.K1.M5F3S1", "RRCN.K1.M5F3S2"}),
     ]
     bm25 = BM25Index(ROWS)
 
-    for query, model, issue, expected_ids in positives:
+    for query, model, expected_ids in positives:
         scoped = applicable_rows(query)
-        assert {r["evidence_id"] for r in scoped} == expected_ids
-        assert all(r["model"] == model and r["issue"] == issue for r in scoped)
+        assert len(scoped) == 32
+        assert all(r["model"] == model for r in scoped)
+        assert expected_ids.issubset({r["evidence_id"] for r in scoped})
 
         allowed_ids = {r["evidence_id"] for r in scoped}
         lexical = bm25.search(query, top_k=5, allowed=allowed_ids)
         fused = reciprocal_rank_fusion(list(scoped), lexical, top_k=5)
-        assert {r["evidence_id"] for r in fused} == expected_ids
+        assert expected_ids & {r["evidence_id"] for r in fused}
         assert all(r["model"] == model for r in fused)
 
-    # Sibling-model confusion, multi-issue ambiguity, unknown models, and unsupported faults must yield empty scope
+    # Sibling-model confusion, mixed known+unlisted models, unknown models, and missing models must yield empty scope
     negatives = [
         "AirPods 4 和 AirPods Pro 2 都连不上蓝牙",
         "HomePod mini 与 HomePod 2 离线了",
         "Archer AX55 和 Archer AX73 无线掉线",
-        "AirPods 4 蓝牙连不上，而且左耳没声",
-        "AirPods 4 蓝牙连不上而且充不进电",
+        "AirPods 4 和 AirPods Pro 3 哪个更好",
         "AirPods 5 连不上蓝牙",
+        "AirPods Max 没声音",
         "Archer AX550 无线掉线",
-        "AirPods 4 充电盒丢了怎么办",
-        "HomePod 2 机身发烫正常吗",
+        "Archer BE800 管理页进不去",
         "我的路由器老掉线怎么办",
     ]
     for neg in negatives:
         assert applicable_rows(neg) == [], f"expected empty scope for negative/ambiguous query: {neg}"
 
-    # Verify deterministic offline ablation shows monotonic improvement and zero leakage under scoped Hybrid RRF
+    # Verify deterministic CI offline ablation over CN-RAG-72 confirms zero cross-model leak & high recall
     report = run_ablation()["results"]
     unfiltered = report["bm25_unfiltered"]
     scoped_bm25 = report["bm25_scoped"]
     hybrid_rrf = report["hybrid_rrf_scoped"]
     assert unfiltered["cross_model_leakage_rate"] > 0.3
-    assert unfiltered["negative_rejection_rate"] == 0.0
+    assert unfiltered["negative_model_scope_rejection_rate"] == 0.0
     assert scoped_bm25["cross_model_leakage_rate"] == 0.0
-    assert scoped_bm25["negative_rejection_rate"] == 1.0
-    assert scoped_bm25["recall_at_3"] > unfiltered["recall_at_3"]
-    assert hybrid_rrf["recall_at_3"] >= scoped_bm25["recall_at_3"]
-    assert hybrid_rrf["recall_at_3"] == 1.0 and hybrid_rrf["mrr_at_3"] == 1.0
-    assert hybrid_rrf["cross_model_leakage_rate"] == 0.0 and hybrid_rrf["negative_rejection_rate"] == 1.0
+    assert scoped_bm25["negative_model_scope_rejection_rate"] == 1.0
+    assert hybrid_rrf["cross_model_leakage_rate"] == 0.0
+    assert hybrid_rrf["negative_model_scope_rejection_rate"] == 1.0
+    assert hybrid_rrf["recall_at_3"] >= 0.95

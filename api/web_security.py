@@ -143,8 +143,8 @@ def project_customer_order(
 
 
 def public_knowledge_catalog() -> dict[str, Any]:
-    """Return a read-only projection of the public RR-CN-K1 troubleshooting corpus."""
-    from mcp_tools.model_knowledge import MODELS, ROWS
+    """Return a read-only projection of the public RR-CN-K2 troubleshooting corpus."""
+    from mcp_tools.model_knowledge import CORPUS_ID, MODELS, ROWS
 
     items = []
     for row in ROWS:
@@ -170,7 +170,7 @@ def public_knowledge_catalog() -> dict[str, Any]:
             "source_refs": refs,
         })
     return {
-        "corpus_id": "RR-CN-K1",
+        "corpus_id": CORPUS_ID,
         "total": len(items),
         "models": list(MODELS),
         "items": items,

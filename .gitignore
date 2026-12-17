@@ -259,6 +259,14 @@ logs/
 /evaluation/cn_retail_20/*
 !/evaluation/cn_retail_20/tasks.jsonl
 !/evaluation/cn_retail_20/manifest.json
+!/evaluation/cn_rag_qwen_ablation.py
+!/evaluation/CN_RAG_ABLATION_RESULTS.md
+!/evaluation/v150_targeted_live_eval.py
+!/evaluation/V150_LIVE_VALIDATION.md
+!/evaluation/cn_rag_eval/
+/evaluation/cn_rag_eval/*
+!/evaluation/cn_rag_eval/queries.jsonl
+!/evaluation/cn_rag_eval/manifest.json
 !/tests/test_cn_retail_20.py
 !/knowledge/cny/
 !/deploy/

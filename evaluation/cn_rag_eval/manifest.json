@@ -1,0 +1,29 @@
+{
+  "benchmark_id": "CN-RAG-72",
+  "version": "1.0.0",
+  "corpus_id": "RR-CN-K2",
+  "corpus_rows": 192,
+  "corpus_sha256": "a5c573716e0f102ebdb5adb19f8aa6055a4dee78373e74f5117f18405f9f040b",
+  "models": [
+    "AirPods 4",
+    "AirPods Pro 2",
+    "HomePod mini",
+    "HomePod 2",
+    "Archer AX55",
+    "Archer AX73"
+  ],
+  "query_count": 72,
+  "buckets": {
+    "colloquial_paraphrase": 18,
+    "exact_term": 18,
+    "sibling_distractor": 18,
+    "negative_model_scope": 10,
+    "negative_known_model_oos": 8
+  },
+  "files": {
+    "queries.jsonl": {
+      "sha256": "c0d79674ce1c7434b63fe1fd7bb46b75f2ef7cab799ebc7df16765a2fbd739a0",
+      "bytes": 16608
+    }
+  }
+}

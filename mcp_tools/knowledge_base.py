@@ -316,7 +316,7 @@ class KnowledgeBase:
         if not allowed:
             return []
         mode = self.retrieval_mode
-        recall_k = max(top_k, CANDIDATE_K) if mode == "hybrid" else top_k
+        recall_k = max(top_k, CANDIDATE_K, min(len(allowed), 40)) if mode == "hybrid" else top_k
         lexical = index.search(query, recall_k, allowed) if mode != "dense" else []
         if mode == "bm25":
             return lexical

@@ -81,7 +81,7 @@ ALLOWED_WIRE_KEYS = frozenset({
     "model", "max_tokens", "messages", "system", "stream",
     "tools", "temperature", "thinking", "tool_choice",
 })
-RRCN_CITATION_RE = re.compile(r"RRCN\.K1\.M\d+F\d+S\d+")
+RRCN_CITATION_RE = re.compile(r"RRCN\.K[12]\.M\d+F\d+S\d+")
 
 FORBIDDEN_DBS = frozenset({
     "postgres", "retailresolve", "retailresolve_cn",

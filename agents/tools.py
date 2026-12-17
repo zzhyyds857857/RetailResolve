@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from typing import Any, Awaitable, Callable, Dict, List, Optional, TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
@@ -162,6 +163,11 @@ def build_shared_rag_tools(
         if getattr(tool_manager, "retrieval_strategy", "relevance") != "relevance":
             extra["original_query"] = req.message
             extra["coverage_context"] = getattr(req, "retail_support", None)
+        elif (
+            getattr(req, "message", None)
+            and "original_query" in inspect.signature(tool_manager.search_with_rewrite).parameters
+        ):
+            extra["original_query"] = req.message
         if filter_for_request is not None:
             extra["item_filter"] = lambda item: filter_for_request(req, item)
             if not expand_filtered_recall:

@@ -535,32 +535,18 @@ export function Chat({
     </div>
   );
 }
-function KnowledgeViewer() {
-  const [catalog, setCatalog] = useState<KnowledgeCatalog | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+function KnowledgeViewer({
+  catalog,
+  loading,
+  error,
+}: {
+  catalog: KnowledgeCatalog | null;
+  loading: boolean;
+  error: string;
+}) {
   const [model, setModel] = useState("");
   const [issue, setIssue] = useState("");
   const [query, setQuery] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError("");
-    api
-      .knowledge(controller.signal)
-      .then((res) => {
-        setCatalog(res);
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : "无法读取知识库");
-          setLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, []);
 
   const issues = useMemo(() => {
     if (!catalog) return [];
@@ -589,12 +575,12 @@ function KnowledgeViewer() {
     });
   }, [catalog, model, issue, query]);
 
-  if (loading) return <p role="status">正在加载 RR-CN-K1 公开知识库…</p>;
+  if (loading) return <p role="status">正在加载公开知识库…</p>;
   if (error) return <p role="alert">读取知识库失败：{error}</p>;
   if (!catalog) return null;
 
   return (
-    <section className="kb-panel" aria-label="RR-CN-K1 只读知识库">
+    <section className="kb-panel" aria-label={`${catalog.corpus_id} 只读知识库`}>
       <div className="kb-banner">
         <BookOpen />
         <span>
@@ -626,7 +612,7 @@ function KnowledgeViewer() {
           <Search />
           <input
             aria-label="按证据 ID 或关键词筛选"
-            placeholder="搜索 RRCN.K1.* 或关键词…"
+            placeholder={`搜索 ${catalog.corpus_id} 证据 ID 或关键词…`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -665,7 +651,30 @@ function KnowledgeViewer() {
 export function Developer({ room }: { room: Room }) {
   const [n, pin] = useState(0),
     [view, setView] = useState<"evidence" | "knowledge">("evidence"),
+    [catalog, setCatalog] = useState<KnowledgeCatalog | null>(null),
+    [kbLoading, setKbLoading] = useState(true),
+    [kbError, setKbError] = useState(""),
     { state, run } = room;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setKbLoading(true);
+    setKbError("");
+    api
+      .knowledge(controller.signal)
+      .then((res) => {
+        setCatalog(res);
+        setKbLoading(false);
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setKbError(err instanceof Error ? err.message : "无法读取知识库");
+          setKbLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
   const turn = state.turns.find((t) => t.n === n) || state.turns.at(-1);
   return (
     <div className="dev">
@@ -675,7 +684,7 @@ export function Developer({ room }: { room: Room }) {
         </button>
         <button className={view === "knowledge" ? "active" : "outline"} onClick={() => setView("knowledge")}>
           <BookOpen />
-          知识库（RR-CN-K1 · 66）
+          {catalog ? `知识库（${catalog.corpus_id} · ${catalog.total}）` : "知识库"}
         </button>
         <a className="outline" href="?workbench" target="_blank" rel="noopener">
           <History />
@@ -684,7 +693,7 @@ export function Developer({ room }: { room: Room }) {
         {run && <small>Run · {run}</small>}
       </div>
       {view === "knowledge" ? (
-        <KnowledgeViewer />
+        <KnowledgeViewer catalog={catalog} loading={kbLoading} error={kbError} />
       ) : (
         <>
           <div className="row">
