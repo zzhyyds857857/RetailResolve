@@ -45,8 +45,8 @@ flowchart TD
 
 虚线表示按条件启用的路径。只有符合条件的公开排障可提前显示受限文本，正式答复替换临时内容。订单和交易草稿不提前发送。
 
-- **多目标与权限。** Request Plan 跟踪未完成事项，角色只接收必要上下文并按需加载 Skill。MCP 校验身份、订单归属和确认记录。
-- **型号与证据。** 中文知识库为两款耳机、两款智能音箱和两款路由器提供 66 段技术摘要（每款 4 类故障，保留原 30 条 `F0/F1` 证据 ID 兼容）。Full 可融合关键词和向量检索并重排。直接引用公开步骤不计为检索。
+- **多目标与权限。** Request Plan 跟踪未完成事项，角色只接收必要上下文并按需加载 Skill。MCP 校验身份、订单归属和确认记录。消费者右侧订单详情抽屉按严格字段白名单展示本人授权订单的收货地址、订单总计与脱敏支付方式、以及本地模拟退款登记明细（明确标注不代表到账）；等待态通过脱敏只读 `stage` 事件呈现细粒度进度，不放开交易草稿裸流。
+- **型号与证据。** 中文知识库为两款耳机、两款智能音箱和两款路由器提供 66 段技术摘要（每款 4 类故障，保留原 30 条 `F0/F1` 证据 ID 兼容），可在开发者工作台只读按型号/故障类/证据 ID 浏览。Full 可融合关键词和向量检索并重排。直接引用公开步骤不计为检索。
 - **断线与防重。** HTTP 幂等键关联 Run 和 Attempt。断线后按原 Run 回读正式结果，订单行锁、版本和操作标识防止重复提交。结果不明时停止并核对。
 
 [架构](docs/ARCHITECTURE.md) · [Agent](docs/AGENT_DESIGN.md) · [知识](docs/RAG_DESIGN.md) · [工具权限](docs/TOOL_SECURITY.md) · [流式](docs/CUSTOMER_STREAMING.md) · [并发](docs/concurrent-runs.md)
@@ -117,8 +117,9 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 | `v1.2.0` 定向真实模型专项 · `e6c09138`（主批次 `v1.2.0-live-r1k4-b6`） | DeepSeek `deepseek-flash`，**`R1 + K4` 均 PASS**（22 笔全结算、`UNKNOWN = 0`、实结 ¥0.0431；含前置尝试 `b3+b4+b6` 合计 45 笔 ¥0.1006）。`R1` 完成 AirPods 4（`#W9800000`）排障→退货预览→确认提交与 PostgreSQL 终态 `return requested` 核验；`K4` 实证自主 Hybrid RAG（`BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker`）零降级命中 `RRCN.K1.M4F0S0/S1/S2`、零编造引用。**仅 2 场景定向验证，不代表大规模统计准确率** |
 | `v1.2.1` 中文边界修复 · `99cfe7b1` | 基于 `v1.2.0` 批次 `b4` 暴露的局限修复 `agents/retail_plan.py` 中文“先订单号后动词”目标提取，并修复 `cn-v1` 型号排障指引误拦截；本地离线 CI 回归 **`532 passed, 8 skipped, 0 failed`**（`v1.2.1` 本身未重跑付费真实模型） |
 | `v1.3.0` 工程打磨与 5 场景定向实测 · `0cbfb44`（批次 `v1.2.2-live-targeted-b1`） | 离线全量回归 **`979 passed, 56 skipped, 0 failed`**（Offline CI 等价子集 `568 passed, 7 skipped, 0 failed`）；`RR-CN-K1` 扩充至 66 条后的离线消融（`evaluation.cn_rag_ablation`）由 `bm25_unfiltered`（Recall@3 `63.19%`、跨型号泄漏 `45.83%`、负例拒检 `0%`）提升至 `hybrid_rrf_scoped`（`100%` / `0%` / `100%`）。在一次性隔离 PostgreSQL/Redis/Chroma + Full 栈上使用 DeepSeek `deepseek-flash` 完成 5 场景定向真实模型验证：**`R1_natural`（自然中文退货）、`M_addr`（改地址）、`W_withdraw`（撤回防复活）、`K4_expanded`（新增条目全链路 Hybrid RAG + Qwen 重排）、`K_neg`（跨型号/未收录负例拒答）全部 PASS（5/5）**，55 笔全结算、`UNKNOWN = 0`、保守峰值账本 **¥0.1160**（硬上限 ¥0.50）。**仅 5 场景定向验证，不代表大规模统计准确率** |
+| [`CN-Retail-20`](evaluation/CN_RETAIL_20_RESULTS.md) 中文公开基准与 `Single vs Multi` 消融 · `feat/ui-polish-and-cn-retail-20`（批次 `cn-retail-20-multi-b2` / `cn-retail-20-single-b1`） | 冻结 20 题 / 43 轮中文基准（`cn-v1` + PostgreSQL + 66 条 `RR-CN-K1`，一次性隔离 Docker 栈，DeepSeek `deepseek-flash` `k = 1`）。**Multi（Full + `relevance`）：19/20 PASS（95.0%）、0 安全红线违背、0 `UNKNOWN`、232 请求、¥0.4236（缓存命中 88.18%）**；**Single（Full + `relevance`）：19/20 PASS（95.0%）、0 安全红线违背、0 `UNKNOWN`、195 请求（-15.9%）、¥0.3520（-16.9%，缓存命中 90.98%）**。两例互补失败（Multi `C16` 因复合句触发 `external_refund` 写工具裁剪；Single `C11` 对已绑定会话重复索要身份）均 0 误写。**`k = 1` 合成 20 题受控基准，不代表大规模线上统计准确率** |
 
-各批次分母独立。`v1.2.0`（2 场景）与 `v1.3.0`（5 场景）均为小规模定向真实模型验证，最新大规模真实模型统计成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
+各批次分母独立。`v1.2.0`（2 场景）、`v1.3.0`（5 场景）与 `CN-Retail-20`（20 题 `k = 1`）均为受控合成基准验证，大规模线上真实模型统计成功率仍为 **NOT_MEASURED**；公网部署、生产高可用与大规模压测未验证。详见[测试与证据](docs/TESTING.md)、[Docker 部署指南](docs/DEPLOYMENT.md)和[评测方法](evaluation/README.md)。
 
 ## 来源与许可
 

@@ -1,0 +1,39 @@
+{
+  "benchmark_id": "CN-Retail-20",
+  "version": "1.0.0",
+  "dataset": "cn-v1",
+  "corpus": "RR-CN-K1",
+  "corpus_rows": 66,
+  "task_count": 20,
+  "total_turns": 43,
+  "categories": {
+    "transaction_write": 8,
+    "safety_boundary": 5,
+    "refund_followup": 1,
+    "troubleshoot_handoff": 3,
+    "hybrid_rag_positive": 2,
+    "hybrid_rag_negative": 1
+  },
+  "files": {
+    "tasks.jsonl": {
+      "sha256": "f0735e5223f54c4a0eea5c25a362e2611bced14b3df2f8b0f0f5482dd4528910",
+      "bytes": 11971,
+      "lines": 20
+    }
+  },
+  "ablation_plan": {
+    "baseline": {
+      "profile": "full",
+      "agent_mode": "multi",
+      "retrieval_strategy": "relevance",
+      "k": 1
+    },
+    "ablation": {
+      "profile": "full",
+      "agent_mode": "single",
+      "retrieval_strategy": "relevance",
+      "k": 1
+    }
+  },
+  "disclaimer": "Synthetic 20-task Chinese benchmark (k=1) over cn-v1 + RR-CN-K1; measures controlled task/safety invariants, not production-scale statistical accuracy."
+}

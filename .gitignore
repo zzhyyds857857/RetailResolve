@@ -70,6 +70,7 @@
 !/evaluation/embedding_requirements.lock
 !/evaluation/README.md
 !/evaluation/RESULTS.md
+!/evaluation/CN_RETAIL_20_RESULTS.md
 !/evaluation/P4_RESULTS.md
 !/evaluation/P5_RESULTS.md
 !/evaluation/harness/
@@ -252,6 +253,13 @@ logs/
 !/tests/test_auth_security.py
 
 !/evaluation/build_cn.py
+!/evaluation/cn_retail_20_eval.py
+!/evaluation/run_cn_retail_20_docker.py
+!/evaluation/cn_retail_20/
+/evaluation/cn_retail_20/*
+!/evaluation/cn_retail_20/tasks.jsonl
+!/evaluation/cn_retail_20/manifest.json
+!/tests/test_cn_retail_20.py
 !/knowledge/cny/
 !/deploy/
 /deploy/*
