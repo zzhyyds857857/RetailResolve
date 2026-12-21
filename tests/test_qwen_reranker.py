@@ -310,3 +310,48 @@ def test_linux_memory_peak_with_optional_smaps(monkeypatch):
 
     monkeypatch.setattr(Path, "open", unavailable)
     assert set(memory_peak()) == {"rss_peak_mib"}
+
+
+def test_reranker_runtime_config_defaults_and_env_validation(monkeypatch):
+    from mcp_tools.qwen_reranker import (
+        ALLOWED_DTYPES,
+        compute_identity,
+        longest_common_prefix_length,
+        resolve_runtime_config,
+    )
+
+    for key in ("RETAIL_QWEN_DTYPE", "RETAIL_QWEN_THREADS", "RETAIL_QWEN_BATCH_SIZE", "RETAIL_QWEN_PREFIX_KV"):
+        monkeypatch.delenv(key, raising=False)
+    default_cfg = resolve_runtime_config()
+    assert default_cfg["dtype"] == "float32"
+    assert default_cfg["attn"] == "sdpa"
+    assert default_cfg["batch_size"] == 8
+    assert default_cfg["prefix_kv"] is True
+    assert 1 <= default_cfg["threads"] <= 16
+    assert ALLOWED_DTYPES == ("float32", "bfloat16")
+
+    custom = resolve_runtime_config({
+        "RETAIL_QWEN_DTYPE": "bfloat16",
+        "RETAIL_QWEN_THREADS": "6",
+        "RETAIL_QWEN_BATCH_SIZE": "4",
+        "RETAIL_QWEN_PREFIX_KV": "false",
+    })
+    assert custom == {"dtype": "bfloat16", "attn": "sdpa", "threads": 6, "batch_size": 4, "prefix_kv": False}
+    assert compute_identity(custom) != compute_identity(default_cfg)
+
+    with pytest.raises(ValueError, match="RETAIL_QWEN_DTYPE"):
+        resolve_runtime_config({"RETAIL_QWEN_DTYPE": "int8"})
+    with pytest.raises(ValueError, match="RETAIL_QWEN_THREADS"):
+        resolve_runtime_config({"RETAIL_QWEN_THREADS": "0"})
+    with pytest.raises(ValueError, match="RETAIL_QWEN_THREADS"):
+        resolve_runtime_config({"RETAIL_QWEN_THREADS": "abc"})
+    with pytest.raises(ValueError, match="RETAIL_QWEN_BATCH_SIZE"):
+        resolve_runtime_config({"RETAIL_QWEN_BATCH_SIZE": "99"})
+    with pytest.raises(ValueError, match="RETAIL_QWEN_PREFIX_KV"):
+        resolve_runtime_config({"RETAIL_QWEN_PREFIX_KV": "maybe"})
+
+    # Longest common token prefix stops at least 1 token before shortest sequence end
+    assert longest_common_prefix_length([[1, 2, 3, 4], [1, 2, 3, 9, 10]]) == 3
+    assert longest_common_prefix_length([[1, 2, 3], [1, 2, 3]]) == 2
+    assert longest_common_prefix_length([[1, 2, 3]]) == 0
+    assert longest_common_prefix_length([]) == 0

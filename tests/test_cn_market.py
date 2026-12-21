@@ -334,3 +334,26 @@ def test_rr_cn_k2_corpus_integrity_and_offline_bm25_rrf_disambiguation():
     assert hybrid_rrf["cross_model_leakage_rate"] == 0.0
     assert hybrid_rrf["negative_model_scope_rejection_rate"] == 1.0
     assert hybrid_rrf["recall_at_3"] >= 0.95
+
+
+def test_rrf_dual_channel_floor_protects_top8_rerank_pool_against_lexical_noise():
+    from mcp_tools.hybrid_retrieval import reciprocal_rank_fusion
+
+    # Simulate zero-overlap colloquial query: gold doc is Dense #4, absent from BM25 top-12,
+    # while 8 noisy docs rank in BM25 top-8 and mediocre Dense positions 6-13.
+    dense = [{"evidence_id": f"D{i}"} for i in range(1, 6)] + [{"evidence_id": f"N{i}"} for i in range(1, 10)]
+    lexical = [{"evidence_id": f"N{i}"} for i in range(1, 10)] + [{"evidence_id": "D1"}, {"evidence_id": "D2"}]
+
+    # Without channel floor (plain equal RRF), noisy N1..N8 crowd out D4/D5 from top-8!
+    plain = reciprocal_rank_fusion(dense, lexical, top_k=10, dense_floor=0, lexical_floor=0)
+    assert "D4" not in [r["evidence_id"] for r in plain[:8]]
+
+    # With default dual-channel floor (Dense Top-5 + BM25 Top-3), D1..D5 and N1..N3 are guaranteed in top-8!
+    protected = reciprocal_rank_fusion(dense, lexical, top_k=10)
+    top8 = [r["evidence_id"] for r in protected[:8]]
+    assert len(top8) == 8
+    assert {"D1", "D2", "D3", "D4", "D5"}.issubset(top8)
+    assert {"N1", "N2", "N3"}.issubset(top8)
+    # Within top-8, items remain sorted by descending RRF score.
+    scores = [r["rrf_score"] for r in protected[:8]]
+    assert scores == sorted(scores, reverse=True)

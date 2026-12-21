@@ -1,6 +1,24 @@
 # 系统架构
 
-消费者从 [React 界面](../web/src/Customer.tsx) 登录 [PostgreSQL Web](../api/postgres_web.py)。推荐展示使用 cn-v1、中文 Multi、Full 和 relevance。下图虚线标明可选资源和受限公开流。Lite 不连接完整知识库或 Memory。
+消费者从 [React 界面](../web/src/Customer.tsx) 登录 [PostgreSQL Web](../api/postgres_web.py)。推荐展示使用 `cn-v1`、中文 Multi、Full 和 `relevance`。下图虚线标明可选资源和受限公开流。Lite 不连接完整知识库或 Memory。
+
+## 5 分钟读懂正式主链路（`cn-v1` + PostgreSQL + Full）
+
+仓库同时保留了历史实验与兼容分支（USD / SQLite / `RRV2` / `adaptive` / `semantic_routing`）。若希望快速浏览当前线上（`:8081`）实际运行的正式主链路，按以下 12 个入口文件自顶向下阅读即可：
+
+| 层级 | 核心文件 | 职责边界 |
+| --- | --- | --- |
+| 消费端前端 | [web/src/Customer.tsx](../web/src/Customer.tsx) | 登录、会话列表、安全 SSE 进度/流式渲染、右侧白名单订单抽屉、确认/撤回交互 |
+| Web 与并发入口 | [api/postgres_web.py](../api/postgres_web.py) · [api/web_console.py](../api/web_console.py) | FastAPI 路由、Run/Attempt 幂等提交与断线回读、单会话执行锁、快照（`web_snapshots.py`）与回放加载（`web_replay_loader.py`） |
+| 认证与会话登记 | [api/auth.py](../api/auth.py) · [api/postgres_storage.py](../api/postgres_storage.py) | PBKDF2/Cookie 账号认证、授权客户白名单（`authorized_customer_ids`）、Run/Attempt 状态机持久化 |
+| 运行时装配 | [agents/retail_runtime.py](../agents/retail_runtime.py) · [agents/runtime_resources.py](../agents/runtime_resources.py) | Lite/Full 能力解析、预算账本、进程级 Qwen Embedding/Reranker 与公共 Chroma 索引复用 |
+| 回合与工作图 | [agents/retail_agent.py](../agents/retail_agent.py) · [agents/retail_workflow.py](../agents/retail_workflow.py) | 回合状态机、确认判定、Request Plan、LangGraph `AsyncPostgresSaver` 检查点与恢复节点 |
+| 多角色编排 | [agents/retail_multi_agent.py](../agents/retail_multi_agent.py) · [agents/retail_hooks.py](../agents/retail_hooks.py) | General / Technical / Billing / Escalation 角色工具隔离、按需 Skill 门禁、未知写入中断钩子 |
+| 事实发布守卫 | [agents/retail_response_guard.py](../agents/retail_response_guard.py) · [agents/retail_refund_facts.py](../agents/retail_refund_facts.py) | 强制核验业务事件/预览/退款登记，拦截虚构执行或虚构到账 |
+| 业务事务与 MCP | [mcp_tools/postgres_retail_store.py](../mcp_tools/postgres_retail_store.py) · [mcp_tools/retail_domain.py](../mcp_tools/retail_domain.py) · [mcp_tools/retail_client.py](../mcp_tools/retail_client.py) | stdio MCP 子进程、两阶段预览/确认/撤回事务、订单行锁与版本号乐观校验 |
+| Hybrid RAG 与重排 | [mcp_tools/model_knowledge.py](../mcp_tools/model_knowledge.py) · [mcp_tools/hybrid_retrieval.py](../mcp_tools/hybrid_retrieval.py) · [mcp_tools/tool_manager.py](../mcp_tools/tool_manager.py) · [mcp_tools/qwen_reranker.py](../mcp_tools/qwen_reranker.py) | 192 条 `RR-CN-K2` 单型号 32 候选粗过滤、BM25 + Qwen3-Embedding 融合、锚定原问题的 `Qwen3-Reranker-0.6B` 与 `τ=0.50` 超纲拦截 |
+
+> 其余目录说明：`knowledge/retail_v2/` 与 `evaluation/p3*` 为历史 USD V2 兼容语料及实验脚本（仍在离线 CI 覆盖内，不参与 `cn-v1` 在线链路）；`evaluation/cn_retail_20/` 与 `evaluation/cn_rag_eval/` 为中文冻结评测基准。
 
 ```mermaid
 flowchart LR
@@ -25,9 +43,9 @@ flowchart LR
 
 | 入口 | 输入与输出 | 生命周期 |
 | --- | --- | --- |
-| [Web](../api/web_console.py) | 登录后选择语言和架构，客户回合 SSE 提供安全进度、已发布回复和业务状态 | 会话归属存入共享认证库，每会话使用独立业务库、账本和 checkpoint。SessionManager 管理运行时，录制与诊断各有权限边界 |
-| [普通 API](../api/main.py) | `POST /chat` 接收 `message` 和可选的服务端会话 ID `conv_id` | FastAPI lifespan 管理零售运行时，认证库提供可信账号和会话归属 |
-| [CLI](../api/main.py) | 终端接受同一会话的多轮消息，打印回复和工具摘要 | 零售 CLI 复用同一运行时，按会话 ID 恢复可读状态 |
+| [Web](../api/web_console.py) | 登录后选择语言和架构，客户回合 SSE 提供安全进度、已发布回复和业务状态；支持无密钥加载 `web/replays/` 内置公开回放 | 会话归属存入共享认证库，每会话使用独立业务库、账本和 checkpoint。SessionManager 管理运行时，录制与诊断各有权限边界（只读快照与回放加载已拆分至 `api/web_snapshots.py`、`api/web_replay_loader.py`） |
+
+> 注：早期演示用的 `api/main.py`（普通 `/chat` API 与交互式 CLI）已在清理重构中退役，当前唯一正式产品入口为 [api/postgres_web.py](../api/postgres_web.py)，SQLite 兼容/回放入口为 [api/web_console.py](../api/web_console.py)。
 
 ### 数据与权限边界
 

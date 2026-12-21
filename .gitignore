@@ -251,6 +251,7 @@ logs/
 
 !/SECURITY_V1_2.md
 !/tests/test_auth_security.py
+!/tests/test_security_adversarial.py
 
 !/evaluation/build_cn.py
 !/evaluation/cn_retail_20_eval.py

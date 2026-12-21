@@ -1,5 +1,22 @@
 # 测试、覆盖与证据
 
+## `v1.7.0` 生产 `top-8` 双通道保底融合、`Qwen3-Reranker` CPU 无损加速与离线安全对抗套件（全程 0 API 费用）
+
+本轮围绕生产 `top-8` 召回完整性、本地 CPU 重排延迟优化、以及安全红线资产无关离线对抗测试完成交付（0 付费 LLM 调用、0 新增依赖）：
+
+- **生产 `top-8` 双通道保底融合（[hybrid_retrieval.py](../mcp_tools/hybrid_retrieval.py)）**：
+  - 审计证实原等权 RRF（`50/50`）在生产 `RERANK_MAX_CANDIDATES = 8` 窗口下会将 `CN-RAG-30-ZERO` 中的 3 道题（`Z03`/`Z06`/`Z24`）挤出重排候选池（`R@8 = 0.9000`）。
+  - 在 `reciprocal_rank_fusion` 的 `top-8` 窗口内增加**双通道保底（`Dense Top-5 + BM25 Top-3`）**，在不损伤 `CN-RAG-72` 任何指标（`R@1 0.9259 / R@3 1.0000 / MRR@5 0.9630` 零退化）的前提下，将 `CN-RAG-30-ZERO` 的 `R@8` 从 `0.9000` 拉升至 **`1.0000`（30/30，0 漏召回）**、`R@5` 从 `0.7667` 提升至 `0.8333`。
+- **`Qwen3-Reranker-0.6B` 本地 CPU 无损加速（[qwen_reranker.py](../mcp_tools/qwen_reranker.py)）**：
+  - 实测淘汰在 Intel 13 代 i9-13980HX 上软件模拟极慢且漂移的 `bfloat16`（`36.5 s`、`τ=0.50` 仅 `79/80` 一致）与破坏校准分且内存反升的动态 `INT8`（Top-1 一致仅 `2/10–4/10`、峰值 RSS `5.4–5.9 GiB`）。
+  - 正式落地 **`float32 + sdpa + batch=8 + 共享 <Instruct>/<Query> 前缀 KV-Cache + 2 标签 lm_head 投影`**（默认自适应半核上限 `16` 线程，支持 `RETAIL_QWEN_THREADS` / `RETAIL_QWEN_DTYPE` / `RETAIL_QWEN_BATCH_SIZE` / `RETAIL_QWEN_PREFIX_KV` 覆盖）。
+  - 全量双基准 `top-8` 生产 Worker 真实 IPC 验收（`--network none` 容器，0 API 费用）：
+    - **`CN-RAG-72`**（54 正 + 18 负）：`top-8` 候选池覆盖 **54/54（100%）**、`Recall@1 0.9630`、`Recall@3 1.0000`、`MRR@5 0.9815`、`NDCG@5 0.9855`（+0.29 pp）、同型号超纲拒答 **`37.5%` (3/8)** 与原版 6 位小数逐位一致；精排单次均值 **`4,978.9 ms`**（较 `v1.6.0` `top-16` `24.1 s` 加速约 **4.8×**，较 `top-8` 原基线 `11.98 s` 加速 **2.4×**；显式 `RETAIL_QWEN_THREADS=24` 实测 `3.85 s`），峰值 RSS **`3,853.9 MiB`**（低于原基线 `3,854.7 MiB`）。
+    - **`CN-RAG-30-ZERO`**（30 题零重合口语）：`top-8` 候选池覆盖 **30/30（100%）**、`Recall@1 0.9333`（28/30，较 `v1.6.0` `top-16` 的 `0.9000` 反而 **+3.33 pp**）、`Recall@3 0.9667`、`Recall@5 1.0000`、`MRR@5 0.9511`、`NDCG@5 0.9303`、`τ=0.50` 零衰减；精排单次均值 **`4,998.3 ms`**。完整数据见 [CN_RAG_ABLATION_RESULTS.md](../evaluation/CN_RAG_ABLATION_RESULTS.md#6-v170-生产-top-8-双通道保底融合与-qwen3-reranker-06b-本地-cpu-无损加速实测0-api-费用)。
+- **0 费用离线安全对抗套件与架构主链路导览**：
+  - 新增资产无关对抗套件 [test_security_adversarial.py](../tests/test_security_adversarial.py)（**23 项**，已纳入 `.github/workflows/offline.yml`），覆盖写前确认绕过、跨账号越权与身份伪造、未执行/到账/证据 ID 编造发布拦截、以及 RAG 跨型号逃逸与 `original_query` 锚定；同步更新 [TOOL_SECURITY.md](TOOL_SECURITY.md) 与 [ARCHITECTURE.md](ARCHITECTURE.md)（新增 5 分钟主链路导览表并清理历史 `api/main.py` 失效链接）。
+  - WSL Python 3.12 回归：Offline CI 全部 21 个模块 + `tests/test_cn_retail_20.py` + `tests/test_web_console.py` **`624 passed, 7 skipped, 0 failed`**；`tests/test_retail_confirmation.py` **`81 passed, 0 failed`**；前端 `tsc --noEmit` + Vite 生产构建通过。
+
 ## `v1.6.0` 测试卫生清理、控界拆分与零词面重合 RAG 压测（全程 0 API 费用）
 
 本轮围绕离线测试基线净化、无接口变化的控界模块拆分、以及零词面重合口语 RAG 压测消融完成交付（0 付费 LLM 调用）：
