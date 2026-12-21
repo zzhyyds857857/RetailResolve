@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -20,10 +19,10 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -33,7 +32,7 @@ from anyio import CancelScope  # noqa: E402
 from fastapi import Request, APIRouter, Depends, FastAPI, HTTPException, Response  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field  # noqa: E402
+from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
 from agents.runtime_profiles import ProfileError, resolve_product_profile
 from agents.runtime_resources import PublicRetailResources
@@ -47,9 +46,33 @@ from api.web_runtime_recovery import restore_config, safe_anchor
 from api.web_session_registry import RecoveryRegistration, SessionAccess, WebSessionRegistry
 from api.web_turn_evidence import EvidenceError, GraphEvidence, certify_writes, digest, read_graph
 from api.web_session_storage import (
-    initialize_checkpoint, initialize_ledger, open_business_readonly, read_formal_history, recipe_fingerprint,
+    initialize_checkpoint, initialize_ledger, read_formal_history, recipe_fingerprint,
 )
-from api.web_security import CUSTOMER_FIELDS, project_business, project_event, public_knowledge_catalog
+from api.web_replay_loader import (
+    PUBLIC_REPLAYS,
+    ReplayMetadata,
+    ReplayUsage,
+    builtin_replay_path,
+    builtin_replays,
+    replay_item as _replay_item,
+)
+from api.web_snapshots import (
+    _DIFF_IGNORE,
+    _STATE_KEYS,
+    _connect_ro,
+    _decode_row,
+    _flatten,
+    _payloads,
+    _search_business,
+    bound_user,
+    diff_snapshots,
+    field_diff,
+    filter_business,
+    read_business,
+    read_customer_operations,
+    read_state,
+)
+from api.web_security import CUSTOMER_FIELDS, project_event, public_knowledge_catalog
 from core.retail_web_attempt import WebAttempt, current_attempt
 from monitor import live_events  # noqa: E402
 
@@ -139,153 +162,7 @@ def graph_spec(mode: str) -> Dict[str, Any]:
             "edges": [{"source": s, "target": t, "label": label} for s, t, label in edges]}
 
 
-# ---------------------------------------------------------------- 数据库快照
-
-_STATE_KEYS: Dict[str, Callable[[Dict[str, Any]], str]] = {
-    "sessions": lambda r: "session",
-    "pending_actions": lambda r: str(r["op_id"]),
-    "confirmation_decisions": lambda r: f"turn {r['turn']} · {r['op_id']}",
-    "request_plan": lambda r: "plan",
-    "task_facts": lambda r: "facts",
-    "context_state": lambda r: "context",
-    "retail_events": lambda r: str(r["event_id"]),
-}
-# 每轮必变、对理解无帮助的字段不进入差异。
-_DIFF_IGNORE = {"updated_at"}
-
-
-def _connect_ro(path: Path, existing: ExistingDatabase | None = None) -> sqlite3.Connection:
-    if existing is not None:
-        return open_business_readonly(existing)
-    connection = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
-    connection.row_factory = sqlite3.Row
-    return connection
-
-
-def _decode_row(row: sqlite3.Row) -> Dict[str, Any]:
-    out: Dict[str, Any] = {}
-    for key in row.keys():
-        if key in ("client_user_id", "conv_id"):
-            continue
-        value = row[key]
-        if isinstance(value, str) and (key.endswith("_json") or key == "payload"):
-            try:
-                value = json.loads(value)
-            except json.JSONDecodeError:
-                pass
-            key = key[:-5] if key.endswith("_json") else key
-        out[key] = value
-    return out
-
-
-def _payloads(connection: sqlite3.Connection, sql: str, args: Iterable[Any]) -> List[Dict[str, Any]]:
-    return [json.loads(row[0]) for row in connection.execute(sql, tuple(args)).fetchall()]
-
-
-def read_business(path: Path, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
-    result: Dict[str, Dict[str, Any]] = {"users": {}, "orders": {}, "products": {}}
-    if not customer_id:
-        return result
-    with closing(_connect_ro(path, existing)) as connection:
-        for user in _payloads(connection, "SELECT payload FROM users WHERE user_id=?", [customer_id]):
-            result["users"][user["user_id"]] = project_business("users", user)
-        orders = _payloads(connection, "SELECT payload FROM orders WHERE user_id=?", [customer_id])
-        for order in orders:
-            result["orders"][order["order_id"]] = project_business("orders", order)
-        product_ids = sorted({str(item["product_id"]) for order in orders for item in order.get("items", ())})
-        if product_ids:
-            marks = ",".join("?" for _ in product_ids)
-            products = _payloads(connection, f"SELECT payload FROM products WHERE product_id IN ({marks})", product_ids)
-            for product in products:
-                result["products"][product["product_id"]] = project_business("products", product)
-    return result
-
-
-def read_customer_operations(path: Path, actor: str, conv_id: str, customer_id: Optional[str], *, existing: ExistingDatabase | None = None) -> dict:
-    if not customer_id:
-        return {}
-    with closing(_connect_ro(path, existing)) as connection:
-        rows = connection.execute(
-            "SELECT p.op_id, p.kind, p.order_id, p.status, p.amount_cents, p.note"
-            " FROM pending_actions p WHERE p.client_user_id=? AND p.conv_id=? AND p.retail_user_id=?"
-            " AND p.displayed_turn IS NOT NULL AND (p.order_id IS NULL OR EXISTS ("
-            " SELECT 1 FROM orders o WHERE o.order_id=p.order_id AND o.user_id=p.retail_user_id))",
-            (actor, conv_id, customer_id),
-        ).fetchall()
-    return {row["op_id"]: {
-        "op_id": row["op_id"], "kind": row["kind"], "order_id": row["order_id"],
-        "target_key": row["order_id"] or "account_address",
-        "status": "withdrawn" if row["note"] == "cancelled: user_withdrawal" else row["status"],
-        "amount": None if row["amount_cents"] is None else row["amount_cents"] / 100,
-    } for row in rows}
-
-
-def read_state(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Dict[str, Dict[str, Any]]:
-    """本会话的内部状态表（待确认动作、确认判定、请求清单、事实、上下文、业务事件）。"""
-    result: Dict[str, Dict[str, Any]] = {}
-    with closing(_connect_ro(path, existing)) as connection:
-        for table, key_of in _STATE_KEYS.items():
-            rows = connection.execute(
-                f"SELECT * FROM {table} WHERE client_user_id=? AND conv_id=?", (client_id, conv_id)).fetchall()
-            result[table] = {key_of(row): _decode_row(row) for row in rows}
-    return result
-
-
-def bound_user(path: Path, client_id: str, conv_id: str, *, existing: ExistingDatabase | None = None) -> Optional[str]:
-    with closing(_connect_ro(path, existing)) as connection:
-        row = connection.execute("SELECT retail_user_id FROM sessions WHERE client_user_id=? AND conv_id=?",
-                                 (client_id, conv_id)).fetchone()
-    return row[0] if row and row[0] else None
-
-
-def _flatten(value: Any, prefix: str = "") -> Dict[str, Any]:
-    if isinstance(value, dict) and value:
-        out: Dict[str, Any] = {}
-        for key, item in value.items():
-            if key in _DIFF_IGNORE:
-                continue
-            out.update(_flatten(item, f"{prefix}.{key}" if prefix else str(key)))
-        return out
-    if isinstance(value, list) and value:
-        out = {}
-        for index, item in enumerate(value):
-            out.update(_flatten(item, f"{prefix}[{index}]"))
-        return out
-    return {prefix: value}
-
-
-def field_diff(before: Any, after: Any) -> List[Dict[str, Any]]:
-    old, new = _flatten(before), _flatten(after)
-    return [{"path": path, "before": old.get(path), "after": new.get(path)}
-            for path in sorted(set(old) | set(new)) if old.get(path) != new.get(path)]
-
-
-def diff_snapshots(previous: Dict[str, Any], current: Dict[str, Any],
-                   baseline: Callable[[str, str], Optional[Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """业务实体新进入视图时与种子库比较（τ 工具不新建业务行），状态表按增删改比较。"""
-    changes: List[Dict[str, Any]] = []
-    for group in ("business", "state"):
-        old_group, new_group = previous.get(group) or {}, current.get(group) or {}
-        for table in sorted(set(old_group) | set(new_group)):
-            old_rows, new_rows = old_group.get(table) or {}, new_group.get(table) or {}
-            for key in sorted(set(old_rows) | set(new_rows), key=str):
-                before, after = old_rows.get(key), new_rows.get(key)
-                if group == "business":
-                    if after is None:
-                        continue  # 离开视图不是数据变化
-                    if before is None:
-                        before = baseline(table, key)
-                        if before is None:
-                            continue
-                elif before is None or after is None:
-                    changes.append({"group": group, "table": table, "key": key,
-                                    "op": "added" if before is None else "removed"})
-                    continue
-                fields = field_diff(before, after)
-                if fields:
-                    changes.append({"group": group, "table": table, "key": key, "op": "changed",
-                                    "fields": fields})
-    return changes
+# ---------------------------------------------------------------- 数据库快照（核心实现已迁至 api.web_snapshots，此处保留顶层 re-export）
 
 
 def asset_paths() -> tuple:
@@ -986,165 +863,12 @@ class TurnInput(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _search_business(path: Path, query: str, customer_id: Optional[str],
-                     existing: ExistingDatabase | None = None) -> Dict[str, Any]:
-    return filter_business(read_business(path, customer_id, existing=existing), query)
-
-
-def filter_business(snapshot, query):
-    term = query.casefold()
-    return {
-        "counts": {table: len(rows) for table, rows in snapshot.items()},
-        **{table: [row for key, row in rows.items()
-                   if term in key.casefold() or any(term in str(value).casefold() for value in row.values())][:30]
-           for table, rows in snapshot.items()},
-    }
-
-
-class ReplayUsage(BaseModel):
-    input_tokens: int = Field(ge=0)
-    cache_read_input_tokens: int = Field(ge=0)
-    cache_creation_input_tokens: int = Field(ge=0)
-    output_tokens: int = Field(ge=0)
-
-
-class ReplayMetadata(BaseModel):
-    provider: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
-    model: str = Field(min_length=1, max_length=128)
-    recorded_at: AwareDatetime
-    git_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
-    mode: Literal["single", "multi"]
-    status: Literal["success", "failure"]
-    model_calls: int = Field(gt=0)
-    cost_cny: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    capture: Optional[Literal["evaluation_trace"]] = None
-    scenario: Optional[Literal["S12", "H09", "R1", "K4"]] = None
-    usage: Optional[ReplayUsage] = None
-    evidence_index_sha256: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-
-
-def _replay_item(path: Path, source: str) -> Optional[Dict[str, Any]]:
-    model_calls = set()
-    provider_calls = set()
-    response_models = set()
-    requested_models = set()
-    session = {}
-    turns = set()
-    outcomes = {}
-    evaluated_turns = {}
-    cost = None
-    metadata = None
-    manifest = path.with_suffix(".meta.json")
-    if manifest.is_file():
-        try:
-            metadata = ReplayMetadata.model_validate_json(manifest.read_bytes())
-        except (OSError, ValueError):
-            pass
-
-    digest = hashlib.sha256() if metadata else None
-    try:
-        with path.open("rb") as handle:
-            for line in handle:
-                if digest is not None:
-                    digest.update(line)
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                if not isinstance(event, dict):
-                    return None
-                event_type = event.get("type")
-                if event_type == "session":
-                    session = event
-                elif event_type == "turn_start":
-                    turns.add(event.get("turn"))
-                elif event_type in {"turn_end", "turn_error"}:
-                    outcomes[event.get("turn")] = event_type == "turn_end" and event.get("success") is True
-                    if "session_cost_cny" in event:
-                        cost = event["session_cost_cny"]
-                    if event.get("evaluation") is not None:
-                        evaluated_turns[event.get("turn")] = event["evaluation"]
-                elif event.get("kind") == "model":
-                    data = event.get("data") or {}
-                    if event_type == "start":
-                        model_calls.add(event["id"])
-                        if data.get("model"):
-                            requested_models.add(data["model"])
-                    if event_type == "end" and event.get("status") == "ok" and data.get("response_model"):
-                        provider_calls.add(event["id"])
-                        response_models.add(data["response_model"])
-        modified = path.stat().st_mtime
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
-
-    if not session or not turns:
-        return None
-    item = {
-        "source": source, "name": path.stem if source == "builtin" else path.parent.name,
-        "turns": len(turns), "modified": modified, "mode": session.get("mode"),
-    }
-    if metadata and metadata.capture == "evaluation_trace":
-        if (source != "builtin" or digest.hexdigest() != metadata.sha256
-                or session.get("capture") != metadata.capture
-                or metadata.scenario is None or metadata.usage is None
-                or metadata.evidence_index_sha256 is None or metadata.mode != item["mode"]
-                or cost != metadata.cost_cny or turns != outcomes.keys()
-                or turns != evaluated_turns.keys() or model_calls
-                or (metadata.status == "success" and not all(outcomes.values()))):
-            return None
-        totals = {key: 0 for key in ReplayUsage.model_fields}
-        requests = 0
-        try:
-            for recorded in evaluated_turns.values():
-                count = recorded["model_requests"]
-                if type(count) is not int or count < 0:
-                    return None
-                requests += count
-                for key, number in ReplayUsage.model_validate(recorded["usage"], strict=True).model_dump().items():
-                    totals[key] += number
-        except (TypeError, KeyError, ValueError):
-            return None
-        if requests != metadata.model_calls or totals != metadata.usage.model_dump():
-            return None
-        item.update(origin="real", metadata=metadata.model_dump(mode="json", exclude_none=True))
-    elif requested_models == {"scripted-zh-demo"}:
-        item["origin"] = "scripted"
-    elif (metadata and digest.hexdigest() == metadata.sha256
-          and metadata.mode == item["mode"] and provider_calls and provider_calls <= model_calls
-          and response_models == {metadata.model} and metadata.model_calls == len(model_calls)
-          and metadata.cost_cny == cost and turns == outcomes.keys()
-          and (metadata.status != "success" or all(outcomes.values()))):
-        item.update(origin="real", metadata=metadata.model_dump(mode="json", exclude_none=True))
-    return item
-
-
-PUBLIC_REPLAYS = frozenset({
-    "00-cancel-order-zh", "01-cancel-order", "02-return-item", "03-exchange-item",
-    "04-update-address", "05-cancel-order-single-agent", "06-real-cancel-order-zh",
-    "07-p5c-s12-multi", "08-p5c-h09-policy",
-    "09-v120-r1-airpods-return", "10-v120-k4-hybrid-rag",
-})
-
-
 def _builtin_replay_path(name: str) -> Path:
-    if name not in PUBLIC_REPLAYS:
-        raise HTTPException(404, "replay not found")
-    path = BUILTIN_REPLAYS / f"{name}.jsonl"
-    if path.resolve().parent != BUILTIN_REPLAYS.resolve() or path.is_symlink() or not path.is_file():
-        raise HTTPException(404, "replay not found")
-    return path
+    return builtin_replay_path(name, builtin_dir=BUILTIN_REPLAYS, public_replays=PUBLIC_REPLAYS)
 
 
 def _builtin_replays() -> List[Dict[str, Any]]:
-    items = []
-    for name in sorted(PUBLIC_REPLAYS):
-        try:
-            path = _builtin_replay_path(name)
-        except HTTPException:
-            continue
-        if item := _replay_item(path, "builtin"):
-            items.append(item)
-    return items
+    return builtin_replays(builtin_dir=BUILTIN_REPLAYS, public_replays=PUBLIC_REPLAYS)
 
 
 def build_router(manager: SessionManager, *, postgres=False, registry_factory=WebSessionRegistry) -> APIRouter:

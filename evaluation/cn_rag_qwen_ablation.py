@@ -25,15 +25,18 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any
 
-from mcp_tools.hybrid_retrieval import BM25Index, CANDIDATE_K, reciprocal_rank_fusion
+from mcp_tools.hybrid_retrieval import BM25Index, CANDIDATE_K, reciprocal_rank_fusion, tokenize
 from mcp_tools.model_knowledge import CORPUS_ID, MODELS, ROWS, applicable_rows, detect_single_model
 
 BENCHMARK_DIR = Path(__file__).resolve().parent / "cn_rag_eval"
 QUERIES_PATH = BENCHMARK_DIR / "queries.jsonl"
 MANIFEST_PATH = BENCHMARK_DIR / "manifest.json"
+ZERO_OVERLAP_QUERIES_PATH = BENCHMARK_DIR / "queries_zero_overlap.jsonl"
+ZERO_OVERLAP_MANIFEST_PATH = BENCHMARK_DIR / "manifest_zero_overlap.json"
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -46,7 +49,8 @@ def load_cn_rag_benchmark(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     raw_queries = queries_path.read_bytes()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    expected_sha = manifest["files"]["queries.jsonl"]["sha256"]
+    file_entry = manifest["files"].get(queries_path.name) or next(iter(manifest["files"].values()))
+    expected_sha = file_entry["sha256"]
     actual_sha = _sha256_bytes(raw_queries)
     if actual_sha != expected_sha:
         raise ValueError(f"CN-RAG benchmark hash mismatch: {actual_sha} != {expected_sha}")
@@ -54,6 +58,45 @@ def load_cn_rag_benchmark(
     if len(queries) != manifest["query_count"]:
         raise ValueError(f"CN-RAG query count mismatch: {len(queries)} != {manifest['query_count']}")
     return queries, manifest
+
+
+def compute_lexical_overlap_summary(
+    queries: list[dict[str, Any]],
+    rows: list[dict[str, Any]] = ROWS,
+) -> dict[str, Any]:
+    """Measure non-model Chinese bigram/token overlap between positive queries and gold docs."""
+    row_by_id = {r["evidence_id"]: r for r in rows}
+    positives = [q for q in queries if q.get("gold_ids")]
+    ts_rates: list[float] = []
+    full_rates: list[float] = []
+    zero_ts_count = 0
+    zero_full_count = 0
+    for q in positives:
+        gold = row_by_id[q["gold_ids"][0]]
+        model_toks = set(tokenize(q["model"]))
+        q_toks = set(tokenize(q["query"])) - model_toks
+        m = re.search(r"【口语症状】([^【]+)", gold["content"])
+        sym = m.group(1) if m else ""
+        ts_toks = (set(tokenize(gold["title"])) | set(tokenize(sym))) - model_toks
+        full_toks = (set(tokenize(gold["title"])) | set(tokenize(gold["content"]))) - model_toks
+        ts_rate = len(q_toks & ts_toks) / max(len(q_toks), 1)
+        full_rate = len(q_toks & full_toks) / max(len(q_toks), 1)
+        ts_rates.append(ts_rate)
+        full_rates.append(full_rate)
+        if ts_rate == 0.0:
+            zero_ts_count += 1
+        if full_rate == 0.0:
+            zero_full_count += 1
+    n = max(len(positives), 1)
+    return {
+        "positive_count": len(positives),
+        "avg_title_symptom_bigram_overlap": round(sum(ts_rates) / n, 4),
+        "max_title_symptom_bigram_overlap": round(max(ts_rates), 4) if ts_rates else 0.0,
+        "zero_title_symptom_overlap_count": zero_ts_count,
+        "avg_full_doc_bigram_overlap": round(sum(full_rates) / n, 4),
+        "max_full_doc_bigram_overlap": round(max(full_rates), 4) if full_rates else 0.0,
+        "zero_full_doc_overlap_count": zero_full_count,
+    }
 
 
 def _ndcg_at_k(ranked_ids: list[str], gold: set[str], acceptable: set[str], k: int) -> float:
@@ -168,12 +211,15 @@ def run_qwen_ablation(
     rerank_threshold: float | None = None,
     top_k: int = 5,
     mode_filter: str | None = None,
+    queries_path: Path = QUERIES_PATH,
+    manifest_path: Path = MANIFEST_PATH,
 ) -> dict[str, Any]:
     """Run all 4 retrieval modes using real local Qwen3-Embedding-0.6B & Qwen3-Reranker-0.6B."""
     from mcp_tools.qwen_embedding import QwenEmbeddingFunction
     from mcp_tools.qwen_reranker import QwenReranker
 
-    queries, manifest = load_cn_rag_benchmark()
+    queries, manifest = load_cn_rag_benchmark(queries_path, manifest_path)
+    overlap_summary = compute_lexical_overlap_summary(queries, ROWS)
     bm25 = BM25Index(ROWS)
     row_by_id = {r["evidence_id"]: r for r in ROWS}
 
@@ -316,9 +362,10 @@ def run_qwen_ablation(
                         "top1_hit": hits,
                     })
 
+        file_entry = manifest["files"].get(queries_path.name) or next(iter(manifest["files"].values()))
         return {
             "benchmark_id": manifest["benchmark_id"],
-            "benchmark_sha256": manifest["files"]["queries.jsonl"]["sha256"],
+            "benchmark_sha256": file_entry["sha256"],
             "corpus_id": CORPUS_ID,
             "corpus_rows": len(ROWS),
             "models": list(MODELS),
@@ -328,6 +375,7 @@ def run_qwen_ablation(
             "embedding_model": "Qwen/Qwen3-Embedding-0.6B",
             "reranker_model": "Qwen/Qwen3-Reranker-0.6B",
             "api_cost_cny": 0.0,
+            "lexical_overlap_summary": overlap_summary,
             "results_raw_ranking": results,
             "reranker_threshold_sweep": threshold_sweep,
             "rerank_score_distribution": rerank_score_log,
@@ -344,6 +392,8 @@ def main() -> None:
     parser.add_argument("--model-dir", default=os.getenv("RETAIL_QWEN_MODEL_DIR", "/models/qwen"))
     parser.add_argument("--rerank-top-n", type=int, default=16)
     parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--queries", default=str(QUERIES_PATH))
+    parser.add_argument("--manifest", default=str(MANIFEST_PATH))
     parser.add_argument("--output", default="")
     args = parser.parse_args()
 
@@ -352,6 +402,8 @@ def main() -> None:
         model_dir=Path(args.model_dir),
         rerank_top_n=args.rerank_top_n,
         top_k=args.top_k,
+        queries_path=Path(args.queries),
+        manifest_path=Path(args.manifest),
     )
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:

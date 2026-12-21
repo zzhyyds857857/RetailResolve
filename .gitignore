@@ -267,6 +267,8 @@ logs/
 /evaluation/cn_rag_eval/*
 !/evaluation/cn_rag_eval/queries.jsonl
 !/evaluation/cn_rag_eval/manifest.json
+!/evaluation/cn_rag_eval/queries_zero_overlap.jsonl
+!/evaluation/cn_rag_eval/manifest_zero_overlap.json
 !/tests/test_cn_retail_20.py
 !/knowledge/cny/
 !/deploy/

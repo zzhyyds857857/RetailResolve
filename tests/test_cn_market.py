@@ -263,6 +263,21 @@ def test_rr_cn_k2_corpus_integrity_and_offline_bm25_rrf_disambiguation():
     queries, manifest = load_cn_rag_benchmark()
     assert manifest["benchmark_id"] == "CN-RAG-72" and len(queries) == 72
 
+    # Frozen CN-RAG-30-ZERO zero-overlap stress manifest & programmatic lexical overlap check
+    from evaluation.cn_rag_qwen_ablation import (
+        ZERO_OVERLAP_MANIFEST_PATH,
+        ZERO_OVERLAP_QUERIES_PATH,
+        compute_lexical_overlap_summary,
+    )
+
+    zero_queries, zero_manifest = load_cn_rag_benchmark(ZERO_OVERLAP_QUERIES_PATH, ZERO_OVERLAP_MANIFEST_PATH)
+    assert zero_manifest["benchmark_id"] == "CN-RAG-30-ZERO" and len(zero_queries) == 30
+    zero_overlap = compute_lexical_overlap_summary(zero_queries, ROWS)
+    assert zero_overlap["zero_title_symptom_overlap_count"] == 30
+    assert zero_overlap["avg_title_symptom_bigram_overlap"] == 0.0
+    assert zero_overlap["avg_full_doc_bigram_overlap"] < 0.05
+    assert zero_overlap == zero_manifest["lexical_overlap"]
+
     # Model-only coarse filtering exposes all 32 candidates of the matched model (no fault-keyword pruning)
     positives = [
         ("我的 AirPods4 蓝牙连不上，麻烦帮我排查下", "AirPods 4", {"RRCN.K1.M0F0S0", "RRCN.K1.M0F0S1", "RRCN.K1.M0F0S2"}),

@@ -1134,49 +1134,6 @@ def test_on_demand_skill_gate_does_not_grant_execution_authority(
     asyncio.run(run())
 
 
-def _use_product_defaults(monkeypatch):
-    for name in ("RETAIL_RUNTIME_PROFILE", "RETAIL_WORKFLOW_MODE", "RETAIL_CONTEXT_MODE",
-                 "RETAIL_SKILL_MODE", "RETAIL_REQUEST_PLAN", "RETAIL_PUBLISH_REVISION"):
-        monkeypatch.delenv(name, raising=False)
-
-
-def test_api_defaults_to_retail_multi(cancellation_runtime, monkeypatch, authorize_http):
-    from fastapi.testclient import TestClient
-
-    from api import main as api_main
-
-    _, model, _, email = cancellation_runtime
-    for key in ("RETAIL_MODE", "RETAIL_AGENT_MODE", "RETAIL_WORKFLOW_MODE",
-                "RETAIL_CONTEXT_MODE", "RETAIL_SKILL_MODE", "RETAIL_REQUEST_PLAN",
-                "RETAIL_PUBLISH_REVISION"):
-        monkeypatch.delenv(key, raising=False)
-
-    with TestClient(api_main.app) as client:
-        seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
-        customer = next(key for key, row in seed["users"].items() if row["email"] == email)
-        authorize_http(client, api_main.app, customer)
-        assert client.get("/health").json() == {"status": "ok"}
-        runtime = api_main._retail_runtime
-        assert runtime.config.agent_mode == "multi"
-        assert runtime.config.workflow_mode == "langgraph"
-        assert runtime.config.context_mode == "compiled"
-        assert runtime.service.skill_library is not None
-        assert runtime.service.plan_client is not None
-        assert runtime.config.publish_revision
-        model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
-        response = client.post("/chat", json={"message": f"My email is {email}."})
-        assert response.status_code == 200
-        chat = response.json()
-        assert chat["intent_group"] == "retail"
-        assert "find_user_id_by_email" in chat["tools_used"]
-        assert client.get(f"/trace/tool/{chat['request_id']}").json()["found"]
-        assert client.get("/monitor").status_code == 200
-        assert client.get("/trace/tools").json()["items"]
-        assert client.get("/metrics").status_code == 200
-        for path in ("/eval/run", "/knowledge/add", "/knowledge/upload"):
-            assert client.post(path).status_code == 404
-
-
 def test_authenticated_customer_grants_are_enforced_over_stdio_mcp(cancellation_runtime):
     from agents.agent_orchestrator import Request
 
@@ -1219,132 +1176,66 @@ def test_authenticated_customer_grants_are_enforced_over_stdio_mcp(cancellation_
     asyncio.run(run())
 
 
-def test_cli_defaults_to_retail_multi(cancellation_runtime, monkeypatch, capsys):
-    from api import main as api_main
-
-    _use_product_defaults(monkeypatch)
-
-    _, model, _, email = cancellation_runtime
-    monkeypatch.delenv("RETAIL_MODE", raising=False)
-    monkeypatch.delenv("RETAIL_AGENT_MODE", raising=False)
-    typed = iter((f"My email is {email}.", "quit"))
-    monkeypatch.setattr("builtins.input", lambda _: next(typed))
-    model.tool_name, model.tool = "find_user_id_by_email", {"email": email}
-    asyncio.run(api_main._cli())
-    output = capsys.readouterr().out
-    assert "multi" in output
-    assert "RetailResolve [retail:" in output and model.reply in output
-    assert model.tool is None
-
-
 @pytest.mark.parametrize("setting", ["false", "0", "off", "no", "unexpected"])
 def test_retired_retail_mode_fails_before_entrypoint_initializes(monkeypatch, setting):
-    from fastapi.testclient import TestClient
-
-    from api import main as api_main
+    from agents.retail_runtime import RetailRuntimeConfig, validate_retail_mode
 
     monkeypatch.setenv("RETAIL_MODE", setting)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     migration = "RETAIL_AGENT_MODE=single"
     with pytest.raises(RuntimeError, match=migration):
-        with TestClient(api_main.app):
-            pytest.fail("The retired mode reached application startup")
+        validate_retail_mode()
     with pytest.raises(RuntimeError, match=migration):
-        asyncio.run(api_main._cli())
+        RetailRuntimeConfig.from_env()
 
 
 @pytest.mark.parametrize("mode", ["single", "multi"])
-def test_retail_skills_api_matches_live_on_demand_library(cancellation_runtime, monkeypatch, mode, authorize_http):
-    from fastapi.testclient import TestClient
-
+def test_retail_on_demand_skill_library_and_role_isolation(cancellation_runtime, monkeypatch, mode):
     from agents.agent_orchestrator import AgentType, Request
     from agents.retail_tools import RETAIL_PUBLIC_PRODUCT_TOOLS, RETAIL_READ_ONLY_TOOLS, RETAIL_WRITE_TOOLS
-    from api import main as api_main
 
-    _use_product_defaults(monkeypatch)
-
-    _, model, _, _ = cancellation_runtime
+    build, model, _, _ = cancellation_runtime
     monkeypatch.setenv("RETAIL_MODE", "true")
-    monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
     monkeypatch.setenv("RETAIL_SKILL_MODE", "on_demand")
 
-    with TestClient(api_main.app) as client:
-        authorize_http(client, api_main.app)
-        response = client.get("/skills")
-        assert response.status_code == 200
-        catalog = response.json()
-        assert catalog["mode"] == "on_demand"
-        assert catalog["count"] == len(catalog["skills"]) == 5
-        runtime = api_main._retail_runtime
-        assert catalog == runtime.service.skill_library.summary()
-        assert "## Action skills" in runtime.service.skill_library.base_policy()
-        assert runtime.service.skill_library.tool_spec().description.startswith("Load an action skill")
-        if mode == "multi":
-            orchestrator = runtime.agent.orchestrator
-            technical = orchestrator._best_agent(AgentType.TECHNICAL)
-            billing = orchestrator._best_agent(AgentType.BILLING)
-            req = Request("咨询订单退款、发票订阅及接口 401 错误。", "client", "conv", retail_primary="billing")
-            for role in (orchestrator._best_agent(AgentType.GENERAL), billing, technical):
-                prompt = role._build_system_prompt(req)
-                assert not any(name in prompt for name in (
-                    "通用客服接待规范", "账单退款处理规范", "技术支持处理规范",
-                ))
-            assert set(technical._tools_for_request(req)) == {*RETAIL_PUBLIC_PRODUCT_TOOLS, "load_skill"}
-            assert set(RETAIL_WRITE_TOOLS) <= set(billing._tools_for_request(req))
-            req.retail_primary = "general"
-            assert set(billing._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
-
-        skill = next(item for item in catalog["skills"] if item["name"] == "cancel_pending_order")
-        assert set(skill) == {"name", "description", "tools"}
-        assert "cancel_pending_order" in skill["tools"]
-
-        model.tool_name, model.tool = "load_skill", {"name": skill["name"]}
-        chat = client.post("/chat", json={"message": "Explain how cancellation works."})
-        assert chat.status_code == 200
-        traces = client.get("/trace/tool/" + chat.json()["request_id"]).json()["trace"]["tool_traces"]
-        assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in traces)
-
-
-
-@pytest.mark.parametrize("mode", ["single", "multi"])
-def test_retail_inline_catalog_matches_the_agent_prompt(cancellation_runtime, monkeypatch, mode):
-    from agents.agent_orchestrator import Request
-    from api import main as api_main
-
-    monkeypatch.setenv("RETAIL_MODE", "true")
-    monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
-    monkeypatch.setenv("RETAIL_SKILL_MODE", "inline")
-
-    build, _, _, _ = cancellation_runtime
-
-    async def check():
+    async def run():
         runtime = build(mode)
-        monkeypatch.setattr(api_main, "_retail_runtime", runtime)
+        await runtime.start()
         try:
-            await runtime.start()
-            catalog = await api_main.skills_summary()
-            assert catalog["mode"] == "inline" and catalog["errors"] == []
-            assert api_main._retail_runtime.service.skill_library is None
+            library = runtime.service.skill_library
+            assert library is not None
+            catalog = library.summary()
+            assert catalog["mode"] == "on_demand"
+            assert catalog["count"] == len(catalog["skills"]) == 5
+            assert "## Action skills" in library.base_policy()
+            assert library.tool_spec().description.startswith("Load an action skill")
             if mode == "multi":
-                assert catalog["count"] == 0 and catalog["skills"] == []
-                return
+                orchestrator = runtime.agent.orchestrator
+                technical = orchestrator._best_agent(AgentType.TECHNICAL)
+                billing = orchestrator._best_agent(AgentType.BILLING)
+                req = Request("咨询订单退款、发票订阅及接口 401 错误。", "client", "conv", retail_primary="billing")
+                for role in (orchestrator._best_agent(AgentType.GENERAL), billing, technical):
+                    prompt = role._build_system_prompt(req)
+                    assert not any(name in prompt for name in (
+                        "通用客服接待规范", "账单退款处理规范", "技术支持处理规范",
+                    ))
+                assert set(technical._tools_for_request(req)) == {*RETAIL_PUBLIC_PRODUCT_TOOLS, "load_skill"}
+                assert set(RETAIL_WRITE_TOOLS) <= set(billing._tools_for_request(req))
+                req.retail_primary = "general"
+                assert set(billing._tools_for_request(req)) == {*RETAIL_READ_ONLY_TOOLS, "load_skill"}
 
-            assert catalog["count"] == 1
-            name = catalog["skills"][0]["name"]
-            agent = api_main._retail_runtime.agent
-            req = Request("\u8ba2\u5355\u9000\u6b3e Invoice subscription API 500", "client", "conv")
-            prompt = agent._build_system_prompt(req)
-            assert name in prompt
-            assert "## Cancel pending order" in prompt and "## Exchange delivered order" in prompt
-            manager = api_main._retail_runtime.skill_manager
-            assert {skill.name for skill in manager.skills} == {name}
-            assert "load_skill" not in agent.get_tools()
-            assert await api_main.reload_skills() == catalog
+            skill = next(item for item in catalog["skills"] if item["name"] == "cancel_pending_order")
+            assert set(skill) == {"name", "description", "tools"}
+            assert "cancel_pending_order" in skill["tools"]
 
+            model.tool_name, model.tool = "load_skill", {"name": skill["name"]}
+            result = await runtime.service.handle_turn("Explain how cancellation works.", "client", "conv")
+            assert result.success
+            assert any(row["tool_name"] == "load_skill" and row["result_success"] for row in result.tool_traces)
         finally:
             await runtime.close()
 
-    asyncio.run(check())
+    asyncio.run(run())
 
 
 def test_pending_order_modification_policy_over_real_mcp(cancellation_runtime, monkeypatch):
@@ -1795,57 +1686,54 @@ def test_single_agent_prompt_matches_registered_tools(cancellation_runtime, monk
     asyncio.run(run())
 
 
-def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime, monkeypatch, authorize_http):
-    from fastapi.testclient import TestClient
+def test_retail_prometheus_metrics_record_real_turns_and_mcp_calls(cancellation_runtime):
+    from prometheus_client import generate_latest
     from prometheus_client.parser import text_string_to_metric_families
 
-    from api import main as api_main
+    build, model, _, email = cancellation_runtime
 
-    _use_product_defaults(monkeypatch)
-
-    _, model, _, email = cancellation_runtime
-    monkeypatch.setenv("RETAIL_MODE", "true")
-    monkeypatch.setenv("RETAIL_AGENT_MODE", "single")
-
-    def samples(client):
-        response = client.get("/metrics")
-        assert response.status_code == 200
+    def samples():
+        payload = generate_latest().decode("utf-8")
         return {
             (sample.name, frozenset(sample.labels.items())): sample.value
-            for family in text_string_to_metric_families(response.text)
+            for family in text_string_to_metric_families(payload)
             for sample in family.samples if sample.name.startswith("retail_agent_")
         }
 
-    with TestClient(api_main.app) as client:
-        seed = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
-        customer = next(key for key, row in seed["users"].items() if row["email"] == email)
-        authorize_http(client, api_main.app, customer)
-        before = samples(client)
-        for address in (email, "missing-account@example.invalid"):
-            model.tool_name, model.tool = "find_user_id_by_email", {"email": address}
-            response = client.post("/chat", json={"message": f"My email is {address}."})
-            assert response.status_code == 200
-        assert api_main._retail_runtime.mcp_client.call_count == 2
+    async def run():
+        runtime = build("single")
+        await runtime.start()
+        try:
+            before = samples()
+            for address in (email, "missing-account@example.invalid"):
+                model.tool_name, model.tool = "find_user_id_by_email", {"email": address}
+                turn = await runtime.service.handle_turn(f"My email is {address}.", "client", "conv")
+                assert turn.success
+            assert runtime.mcp_client.call_count == 2
 
-        model.failure = RuntimeError("scripted model failure")
-        failure = client.post("/chat", json={"message": "Please help."})
-        assert failure.status_code == 200
-        assert "something went wrong" in failure.json()["response"].lower()
+            model.failure = RuntimeError("scripted model failure")
+            failure = await runtime.service.handle_turn("Please help.", "client", "conv")
+            assert not failure.success
+            assert "something went wrong" in failure.response.lower()
 
-        after = samples(client)
+            after = samples()
+        finally:
+            await runtime.close()
 
-    def delta(name, **labels):
-        key = (f"retail_agent_{name}", frozenset({"mode": "single", **labels}.items()))
-        return after[key] - before.get(key, 0)
+        def delta(name, **labels):
+            key = (f"retail_agent_{name}", frozenset({"mode": "single", **labels}.items()))
+            return after[key] - before.get(key, 0)
 
-    assert delta("requests_total") == 3
-    assert delta("request_outcomes_total", result="success") == 2
-    assert delta("request_outcomes_total", result="failure") == 1
-    assert delta("request_duration_seconds_count") == 3
-    assert delta("request_duration_seconds_sum") > 0
-    assert delta("tool_calls_total", tool="find_user_id_by_email", result="success") == 1
-    assert delta("tool_calls_total", tool="find_user_id_by_email", result="failure") == 1
-    assert all({name for name, _ in labels} <= {"mode", "tool", "result", "le"} for _, labels in after)
+        assert delta("requests_total") == 3
+        assert delta("request_outcomes_total", result="success") == 2
+        assert delta("request_outcomes_total", result="failure") == 1
+        assert delta("request_duration_seconds_count") == 3
+        assert delta("request_duration_seconds_sum") > 0
+        assert delta("tool_calls_total", tool="find_user_id_by_email", result="success") == 1
+        assert delta("tool_calls_total", tool="find_user_id_by_email", result="failure") == 1
+        assert all({name for name, _ in labels} <= {"mode", "tool", "result", "le"} for _, labels in after)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("context_mode", ["compiled", "window"])

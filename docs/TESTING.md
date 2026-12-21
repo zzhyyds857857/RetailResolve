@@ -1,5 +1,23 @@
 # 测试、覆盖与证据
 
+## `v1.6.0` 测试卫生清理、控界拆分与零词面重合 RAG 压测（全程 0 API 费用）
+
+本轮围绕离线测试基线净化、无接口变化的控界模块拆分、以及零词面重合口语 RAG 压测消融完成交付（0 付费 LLM 调用）：
+
+- **测试卫生与控界等价拆分**：
+  - 清理 `tests/test_retail_confirmation.py` 中因 `api/main.py` 与 `core/skill_loader.py` 退役残留的 6 处死引用（12 条历史红点）：迁移 `validate_retail_mode`、`on_demand` Skill 与 Multi 角色工具隔离、以及 `monitor/retail_metrics.py` Prometheus 指标 3 组有效回归，删除 3 组已退役入口用例；全量 `tests/test_retail_confirmation.py` 恢复 **`81 passed, 0 failed`**。
+  - 等价拆分 `api/web_console.py`（迁出只读快照/Diff `api/web_snapshots.py` 与内置回放校验加载 `api/web_replay_loader.py`，保留全部顶层符号 re-export 与测试 monkeypatch 语义）及 `agents/retail_agent.py`（迁出 5 个静态中英文 Prompt 常量至 `agents/retail_prompts.py` 并原名 re-export），`api/postgres_web.py` 与既有单测零破坏。
+  - WSL Python 3.12 回归：Offline CI 全部 20 个模块 + `tests/test_cn_retail_20.py` + `tests/test_web_console.py` **`599 passed, 7 skipped, 0 failed`**；前端 `tsc --noEmit` + Vite 生产构建通过。
+- **零词面重合口语压测与 4 组本地 Qwen 消融（`CN-RAG-30-ZERO`，0 API 费用）**：
+  - 新增冻结 30 题压测集（[queries_zero_overlap.jsonl](../evaluation/cn_rag_eval/queries_zero_overlap.jsonl)、[manifest_zero_overlap.json](../evaluation/cn_rag_eval/manifest_zero_overlap.json)），覆盖全部 6 个型号，程序化核验 30/30 题与目标文档 `标题 + 【口语症状】` 二元词面重合率 **`0.00%`**（全文均值 `3.63%`）。
+  - 在一次性 `--network none` 隔离容器内使用真实本地 `Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B` 实跑 4 组消融（`rerank_top_n = 16`）：`BM25 only` R@1 `0.3000` / R@3 `0.4000` / R@5 `0.4667` → `Dense only` `0.6667` / `0.9000` / `0.9667` → `Hybrid (等权 RRF)` `0.4000` / `0.6333` / `0.7667` → **`Hybrid + Qwen3-Reranker-0.6B` R@1 `0.9000`（+60.00 pp vs BM25 / +23.33 pp vs Dense）、R@3 `0.9667`、R@5 `1.0000`、MRR@5 `0.9344`、NDCG@5 `0.9216`**（跨型号泄漏 `0.0%`，`τ = 0.50` 零衰减）。完整逐题分析见 [CN_RAG_ABLATION_RESULTS.md](../evaluation/CN_RAG_ABLATION_RESULTS.md#5-v160-零词面重合口语压测消融cn-rag-30-zero30-题0-api-费用)。
+
+## `v1.5.0` `RR-CN-K2` 扩容、`CN-RAG-72` 消融与 9/9 真模型定点复验（`6ebea27`，批次 `v150-targeted-live-b1/b2`）
+
+- **缺陷修复闭环**：修复 `CN-Retail-20` 暴露的两例互补缺陷——`C16`（Multi 复合句同时包含退货与到账追问时不再被 `external_refund` 裁掉写工具）与 `C11`（Single 对已绑定身份会话不再重复索要邮箱或姓名加邮编），并在 `b1` 实测暴露 `T07` 隐患后完成根因修复（`agents/tools.py` 透传 `original_query=req.message`，`mcp_tools/tool_manager.py` 将 `model_support` 精排与 `τ=0.50` 门禁始终锚定用户原问题，防止宽泛二次查询绕过超纲拦截）。
+- **`RR-CN-K2` 知识库与 `CN-RAG-72` 本地 Qwen 消融（0 API 费用）**：知识库由 66 条扩容至 **192 条**原创结构化中文文档（6 型号 × 32 条，保留全部 66 条 `RRCN.K1.*` ID，新增 126 条 `RRCN.K2.*` 高相似细分专题），去除故障正则硬剪枝改为单型号 32 候选粗过滤。在 `--network none` 容器内以真实本地 `Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B` 跑通 72 题 4 组消融：`Hybrid + Qwen3-Reranker (τ=0.50)` 取得最高 **Recall@1 `0.9630` (52/54)、Recall@3 `1.0000`、MRR@5 `0.9815`、NDCG@5 `0.9826`**、0% 跨型号泄漏、100% 未收录/歧义拒答（10/10）及 37.5% 同型号超纲拦截（3/8，0 误伤正例）。详见 [CN_RAG_ABLATION_RESULTS.md](../evaluation/CN_RAG_ABLATION_RESULTS.md)。
+- **9 题真模型定点端到端复验（一次性隔离 Full 栈，DeepSeek `deepseek-flash`，硬上限 ¥0.50）**：`b1`（`C16` + `C11` + `T01–T07`）8/9 通过并暴露 `T07` 二次宽泛查询隐患，修复后独立批次 `b2` 定点复验 `T07` 通过，实现 **9/9 闭环 PASS**；合计 **80/80 笔结算（`UNKNOWN = 0`）**、保守峰值账本 **¥0.18350536**，详见 [V150_LIVE_VALIDATION.md](../evaluation/V150_LIVE_VALIDATION.md)。**仅 9 题定点复验，不代表大规模线上统计准确率（仍为 `NOT_MEASURED`）**。
+
 ## `v1.3.0` 工程打磨与 5 场景定向真实模型验证（`0cbfb44`，批次 `v1.2.2-live-targeted-b1`）
 
 本轮围绕文档同步、存储拆解（`mcp_tools/retail_store.py` 拆分为领域/辅助/确认/投影模块）、Skill 解耦、中文规则边界加固、长对话锚定压缩与中文摘要提示（`SUMMARY_PROMPT_ZH`）、`v1.2.0` 脱敏回放导出、`RR-CN-K1` 扩充至 66 条与离线消融基准（`evaluation/cn_rag_ablation.py`）完成系统打磨：
