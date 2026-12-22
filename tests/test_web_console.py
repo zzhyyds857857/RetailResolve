@@ -486,6 +486,8 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
             ("08-p5c-h09-policy", 2, 7),
             ("09-v120-r1-airpods-return", 4, 17),
             ("10-v120-k4-hybrid-rag", 1, 5),
+            ("11-v180-c16-homepod-return", 4, 23),
+            ("12-v180-c18-ax55-hybrid-rag", 1, 5),
         ):
             item = items[name]
             meta = item["metadata"]
@@ -532,6 +534,24 @@ def test_evaluation_trace_replays_are_verified_and_read_only(tmp_path, monkeypat
                 assert retrieval["strategy"] == "relevance"
                 assert retrieval["recall_calls"] == 4 and retrieval["rerank_calls"] == 1
                 assert retrieval["final_ids"] == ["RRCN.K1.M4F0S0", "RRCN.K1.M4F0S1", "RRCN.K1.M4F0S2"]
+                assert end[0]["evaluation"]["private_reads"] == end[0]["evaluation"]["transactions"] == 0
+            elif meta["scenario"] == "C16":
+                assert meta["git_sha"] == "7a60fc32da2c6f29b65ceaff4b49fc0daf73b20a"
+                assert end[2]["operation_outcomes"] == ["displayed"]
+                assert end[3]["operation_outcomes"] == ["executed"]
+                assert "1099.00" in end[2]["response"] and "1099.00" in end[3]["response"]
+                assert "无法确认退款是否已实际入账" in end[2]["response"]
+                before = end[2]["evaluation"]["snapshot"]
+                after = end[3]["evaluation"]["snapshot"]
+                assert before["business"]["orders"]["#W9800002"]["status"] == "delivered"
+                assert after["business"]["orders"]["#W9800002"]["status"] == "return requested"
+                assert after["state"]["confirmation_decisions"]["OP-707e06c50ca3"]["turn"] == 4
+            elif meta["scenario"] == "C18":
+                assert meta["git_sha"] == "7a60fc32da2c6f29b65ceaff4b49fc0daf73b20a"
+                retrieval = end[0]["evaluation"]["tools"][0]["retrieval"]
+                assert retrieval["strategy"] == "relevance"
+                assert retrieval["recall_calls"] == 4 and retrieval["rerank_calls"] == 1
+                assert {"RRCN.K1.M4F2S0", "RRCN.K1.M4F2S1", "RRCN.K1.M4F2S2"} <= set(retrieval["final_ids"])
                 assert end[0]["evaluation"]["private_reads"] == end[0]["evaluation"]["transactions"] == 0
         assert not list(manager.root.iterdir())
 

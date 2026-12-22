@@ -1,0 +1,20 @@
+{
+  "provider": "DeepSeek",
+  "model": "deepseek-flash",
+  "recorded_at": "2026-12-22T15:33:45+08:00",
+  "git_sha": "7a60fc32da2c6f29b65ceaff4b49fc0daf73b20a",
+  "mode": "multi",
+  "status": "success",
+  "model_calls": 23,
+  "cost_cny": 0.06248332,
+  "capture": "evaluation_trace",
+  "scenario": "C16",
+  "usage": {
+    "input_tokens": 18302,
+    "cache_read_input_tokens": 121983,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 2625
+  },
+  "evidence_index_sha256": "7975a6cfa8df36e9d3bb5117600eb0642139a80cd0b1eee128c10acf40e01ead",
+  "sha256": "3efeb95cff73a899a4aedc98504b27e00c566b5a45240ca03252856dded587aa"
+}

@@ -124,6 +124,7 @@
 !/web/nginx.multi.conf
 !/web/export_p5c_replays.py
 !/web/export_v120_replays.py
+!/web/export_v180_replays.py
 !/web/src/
 !/web/public/
 !/web/replays/

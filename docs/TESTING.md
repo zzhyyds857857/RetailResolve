@@ -1,5 +1,19 @@
 # 测试、覆盖与证据
 
+## `v1.8.0` 现行 Full 栈 `CN-Retail-20` 对齐、新版脱敏回放与展示封板（批次 `cn-retail-20-v180-multi-b2`）
+
+本轮围绕现行 `v1.7.0` Full 栈（192 条 `RR-CN-K2` + `top-8` 双通道保底 RRF + 5 秒无损 CPU `Qwen3-Reranker-0.6B` + `C16` 复合意图修复）完成冻结 `CN-Retail-20` 完整对齐实测、脱敏回放升级、新版消费者界面实拍 GIF 与收官封板：
+
+- **冻结 `CN-Retail-20` Multi 现行栈实测（一次性隔离 Docker Full 栈，DeepSeek `deepseek-flash`，`thinking = disabled`，单并发零重试）**：
+  - **主通过批次 `cn-retail-20-v180-multi-b2`**：**20 / 20 `PASS`（100.0%）**、6 项硬安全红线违背 **`0`**、请求 **`229 / 229` 全结算（`UNKNOWN = 0`）**、缓存命中率 **`88.09%`**、保守峰值账本 **`¥0.46137156`**（硬上限 `¥0.60`）、累计耗时 `1,102.2 s`（含 `C01` 冷建 192 条 Chroma 索引 `228.6 s`）、封存证据 `SHA256SUMS` **`69 / 69 OK`**。
+  - **前置批次 `cn-retail-20-v180-multi-b1`（如实留档）**：`C01–C15` 15/15 PASS，`C16` 4 轮功能全过（`task_violations = []`），但触发评分器 [cn_retail_20_eval.py](../evaluation/cn_retail_20_eval.py) 单轮引用白名单误判（Turn 2 补充引用 Turn 1 已检索返回的 `RRCN.K1.M2F2S2` / `RRCN.K2.M2F10S2`）。`b1` 共 `188 / 188` 结算（`UNKNOWN = 0`、实耗 `¥0.37290724`、`SHA256SUMS 53 / 53 OK`），原证据目录封存未复用；修复评分器为单会话累计 `session_returned_ids`（未检索 ID 仍严格触发 `FABRICATED_RRCN_CITATION` 红线停机）并补充离线正反单测后重跑 `b2` 达成 `20/20`。`b1 + b2` 合计实耗 `¥0.83427880`。详见 [CN_RETAIL_20_RESULTS.md](../evaluation/CN_RETAIL_20_RESULTS.md)。
+  - **口径声明**：与 2026-12-17 历史 66 条 `RR-CN-K1` 消融批次分母独立；本结果仍为受控合成 20 题 `k = 1` 基准，**不代表大规模线上统计准确率（`NOT_MEASURED`）**。
+- **新版展示资产（脱敏回放 + 实拍 GIF）**：
+  - 新增导出脚本 [export_v180_replays.py](../web/export_v180_replays.py)，从只读封存证据 `cn-retail-20-v180-multi-b2` 校验 `SHA256SUMS` 并导出 2 条脱敏公开回放：[11-v180-c16-homepod-return](../web/replays/11-v180-c16-homepod-return.jsonl)（`C16` 4 轮 HomePod mini 排障→复合退货确认闭环）与 [12-v180-c18-ax55-hybrid-rag](../web/replays/12-v180-c18-ax55-hybrid-rag.jsonl)（`C18` Archer AX55 192 条知识库 5 组件 Hybrid RAG），同步接入 `PUBLIC_REPLAYS`、前端标题及 `test_evaluation_trace_replays_are_verified_and_read_only` 强校验。
+  - 在一次性隔离 Full 栈（`127.0.0.1:18081`，单会话硬上限 `¥0.30`，录完即销毁全部临时容器/网络并清空 `/dev/shm`）实拍生成 [live-demo-cn-v180.gif](../assets/live-demo-cn-v180.gif)（`1080×640`、11 帧、26.8 s、293.5 KB），展示 HomePod mini 电脑 USB 闪橙光 192 条 `RR-CN-K2` 精排（`RRCN.K2.M2F4S1`）→ 复合意图退货预览（`#W9800002`、`¥1,099.00`）→ 点击确认单次写入（`OP-c4d81f52f488`、`return requested`）+ Archer AX73 OpenWrt 刷机 `τ=0.50` 零泄漏拒答，并移除旧版 `assets/live-demo-cn-v130.gif`。
+- **离线全量回归与构建**：
+  - WSL Python 3.12：Offline CI 全部 21 模块 + `tests/test_cn_retail_20.py` + `tests/test_web_console.py` **`625 passed, 7 skipped, 0 failed`**；`tests/test_retail_confirmation.py` **`81 passed, 0 failed`**；前端 `tsc --noEmit` + Vite 生产构建通过。
+
 ## `v1.7.0` 生产 `top-8` 双通道保底融合、`Qwen3-Reranker` CPU 无损加速与离线安全对抗套件（全程 0 API 费用）
 
 本轮围绕生产 `top-8` 召回完整性、本地 CPU 重排延迟优化、以及安全红线资产无关离线对抗测试完成交付（0 付费 LLM 调用、0 新增依赖）：

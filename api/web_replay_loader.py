@@ -28,7 +28,7 @@ class ReplayMetadata(BaseModel):
     cost_cny: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     capture: Optional[Literal["evaluation_trace"]] = None
-    scenario: Optional[Literal["S12", "H09", "R1", "K4"]] = None
+    scenario: Optional[Literal["S12", "H09", "R1", "K4", "C16", "C18"]] = None
     usage: Optional[ReplayUsage] = None
     evidence_index_sha256: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -38,6 +38,7 @@ PUBLIC_REPLAYS = frozenset({
     "04-update-address", "05-cancel-order-single-agent", "06-real-cancel-order-zh",
     "07-p5c-s12-multi", "08-p5c-h09-policy",
     "09-v120-r1-airpods-return", "10-v120-k4-hybrid-rag",
+    "11-v180-c16-homepod-return", "12-v180-c18-ax55-hybrid-rag",
 })
 
 

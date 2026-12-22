@@ -16,10 +16,12 @@ const HISTORICAL_ZH_REPLAY = "06-real-cancel-order-zh";
 const POLICY_REPLAY = "08-p5c-h09-policy";
 const V120_R1_REPLAY = "09-v120-r1-airpods-return";
 const V120_K4_REPLAY = "10-v120-k4-hybrid-rag";
+const V180_C16_REPLAY = "11-v180-c16-homepod-return";
+const V180_C18_REPLAY = "12-v180-c18-ax55-hybrid-rag";
 const SCRIPTED_ZH_REPLAY = "00-cancel-order-zh";
 const replayKeyOf = (recording: ReplayItem) => `${recording.source}/${recording.name}`;
 const isRealChineseDemo = (recording: ReplayItem) =>
-  recording.source === "builtin" && [V120_R1_REPLAY, V120_K4_REPLAY, REAL_ZH_REPLAY, HISTORICAL_ZH_REPLAY, POLICY_REPLAY].includes(recording.name);
+  recording.source === "builtin" && [V180_C16_REPLAY, V180_C18_REPLAY, V120_R1_REPLAY, V120_K4_REPLAY, REAL_ZH_REPLAY, HISTORICAL_ZH_REPLAY, POLICY_REPLAY].includes(recording.name);
 
 function isVerifiedDemo(recording: ReplayItem) {
   return recording.origin === "real" && recording.metadata?.status === "success"
@@ -542,7 +544,7 @@ function Console({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) 
                 }}
                 options={replays.map((r) => ({
                   value: r.source + "/" + r.name,
-                  label: `${t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · ${r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : r.name === V120_R1_REPLAY ? t("r1Recording") : r.name === V120_K4_REPLAY ? t("k4Recording") : r.name === REAL_ZH_REPLAY ? t("s12Recording") : r.name === POLICY_REPLAY ? t("h09Recording") : r.name === HISTORICAL_ZH_REPLAY ? t("realCancelRecording") : r.name}`,
+                  label: `${t(r.origin === "scripted" ? "scriptedRecording" : r.origin === "real" ? "realRecording" : r.source)} · ${r.source === "builtin" && r.name === SCRIPTED_ZH_REPLAY ? t("chineseRecording") : r.name === V180_C16_REPLAY ? t("c16Recording") : r.name === V180_C18_REPLAY ? t("c18Recording") : r.name === V120_R1_REPLAY ? t("r1Recording") : r.name === V120_K4_REPLAY ? t("k4Recording") : r.name === REAL_ZH_REPLAY ? t("s12Recording") : r.name === POLICY_REPLAY ? t("h09Recording") : r.name === HISTORICAL_ZH_REPLAY ? t("realCancelRecording") : r.name}`,
                 }))}
               />
             </div>
