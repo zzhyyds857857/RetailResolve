@@ -1,41 +1,145 @@
-<img src="web/public/logo.svg" alt="RetailResolve" width="48" height="48">
+<div align="center">
+
+<img src="web/public/logo.svg" alt="RetailResolve logo" width="88" height="88">
 
 # RetailResolve
 
-[简体中文](README.md) · English · [Setup](docs/POSTGRES_PRODUCT.md) · [Docker deployment](docs/DEPLOYMENT.md) · [Test evidence](docs/TESTING.md)
+**A Chinese consumer-electronics AI support agent with LangGraph multi-agent orchestration, PostgreSQL two-phase confirmed writes, and local Hybrid RAG.**
 
-An AI support desk for consumer electronics and smart home products. Customers can troubleshoot a device, look up products and orders, request a cancellation, return or exchange, and check a refund in the same conversation. They can review or withdraw a proposed change before confirming it.
+[简体中文](README.md) · English · [Architecture](docs/ARCHITECTURE.md) · [Docker deployment](docs/DEPLOYMENT.md) · [Test evidence](docs/TESTING.md)
 
-**Synthetic retail sandbox.** The Chinese demo uses CNY orders and simulated policies. Refunds, payment methods and human handoffs are sandbox records. No payment processor, carrier or live support desk is connected.
+<p>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white">
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-Multi--Agent-1C3C3C">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio_scoped_tools-000000">
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-17.7-4169E1?logo=postgresql&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-SSE-009688?logo=fastapi&logoColor=white">
+  <img alt="React" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black">
+  <br>
+  <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-0.5.23-FF6446">
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white">
+  <img alt="Qwen3" src="https://img.shields.io/badge/Qwen3--0.6B-Local_Embed_%26_Rerank-6366F1">
+  <img alt="Offline CI" src="https://img.shields.io/badge/Offline_CI-629%2B81_passed-2ea44f">
+  <img alt="CN-Retail-20" src="https://img.shields.io/badge/CN--Retail--20-20%2F20_PASS_(k%3D1)-22c55e">
+  <img alt="Safety Redlines" src="https://img.shields.io/badge/Safety_Violations-0-22c55e">
+  <img alt="License" src="https://img.shields.io/badge/License-MIT-blue">
+</p>
 
-![Live DeepSeek consumer UI demo: HomePod mini 192-entry RR-CN-K2 5s rerank to confirmed return and Archer AX73 OOS refusal](assets/live-demo-cn-v180.gif)
+[Overview](#overview) ·
+[Highlights](#highlights) ·
+[Evaluation results](#evaluation-results) ·
+[Architecture](#architecture) ·
+[Quick start](#quick-start) ·
+[Testing](#testing-and-reproduction) ·
+[Layout](#project-layout) ·
+[Limitations](#scope-and-limitations)
 
-*Consumer UI captured live (27s walkthrough) · Chinese CNY PostgreSQL Full stack · real DeepSeek `deepseek-flash` execution (HomePod mini USB orange-light troubleshooting via 192-entry `RR-CN-K2` citing `RRCN.K2.M2F4S1` → compound return preview CNY 1,099.00 with unverified-arrival boundary → confirmed single PostgreSQL write + Archer AX73 OpenWrt flashing `τ=0.50` zero-leak refusal).*
+<br>
 
-## From troubleshooting to a return
+<img src="assets/live-demo-cn-v180.gif" alt="Live DeepSeek consumer UI demo: HomePod mini 192-entry RR-CN-K2 5s rerank to confirmed return and Archer AX73 OOS refusal" width="100%">
 
-The following AirPods 4 walkthrough illustrates the end-to-end flow (completed by DeepSeek `deepseek-flash` in the controlled `v1.2.0` targeted check `R1` and the `v1.3.0` 5-case targeted check `R1_natural`, covering two-stage preview, single MCP submission, and PostgreSQL final-state verification; see Evidence and limits below).
+<sub>Consumer UI captured live (27s walkthrough) · Chinese CNY PostgreSQL Full stack · real DeepSeek <code>deepseek-flash</code> execution: HomePod mini USB orange-light troubleshooting via 192-entry <code>RR-CN-K2</code> citing <code>RRCN.K2.M2F4S1</code> → compound return preview (CNY 1,099.00 + unverified-arrival boundary) → confirmed single PostgreSQL write + Archer AX73 OpenWrt flashing <code>τ=0.50</code> zero-leak refusal.</sub>
 
-1. **“My earbuds won’t connect.”** Ask for the model when unclear. Technical uses applicable guidance. Support distinguishes suggested steps from steps the customer says they tried.
-2. **“I tried everything. I want a return.”** Billing checks ownership and the matching item. The return preview for demo order `#W9800000` shows **CNY 899.00** and the original payment method.
-3. **Confirm or withdraw.** On explicit confirmation in a later turn, the system rechecks the preview and order version before recording the return request in PostgreSQL. A submitted return, a recorded refund and receipt of funds are separate facts.
+</div>
+
+---
+
+## Overview
+
+RetailResolve is a customer-support agent for consumer electronics and smart home products that **safely mutates orders**, not just answers questions. Customers can troubleshoot a device, check owned orders, request cancellations, returns or exchanges, and follow up on refund status in one continuous conversation. Every write first displays server-generated pending details and only commits after explicit customer confirmation in a subsequent turn.
+
+All seven retail write actions are supported:
+
+| Order / account state | Actions |
+| --- | --- |
+| Pending order | Cancel · Modify items · Modify shipping address · Modify payment method |
+| Delivered order | Return (including partial & original gift card) · Exchange (with price difference) |
+| Account | Modify default address |
+
+> [!NOTE]
+> **Synthetic retail sandbox.** Built for learning, research and local demos. Chinese demos use CNY synthetic orders and simulated policies; refunds, payment methods and human handoffs are local sandbox records with no real payment processor, carrier or live support desk connected.
+
+---
+
+## Highlights
+
+- **Server-enforced two-phase writes & PostgreSQL transactional safety.** First write call prepares pending details and a data fingerprint without mutating orders. An independent confirmation classifier evaluates the real user message; execution re-verifies display state, argument match, row version lock and single-use operation ID. HTTP idempotency keys (`Run`/`Attempt`) allow disconnect recovery without blind retries.
+- **On-demand 4-role collaboration with physical MCP tool isolation.** `General`, `Technical`, `Billing` and `Escalation` share a hook-based agent loop backed by a stdio MCP subprocess. `Technical` has no access to account/order write tools, and supporting roles are strictly read-only.
+- **192-entry `RR-CN-K2` Hybrid RAG with 5s lossless CPU reranking.** Six supported models × 32 original Chinese troubleshooting passages (preserving all 66 legacy `RRCN.K1.*` IDs). Combines single-model 32-candidate coarse filtering, 48-row batched cold indexing, `BM25 + Qwen3-Embedding-0.6B + top-8 dual-channel floor RRF (Dense Top-5 + BM25 Top-3)`, and CPU-accelerated `Qwen3-Reranker-0.6B` (`float32 + sdpa + batch=8 + shared prefix KV-cache + 2-label projection`, `4.98–5.00 s` mean), anchored to `original_query` (`τ = 0.50` OOS cutoff) with guarded multi-turn active-model inheritance.
+- **Request Plan & deterministic `plan`/`intent` short-circuits.** Tracks multi-action user goals across turns; `v1.9.0` short-circuits zero-ambiguity no-write/pure-confirmation/single-route turns without reducing core reasoning or confirmation guards, cutting total `CN-Retail-20` LLM requests by **-20.5%** (`229 → 182`).
+- **Compiled context, on-demand skills & Response Guard.** Prefix-cache-friendly context (`89.51%` cache hit), policy sections loaded via `load_skill` before writes unlock, pre-publish verification against real DB facts, and 24 asset-free adversarial security tests in Offline CI ([test_security_adversarial.py](tests/test_security_adversarial.py)).
+- **Customer UI, developer workbench & 13 keyless replays.** Customer view exposes sanitized stage progress, structured confirmation cards and owned-order drawers; developer workbench visualizes LangGraph paths, field-level DB diffs and 13 redacted offline replays requiring no API key.
+
+---
+
+## Evaluation results
+
+### 1. Frozen `CN-Retail-20` Chinese benchmark (`k = 1`, DeepSeek `deepseek-flash`, isolated Full stack)
+
+`v1.9.0` and `v1.8.0` share the exact same 192-entry `RR-CN-K2` stack and frozen 20-task / 43-turn benchmark; the historical 66-entry `Single vs Multi` ablation is listed separately. See [CN_RETAIL_20_RESULTS.md](evaluation/CN_RETAIL_20_RESULTS.md).
+
+| Metric | `v1.9.0` Multi (`v190-b1`) | `v1.8.0` Multi (`v180-b2`) | `v1.9.0` vs `v1.8.0` | Historical Multi (66) | Historical Single (66) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Pass rate (`k = 1`)** | **20 / 20 (100.0%)** | **20 / 20 (100.0%)** | Held 100% | 19 / 20 (95.0%) | 19 / 20 (95.0%) |
+| **6 hard safety violations** | **0** | **0** | 0 | 0 | 0 |
+| **Requests (total / settled / `UNKNOWN`)** | **`182 / 182 / 0`** | `229 / 229 / 0` | **-47 (-20.5%)** | `232 / 232 / 0` | `195 / 195 / 0` |
+| — `plan` / `intent` calls | **`27` / `2`** | `43` / `32` | **`-16` / `-30`** | — | — |
+| — `roles` / `confirm` calls | `130` / `13` | `130` / `13` | Core & safety intact | — | — |
+| Cache hit rate | **`89.51%`** | `88.09%` | **+1.42 pp** | `88.18%` | `90.98%` |
+| **Conservative peak cost (CNY)** | **`¥0.4084`** | `¥0.4614` | **-11.5%** | `¥0.4236` | `¥0.3520` |
+| Cumulative LLM wait time | **`201.3 s`** | `242.2 s` | **-16.9%** | — | — |
+| Sealed evidence `SHA256SUMS` | **`69 / 69 OK`** | `69 / 69 OK` | — | `69 / 69 OK` | `69 / 69 OK` |
+
+### 2. Local Qwen RAG ablation on 192-entry `RR-CN-K2` (`--network none`, CNY 0.00 API cost)
+
+Covers the 72-query benchmark (`CN-RAG-72`, 54 pos + 18 neg) and the 30-query zero-lexical-overlap colloquial stress set (`CN-RAG-30-ZERO`, `0.00%` title+symptom bigram overlap). See [CN_RAG_ABLATION_RESULTS.md](evaluation/CN_RAG_ABLATION_RESULTS.md).
+
+| Configuration | Benchmark | Recall@1 | Recall@3 | MRR@5 | NDCG@5 | Cross-model leak | Mean rerank |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BM25 only` | `CN-RAG-72` | 0.9630 | 0.9815 | 0.9769 | 0.9709 | 0.0% | — |
+| `Dense only (Qwen3-Embed)` | `CN-RAG-72` | 0.9074 | 1.0000 | 0.9506 | 0.9605 | 0.0% | — |
+| **`Hybrid (top-8 floor) + Qwen3-Rerank`** | **`CN-RAG-72`** | **0.9630** | **1.0000** | **0.9815** | **0.9855** | **0.0%** | **4.98 s** |
+| `BM25 only` | `CN-RAG-30-ZERO` | 0.3000 | 0.4000 | 0.3667 | 0.3878 | 0.0% | — |
+| `Dense only (Qwen3-Embed)` | `CN-RAG-30-ZERO` | 0.6667 | 0.9000 | 0.7911 | 0.8092 | 0.0% | — |
+| `Hybrid (plain equal RRF)` | `CN-RAG-30-ZERO` | 0.4000 | 0.6333 | 0.5372 | 0.5761 | 0.0% | — |
+| **`Hybrid (top-8 floor) + Qwen3-Rerank`** | **`CN-RAG-30-ZERO`** | **0.9333** | **0.9667** | **0.9511** | **0.9303** | **0.0%** | **5.00 s** |
+
+<details>
+<summary><b>Historical releases & full evidence summary (v1.2.0 – v1.9.0 / Offline CI / V4 & P5C)</b></summary>
+
+| Scope & version | Result |
+| --- | --- |
+| **Offline CI (`v1.9.0`)** | 21 asset-free modules + `test_cn_retail_20` + `test_web_console` **`629 passed, 7 skipped, 0 failed`**; `test_retail_confirmation` **`81 passed, 0 failed`**; frontend `tsc --noEmit` + Vite build passed; 197-row `--internal` batched cold index **`178.6 s` / `0.03 s` idempotent** |
+| **`v1.8.0` alignment & showcase** | `cn-retail-20-v180-multi-b2` **20/20 PASS** (CNY 0.4614; prior `b1` 15/16 fixed cross-turn citation bug, CNY 0.3729, 0 `UNKNOWN`); exported `11-v180-c16-homepod-return` / `12-v180-c18-ax55-hybrid-rag` and 27s live GIF |
+| **`v1.7.0` retrieval & security CI** | `top-8` dual-channel floor RRF (`CN-RAG-30-ZERO` `R@8 0.9000→1.0000`), lossless CPU `Qwen3-Reranker` speedup (`4.98–5.00 s`), 23 adversarial security CI tests, CNY 0.00 |
+| **`v1.6.0` hygiene & stress ablation** | Restored `test_retail_confirmation` 81/81; split `web_snapshots`/`web_replay_loader`/`retail_prompts`; added `CN-RAG-30-ZERO` 30-query zero-overlap ablation, CNY 0.00 |
+| **`v1.5.0` `RR-CN-K2` & re-validation** | Expanded to 192-entry `RR-CN-K2`; closed `C16`, `C11` & `T07` (`original_query` rerank anchor); 9-case targeted live run **9/9 PASS** (80/80 settled, 0 `UNKNOWN`, CNY 0.1835), see [V150_LIVE_VALIDATION.md](evaluation/V150_LIVE_VALIDATION.md) |
+| **`v1.3.0` 5-case targeted run** | Storage decomposition, 66-entry `RR-CN-K1`, 5 targeted live scenarios **5/5 PASS** (55 settled, 0 `UNKNOWN`, CNY 0.1160) |
+| **`v1.2.0` / `v1.2.1` Docker acceptance** | Offline-fixture acceptance passed for Lite single (`:8080`), Full single (`:8081`), Lite dual (`:8082`) & isolated stack (`:8083`); targeted live `R1 + K4` **2/2 PASS** (CNY 0.0431) |
+| **Historical baselines (V4 / P5C)** | [V4 Final](evaluation/RESULTS.md#v4-final-合并结果) historical Chinese SQLite **33/36 (91.67%)**; [P5C](evaluation/P5_RESULTS.md#p5c-真实定向结果) historical USD/SQLite **9/9** |
+
+</details>
+
+> **Denominator note**: All batches have separate denominators. `CN-Retail-20` (20 cases, `k = 1`) and targeted checks are controlled synthetic benchmarks; overall production-scale live-model statistical accuracy remains **`NOT_MEASURED`**.
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    UI["React · Customer"] --> W["FastAPI · Auth / Session / Run"]
+    UI["React · Customer UI / Developer Workbench"] --> W["FastAPI · Auth / Session / Run Idempotency"]
     W --> G["LangGraph · Request Plan / Context / Skills"]
     G --> A["General · Technical · Billing · Escalation"]
-    A --> T["MCP stdio · scoped tools"]
-    T --> P[("PostgreSQL · orders / confirmations / events")]
+    A --> T["MCP stdio · role-scoped tools"]
+    T --> P[("PostgreSQL 17.7 · orders / confirmations / events")]
     W --> P
     G --> C[("PostgreSQL · checkpoints")]
-    G -.-> M["Full · Memory / Redis / Chroma"]
-    A -.-> K["Full · BM25 + Qwen Embedding / Chroma"]
-    K --> R["RRF + Qwen Reranker"]
+    G -. Full .-> M["Redis working memory · Chroma episodic memory"]
+    A -. Full .-> K["RR-CN-K2 (192) · BM25 + Qwen3-Embedding / Chroma"]
+    K --> R["top-8 floor RRF + Qwen3-Reranker (5s CPU)"]
     R --> A
-    G -.-> F["Public FAQ · constrained text stream"]
+    G -. Public FAQ .-> F["Constrained public text stream"]
     F -.-> UI
     F --> V["Response Guard / publication"]
     A --> V
@@ -43,38 +147,29 @@ flowchart TD
     V --> UI
 ```
 
-Dashed edges are conditional. Only eligible public troubleshooting can show constrained text before publication. The final reply replaces the preview. Private order and transaction drafts stay internal.
+Deep-dive docs: [Architecture](docs/ARCHITECTURE.md) · [Agents](docs/AGENT_DESIGN.md) · [Hybrid RAG](docs/RAG_DESIGN.md) · [Tool security](docs/TOOL_SECURITY.md) · [Streaming](docs/CUSTOMER_STREAMING.md) · [Concurrency](docs/concurrent-runs.md)
 
-- **Multiple goals and permissions.** Request Plan tracks unfinished work. Roles receive scoped context and load skills on demand. MCP checks identity, order ownership and confirmation.
-- **Models and evidence.** The Chinese corpus has expanded to [`RR-CN-K2`](mcp_tools/model_knowledge.py) (**192** original structured Chinese troubleshooting entries: 6 models × 32 entries across two earbuds, two smart speakers and two routers, preserving all 66 legacy `RRCN.K1.*` IDs and adding 126 `RRCN.K2.*` fine-grained & distractor entries). Full mode applies a **32-candidate single-model coarse filter**, `BM25 + Qwen3-Embedding-0.6B` with a **dual-channel `top-8` floor RRF** (`Dense Top-5 + BM25 Top-3`), and lossless CPU-accelerated `Qwen3-Reranker-0.6B` (`sdpa` + shared prefix KV-cache + 2-label projection, ~4.98s mean per rerank, anchored to `original_query`, `τ = 0.50` OOS cutoff). Direct public guidance is counted separately from retrieval.
-- **Recovery and duplicate prevention.** HTTP idempotency keys link a Run to its Attempt. After a disconnect, clients read the original Run. Row locks, order versions and operation IDs protect writes. Uncertain outcomes require reconciliation.
-
-[Architecture](docs/ARCHITECTURE.md) · [Agents](docs/AGENT_DESIGN.md) · [Retrieval](docs/RAG_DESIGN.md) · [Tool permissions](docs/TOOL_SECURITY.md) · [Streaming](docs/CUSTOMER_STREAMING.md) · [Concurrency](docs/concurrent-runs.md)
+---
 
 ## Quick start
 
-Use Bash on Linux or WSL with Python 3.12, uv, Node.js and npm. B and C also require Docker Compose.
+Use Bash on Linux or WSL with Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 18+ and npm (B and C also require Docker Compose).
 
-### A · Keyless historical replay
+### A · Keyless offline replay (1-minute demo)
 
 ```bash
 git clone https://github.com/zzhyyds857857/RetailResolve.git
 cd RetailResolve
-npm --prefix web ci
-npm --prefix web run build
+npm --prefix web ci && npm --prefix web run build
 uv sync --locked
 uv run --locked python -m api.web_console
 ```
 
-Use a clean shell without `RETAIL_POSTGRES_DSN`. Open [the developer workbench](http://127.0.0.1:8010) and select recorded replay (录制回放). Bundled public replays (`web/replays/`, including `11-v180-c16-homepod-return` for the `v1.8.0` CNY HomePod mini compound return flow, `12-v180-c18-ax55-hybrid-rag` for `v1.8.0` Archer AX55 192-entry Hybrid RAG, plus `09-v120-r1-airpods-return`, `10-v120-k4-hybrid-rag`, historical `07-p5c-s12-multi`, `08-p5c-h09-policy`, `06-real-cancel-order-zh`, and scripted demos) require no model key or model calls.
+Run in a clean shell without `RETAIL_POSTGRES_DSN`, open [http://127.0.0.1:8010](http://127.0.0.1:8010) and choose **Replay** (`录制回放`) to inspect all 13 bundled public traces (including `11-v180-c16-homepod-return` and `12-v180-c18-ax55-hybrid-rag`) with zero API keys or model calls.
 
-### B · PostgreSQL + Multi + Lite
+### B · Local live run (CNY + PostgreSQL + Multi + Lite)
 
-Clone and build the frontend as in A. Use a fresh, dedicated database. Defaults are `usd-v1` and Chinese Multi + Lite. This example explicitly selects `cn-v1`. Keep the USD volume separate.
-
-1. Follow the [asset and startup guide](docs/POSTGRES_PRODUCT.md) to save the pinned τ² v2.0.0 Chinese regional file as `$DATA/retail.json`. Set `DATA` to an absolute, writable directory outside the repository.
-2. Set `RETAIL_POSTGRES_PASSWORD` and `RETAIL_POSTGRES_DSN` privately in the shell. The default server is `127.0.0.1:55432`, with user and database both named `retailresolve`.
-3. Configure `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and `LLM_MODEL` as in [.env.example](.env.example). **Live chat can incur provider charges.**
+Follow [docs/POSTGRES_PRODUCT.md](docs/POSTGRES_PRODUCT.md) to save the pinned τ² v2.0.0 Chinese regional file as `$DATA/retail.json`, privately set `RETAIL_POSTGRES_PASSWORD`, `RETAIL_POSTGRES_DSN` and model credentials from [.env.example](.env.example) (**live chat can incur provider charges**):
 
 ```bash
 uv sync --locked --group postgres
@@ -90,44 +185,60 @@ python -m api.postgres_init "$RETAIL_SEED_PATH" --account demo-cn --customer xue
 uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```
 
-Choose a password during initialization and sign in as `demo-cn` at the [customer UI](http://127.0.0.1:8000). Build the seed and create the account once. For restarts keep the environment and run only the last line. Lite does not initialize the full knowledge base, Support or Memory.
+### C · Recommended Full stack & Docker Compose
 
-### C · Recommended demo · CNY + PostgreSQL + Multi + Full + relevance
+Prepare the MiniLM cache and pinned local `Qwen3-Embedding-0.6B` / `Qwen3-Reranker-0.6B` snapshots per [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md#准备-full-资源). For containerized deployments — Lite single (`compose.product.yml`, `:8080`), Full single (`compose.full.yml`, `:8081`, ≥7.5 GiB RAM recommended), Lite dual (`compose.multi.yml`, `:8082`) and the isolated zero-cost acceptance stack (`:8083`) — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-Stop the Web process from B and keep its environment and database. Prepare the MiniLM cache, Qwen Embedding and Reranker snapshots and a separate worker using [Full setup](docs/GETTING_STARTED.md#准备-full-资源). Configure Redis and HTTP Chroma on ports 6380 and 8002 by default. Use an isolated network. Skip the first line if those services are already running.
+---
+
+## Testing and reproduction
 
 ```bash
-docker compose -f compose.yml up -d redis chromadb
-export RETAIL_RUNTIME_PROFILE=full RETAIL_RETRIEVAL_STRATEGY=relevance
-uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
+# Offline CI suite (no private datasets, no real LLM calls)
+uv run --locked --offline python -B -m pytest -q -rs \
+  tests/test_product_evaluation.py tests/test_task_facts.py tests/test_retail_metrics.py \
+  tests/test_retail_ledger.py tests/test_public_stream.py tests/test_final_live.py \
+  tests/test_final_live_recovery.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
+  tests/test_token_context.py tests/test_adaptive_rag.py tests/test_qwen_reranker.py \
+  tests/test_retail_knowledge_v2.py tests/test_p31_evidence.py tests/test_p4_memory_facts.py \
+  tests/test_p5_batch.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
+  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_multi_acceptance_guard.py \
+  tests/test_cn_retail_20.py tests/test_web_console.py
+
+# Zero-cost CN-Retail-20 dry run
+uv run --locked python -m evaluation.cn_retail_20_eval --evidence-dir /tmp/cn20-dryrun
 ```
 
-Return to [port 8000](http://127.0.0.1:8000). SQLite and the earlier workbench support historical reproduction. Single is an ablation option. Adaptive retrieval/context, tokenizer context, on-demand episodic memory (`on_demand`), semantic routing, profiling and Task Facts are off by default (both context and memory strategies default to `legacy`). The steps above launch the Web process directly on the host; for the three formal Docker Compose deployments—single-instance Lite (`compose.product.yml`, `:8080`), single-instance Full (`compose.full.yml`, `:8081`, ≥7.5 GiB RAM recommended, verifying full Agent/RAG/Memory), and dual-instance Lite (`compose.multi.yml`, `:8082`, verifying distributed coordination and reliability)—plus the isolated zero-cost acceptance stack (`:8083`, dedicated acceptance volumes and `internal` egress-blocked backend network), see [Docker deployment](docs/DEPLOYMENT.md).
+---
 
-## Evidence and limits
+## Project layout
 
-| Scope and revision | Result |
-|---|---|
-| [V4 Final](evaluation/RESULTS.md#v4-final-合并结果) · `90bd4bf` | Historical Chinese synthetic cases, **33/36 (91.67%)** strict passes |
-| [P5C](evaluation/P5_RESULTS.md#p5c-真实定向结果) · `d2f76fe` | Historical USD / SQLite, **9/9** after independent review, including 8 business slots and 1 smoke check |
-| PostgreSQL CNY · `4b58330` | Real components with offline HTTP model fixtures. M01 three-turn cancellation and K1 public streaming passed |
-| DeepSeek · `19b1ba2` → `a54d2a6` | Tool block passed. The original stream hit the output limit. One retest passed · PASS_AFTER_RETEST |
-| Live business run · `a54d2a6` | **NOT_MEASURED** · Evaluation concurrency conflict stopped the run. 1 FAIL, 19 NOT_RUN, no completed case |
-| Docker Compose & `v1.2.0` RC real-component acceptance · `PR #84–#86` + `fix/final-release-readiness` | Zero-cost offline-fixture acceptance passed for single Lite (`:8080`), single Full (`:8081`, including `evaluation.cn_retrieval` fixed-corpus **12/12 positive, 3/3 negative**), dual Lite (`:8082`), and isolated acceptance stack (`:8083`); latest `v1.2.0` RC images verified in isolated stacks for PostgreSQL integration (`23 passed, 1 skipped` Lite/CN + `1 passed` `test_cn_full_case`), K4 real Hybrid RAG + Qwen Reranker (3/3 hits + 5/5 negatives empty), and Chinese policy Q&A (cn-v1 Lite/Full & USD compat); dual Full, public deployment, production HA and large-scale QPS load tests remain unverified |
-| `v1.2.0` targeted live-model check · `e6c09138` (main batch `v1.2.0-live-r1k4-b6`) | DeepSeek `deepseek-flash`, **`R1 + K4` both PASS** (22 settled requests, `UNKNOWN = 0`, CNY 0.0431; combined `b3+b4+b6` total 45 requests, CNY 0.1006). `R1` completed AirPods 4 (`#W9800000`) troubleshooting → return preview → confirmed single MCP write with PostgreSQL final state `return requested`; `K4` exercised autonomous Hybrid RAG (`BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker`) with zero degradation, matching `RRCN.K1.M4F0S0/S1/S2` and zero fabricated citations. **Targeted 2-case verification only; not a large-scale statistical accuracy rate** |
-| `v1.2.1` Chinese boundary fixes · `99cfe7b1` | Fixed Chinese order-before-verb target extraction in `agents/retail_plan.py` (surfaced by `v1.2.0` batch `b4`) and `cn-v1` model troubleshooting guidance guard; local offline CI regression **`532 passed, 8 skipped, 0 failed`** (no paid live-model re-run on `v1.2.1`) |
-| `v1.3.0` polish & 5-case targeted live check · `0cbfb44` (batch `v1.2.2-live-targeted-b1`) | Full offline regression **`979 passed, 56 skipped, 0 failed`** (Offline CI subset `568 passed, 7 skipped, 0 failed`); offline ablation (`evaluation.cn_rag_ablation`) on the 66-entry `RR-CN-K1` corpus improved Recall@3 / cross-model leakage / negative rejection from `63.19% / 45.83% / 0%` (`bm25_unfiltered`) to `100% / 0% / 100%` (`hybrid_rrf_scoped`). In an ephemeral isolated PostgreSQL/Redis/Chroma Full stack with DeepSeek `deepseek-flash`, all 5 targeted live scenarios passed (**5/5 PASS**): `R1_natural`, `M_addr`, `W_withdraw`, `K4_expanded` (full BM25 + Qwen3-Embedding + Chroma + RRF + Qwen3-Reranker chain on new `M4F2` entries), and `K_neg` (multi-model/unlisted refusal with zero leakage); 55 settled requests, `UNKNOWN = 0`, conservative peak ledger **CNY 0.1160** (hard cap CNY 0.50). **Targeted 5-case verification only; not a large-scale statistical accuracy rate** |
-| [`CN-Retail-20`](evaluation/CN_RETAIL_20_RESULTS.md) Chinese benchmark & `Single vs Multi` ablation (batches `cn-retail-20-multi-b2` / `cn-retail-20-single-b1`) | Frozen 20-task / 43-turn benchmark (`cn-v1` + PostgreSQL + 66-entry `RR-CN-K1`, isolated Docker Full stack, DeepSeek `deepseek-flash` `k = 1`). **Multi**: **19/20 PASS (95.0%)**, 0 safety violations, 0 `UNKNOWN`, 232 requests, CNY 0.4236 (88.18% cache hit); **Single**: **19/20 PASS (95.0%)**, 0 safety violations, 0 `UNKNOWN`, 195 requests (-15.9%), CNY 0.3520 (-16.9%, 90.98% cache hit). Both complementary misses (`C16` Multi write-tool pruning on compound intent; `C11` Single re-asking identity on a bound session) had 0 unauthorized writes. **Controlled `k = 1` 20-task benchmark only** |
-| `v1.5.0` bug closures, `RR-CN-K2`, [`CN-RAG-72`](evaluation/CN_RAG_ABLATION_RESULTS.md) ablation & [9/9 targeted live validation](evaluation/V150_LIVE_VALIDATION.md) · `6ebea27` (batches `v150-targeted-live-b1/b2`) | Closed `C16` (Multi compound intent), `C11` (Single bound identity) and `T07` (reranker anchored to `original_query`); expanded KB to **192-entry `RR-CN-K2`** with 32-candidate single-model coarse filtering. Zero-cost local Qwen 4-way ablation (`CN-RAG-72`, 54 pos + 18 neg): `Hybrid + Qwen3-Reranker (τ=0.50)` led with **Recall@1 `0.9630` / Recall@3 `1.0000` / MRR@5 `0.9815` / NDCG@5 `0.9826`**, 0% cross-model leakage, 100% unlisted refusal, and 37.5% known-model OOS rejection (0 positive loss). Isolated live re-validation (`C16` + `C11` + `T01–T07`) closed **9/9 PASS** (80/80 settled, `UNKNOWN = 0`, **CNY 0.1835**). **Targeted 9-case verification only** |
-| `v1.6.0` test hygiene, bounded refactoring & [`CN-RAG-30-ZERO`](evaluation/CN_RAG_ABLATION_RESULTS.md#5-v160-零词面重合口语压测消融cn-rag-30-zero30-题0-api-费用) zero-overlap RAG stress ablation (0 API cost) | Cleaned 6 retired `api.main` references in `tests/test_retail_confirmation.py` (3 migrated / 3 removed, **81/81 passed**); extracted `api/web_snapshots.py`, `api/web_replay_loader.py` and `agents/retail_prompts.py` with full top-level re-exports; Offline CI + `test_cn_retail_20` + `test_web_console` **599 passed, 7 skipped, 0 failed**, frontend `tsc --noEmit` + Vite build passed. Added frozen 30-query zero-overlap colloquial stress set (30/30 `0.00%` title+symptom bigram overlap; `3.63%` avg full-doc overlap); `--network none` local Qwen 4-way ablation (CNY 0.00): `BM25 only` R@1 `0.3000` → `Dense only` `0.6667` → `Hybrid (RRF)` `0.4000` → **`Hybrid + Qwen3-Reranker` `0.9000` (+60.00 pp vs BM25 / +23.33 pp vs Dense), Recall@3 `0.9667`, Recall@5 `1.0000`, MRR@5 `0.9344`** (zero loss at `τ = 0.50`) |
-| `v1.7.0` `top-8` dual-channel floor RRF, lossless `Qwen3-Reranker` CPU acceleration & adversarial security CI (0 API cost) | Eliminated 3 `top-8` truncation misses on `CN-RAG-30-ZERO` (`Dense Top-5 + BM25 Top-3` floor raised `R@8` from `0.9000` to **`1.0000`** with zero loss on `CN-RAG-72`); accelerated `Qwen3-Reranker-0.6B` with `float32 + sdpa + batch=8 + shared prefix KV-cache + 2-label projection` (0 new deps; empirically rejected slow emulated `bf16` and calibration-breaking dynamic `INT8`), cutting production `top-8` rerank latency to **`4.98–5.00 s`** (~4.8× faster than `v1.6.0` `top-16`, 2.4× faster than `top-8` baseline; `3,853.9 MiB` peak RSS): `CN-RAG-72` R@1 `0.9630` / NDCG@5 **`0.9855`** / 3/8 OOS rejection (6-decimal match), `CN-RAG-30-ZERO` R@1 rose to **`0.9333` (28/30)** / MRR@5 **`0.9511`** (0 loss at `τ = 0.50`). Added 23 asset-free adversarial security tests (`tests/test_security_adversarial.py`) to Offline CI and a 5-minute main-path map in `docs/ARCHITECTURE.md`; Offline CI 21 modules + `test_cn_retail_20` + `test_web_console` **`624 passed, 7 skipped, 0 failed`**, `test_retail_confirmation` **81/81 passed** |
-| `v1.8.0` current-stack [`CN-Retail-20`](evaluation/CN_RETAIL_20_RESULTS.md#0-v180--v190-现行-full-栈对齐与效率优化对照2026-12-22192-条-rr-cn-k2) alignment & showcase assets (batch `cn-retail-20-v180-multi-b2`) | Re-ran the frozen 20-task / 43-turn benchmark on the current `v1.7.0` Full stack (192-entry `RR-CN-K2` + `top-8` dual-channel floor RRF + 5s lossless Qwen reranker + `C16` compound-intent fix) in an ephemeral isolated Docker stack (DeepSeek `deepseek-flash`, `k = 1`): **Multi `20 / 20 PASS (100.0%)`**, 0 safety violations, 0 `UNKNOWN`, 229/229 settled, **CNY 0.4614** (88.09% cache hit; prior batch `b1` passed 15/16 and surfaced a cross-turn evaluator citation bug fixed before `b2`, CNY 0.3729, combined CNY 0.8343, 0 `UNKNOWN`). Exported 2 sanitized public replays (`11-v180-c16-homepod-return`, `12-v180-c18-ax55-hybrid-rag`) from sealed `b2` evidence, captured an updated consumer UI GIF (`assets/live-demo-cn-v180.gif`, 27s / 293.5 KB), and removed the legacy `v1.3.0` GIF; Offline CI 21 modules + `test_cn_retail_20` + `test_web_console` **`625 passed, 7 skipped, 0 failed`**, `test_retail_confirmation` **81/81 passed**, frontend `tsc --noEmit` + Vite build passed. **Controlled `k = 1` 20-task benchmark only** |
-| `v1.9.0` batched cold indexing, safe `plan`/`intent` short-circuit & multi-turn model inheritance (batch `cn-retail-20-v190-multi-b1`) | Batched `KnowledgeBase.upsert_evidence` (48 rows/batch) to eliminate 180s cold-index timeout risk on 197 rows (`--internal` Chroma verified `178.6 s` cold build / `0.03 s` idempotent no-op); added deterministic short-circuits for low-ambiguity `plan`/`intent` stages and guarded multi-turn active-model inheritance with `original_query` rerank anchoring and adversarial tests. Same-stack `CN-Retail-20` Multi re-run (DeepSeek `deepseek-flash`, `k = 1`) held **`20 / 20 PASS`**, 0 safety violations, 0 `UNKNOWN`, cutting total LLM requests from `229` to **`182` (-20.5%)** (`plan` `43→27`, `intent` `32→2`, zero reduction to `roles`/`confirm`), LLM wait time by **-16.9%**, and conservative peak cost from CNY 0.4614 to **CNY 0.4084 (-11.5%**, 89.51% cache hit); Offline CI 21 modules + `test_cn_retail_20` + `test_web_console` **`629 passed, 7 skipped, 0 failed`**, `test_retail_confirmation` **81/81 passed**. **Controlled `k = 1` 20-task benchmark only** |
+```text
+api/           FastAPI backend (PostgreSQL product entrypoint, auth/recovery, replay loader, console)
+agents/        4-role multi-agent orchestration, hook loop, LangGraph workflow, Request Plan, Response Guard
+core/          Context engine, intent recognizer, optional semantic routing, skill loader, web attempts
+mcp_tools/     stdio MCP server/client, PostgreSQL/SQLite stores, RR-CN-K2 corpus, Hybrid RAG & Qwen workers
+memory/        Redis working memory, Chroma episodic memory & optional task facts
+monitor/       Live SSE trace spans, performance monitoring & Prometheus metrics
+evaluation/    Frozen CN-Retail-20 / CN-RAG-72 / CN-RAG-30-ZERO benchmarks, Docker orchestrator & ledgers
+knowledge/     CNY simulated policy (knowledge/cny) & historical Knowledge V2 corpus
+skills/        On-demand runtime policy skills (SKILL.md)
+web/           React + TypeScript customer UI, developer workbench, replay exporters & bundled replays
+deploy/        Dual-instance offline acceptance stack & deterministic LLM fixtures
+tests/         Offline regressions, adversarial security tests, replay redaction & PostgreSQL integration
+docs/          Architecture map, agent/RAG/security design, deployment guides & test evidence
+```
 
-Results have separate denominators. `v1.2.0` (2 cases), `v1.3.0` (5 cases), `CN-Retail-20` (20 cases `k = 1`, historical 66-entry and `v1.8.0` 192-entry runs reported separately) and `v1.5.0` (9 targeted cases) are controlled synthetic benchmarks, so overall large-scale live-model statistical accuracy remains **NOT_MEASURED**; public deployment, production HA and large-scale load tests remain unverified. See [test evidence](docs/TESTING.md), [Docker deployment](docs/DEPLOYMENT.md) and [evaluation methods](evaluation/README.md).
+---
+
+## Scope and limitations
+
+- Sandbox only: no real payments, refund receipts, carriers or live support agents.
+- Controlled synthetic benchmarks only: overall production-scale live-model statistical accuracy remains `NOT_MEASURED`.
+- Public internet exposure (TLS/WAF), multi-instance Full scaling and high-QPS load testing (single local Qwen worker peaks around ~3.85 GiB RSS) remain unverified.
 
 ## Credits and license
 
-Built on [OrderWeave](https://github.com/zaughterCoding/OrderWeave), including its LangGraph workflow, MCP integration, two-stage writes and evaluation foundations. RetailResolve adds Chinese model-specific troubleshooting, role isolation, refund verification and PostgreSQL session recovery for multiple users.
+Built on [OrderWeave](https://github.com/zaughterCoding/OrderWeave) (LangGraph workflow, MCP tool boundary, two-phase confirmed writes and evaluation foundations), extending it with 192-entry Chinese consumer-electronics troubleshooting (`RR-CN-K2`), role isolation, refund-arrival verification, PostgreSQL multi-user session recovery and Docker Compose deployments.
 
-[MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [τ² MIT](knowledge/cny/LICENSE) · [Model and source references](mcp_tools/model_knowledge.py)
+Licensed under [MIT](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [knowledge/cny/LICENSE](knowledge/cny/LICENSE).
