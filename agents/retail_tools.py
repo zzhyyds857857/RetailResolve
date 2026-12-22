@@ -169,8 +169,12 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                                    action="retrieve" if plan.action == "business_tool" else plan.action)
 
             from mcp_tools import retail_market
-            from mcp_tools.model_knowledge import applicable_rows
-            allowed = {r["evidence_id"] for r in applicable_rows(req.message)} if retail_market.CN else set()
+            from mcp_tools.model_knowledge import applicable_rows, resolve_session_model
+            history = getattr(req, "history", None)
+            active_model, inherited_model = (
+                resolve_session_model(req.message, history) if retail_market.CN else (None, False)
+            )
+            allowed = {r["evidence_id"] for r in applicable_rows(req.message, history)} if retail_market.CN else set()
 
             def applicable(_req, item):
                 if allowed or item.get("scope") == "model_support":
@@ -182,8 +186,14 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                 from mcp_tools.adaptive_retrieval import adaptive_scope
                 return adaptive_scope(item, plan.products)
 
+            original_override = (
+                f"{active_model} {req.message}"
+                if (inherited_model and active_model and getattr(req, "message", None))
+                else None
+            )
             shared = build_shared_rag_tools(
                 tool_manager, filter_for_request=applicable, adaptive_plan=plan, policy_gate=policy_gate,
+                original_query_override=original_override,
             )["search_knowledge_base"]
             return await shared.handler(req, args)
         return search

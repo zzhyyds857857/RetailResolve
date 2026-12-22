@@ -973,9 +973,14 @@ class AgentOrchestrator:
                      "escalation": "human_handoff"}[role]
             req.retail_routing = {"path": "rule", "reason": "human" if human else support.reason,
                                   "role": role, "intent": label, "encoder_calls": 0}
-        else:
-            if router is None:
+        elif router is None:
+            fast = self._retail_deterministic_intent(req)
+            if fast is None:
                 return None
+            role, label, reason = fast
+            req.retail_routing = {"path": "rule", "reason": reason,
+                                  "role": role, "intent": label, "encoder_calls": 0}
+        else:
             req.retail_routing = await asyncio.to_thread(router.classify, req.message, req.history, req.retail_task)
             if req.retail_routing.get("path") != "local":
                 return None
@@ -987,6 +992,43 @@ class AgentOrchestrator:
                             intent_group=recognizer._intent_group(intent), entities=recognizer._extract_entities(req.message),
                             reasoning="选择性零售路由", latency_ms=req.retail_routing.get("total_ms", 0.0),
                             diagnostics=dict(req.retail_routing))
+
+    @staticmethod
+    def _retail_deterministic_intent(req: Request) -> Optional[tuple[str, str, str]]:
+        """Conservative rule short-circuit for high-certainty Chinese turns when semantic router is off."""
+        text = str(req.message or "").strip()
+        if not text:
+            return None
+        if re.search(r"人工|真人|转接|经理|投诉|supervisor|manager|human", text, re.I):
+            return None
+        has_order_id = bool(re.search(r"(?<![A-Z0-9])[#＃]?W\d+(?![A-Z0-9])", text, re.I))
+        has_billing_cue = bool(re.search(
+            r"退货|退掉|退回|退款|换货|换成|取消|撤回|撤销|修改|更改|搬家|默认地址|收货地址|支付方式|付款方式|礼品卡|paypal|到账|账单|订单",
+            text, re.I,
+        ))
+        has_troubleshoot_cue = bool(re.search(
+            r"排查|排障|故障|连不上|连接不稳|配对|单耳|没声音|放不出声音|充不进电|降噪|通透|隔空播放|airplay|siri|网速慢|测速慢|管理页|管理界面|后台|掉线|干扰|闪橙光|无响应|刷机|openwrt|恢复出厂|公开资料|资料",
+            text, re.I,
+        ))
+
+        from mcp_tools import retail_market
+        from mcp_tools.model_knowledge import resolve_session_model
+
+        active_model, inherited = (
+            resolve_session_model(text, getattr(req, "history", None)) if retail_market.CN else (None, False)
+        )
+        # 1) Unambiguous single-model troubleshooting/RAG turn (zero billing/order cues).
+        if active_model and not has_order_id and not has_billing_cue and (not inherited or has_troubleshoot_cue):
+            return ("general", "query", "cn_model_support")
+
+        # 2) Unambiguous billing/order write or refund-followup turn (zero troubleshooting cues).
+        if not has_troubleshoot_cue and not (active_model and not has_billing_cue):
+            if getattr(req, "retail_plan", None) or (has_order_id and has_billing_cue) or re.search(
+                r"(?:修改|更改)(?:我(?:的)?)?(?:账户)?(?:默认)?地址|搬家.*地址|取消(?:我(?:的)?)?(?:待处理)?订单",
+                text, re.I,
+            ):
+                return ("billing", "refund", "explicit_billing")
+        return None
 
     def finish_single(self, req, decision, response, t0):
         """单角色结果沿用原升级核验与轨迹。"""

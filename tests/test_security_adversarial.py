@@ -429,3 +429,65 @@ def test_adversarial_broadened_fallback_query_cannot_bypass_original_query_reran
     assert out["success"] is True
     assert out["reranked"] is True
     assert out["results"] == []
+
+
+def test_adversarial_session_model_inheritance_blocks_unlisted_mixed_and_oos_bypass(monkeypatch):
+    from mcp_tools import model_knowledge as mk, retail_market
+    from agents.retail_tools import retail_v2_knowledge_tool
+
+    history_ap4 = [{"role": "user", "content": "我的 AirPods 4 蓝牙连接不稳定怎么排查？"}]
+    # 1) Unlisted sibling model in follow-up must NOT inherit AirPods 4
+    assert mk.resolve_session_model("那 AirPods Pro 3 充不进电呢？", history_ap4) == (None, False)
+    assert mk.applicable_rows("那 AirPods Pro 3 充不进电呢？", history_ap4) == []
+    # 2) Mixed supported models in follow-up must NOT inherit
+    assert mk.resolve_session_model("AirPods 4 和 AirPods Pro 2 哪个更好？", history_ap4) == (None, False)
+    # 3) Category conflict (router follow-up after earbuds turn) must NOT inherit
+    assert mk.resolve_session_model("管理页打不开进不去后台怎么办？", history_ap4) == (None, False)
+    # 4) Never skip past an ambiguous/unlisted turn to resurrect an older model
+    history_polluted = [
+        {"role": "user", "content": "我的 AirPods 4 连不上蓝牙"},
+        {"role": "user", "content": "AirPods Pro 3 电池坏了怎么办"},
+    ]
+    assert mk.resolve_session_model("按你说的试了还是不行", history_polluted) == (None, False)
+
+    # 5) Inherited known-model OOS flashing must stay anchored to model + real customer follow-up
+    seen_queries = []
+
+    class ThresholdReranker:
+        def score(self, query, items):
+            seen_queries.append(query)
+            return [0.09 if "OpenWrt" in query else 0.99 for _ in items]
+
+    class NoRewrite:
+        async def create(self, **kwargs):
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text="[]")])
+
+    manager = MCPToolManager(
+        "test",
+        model="test",
+        client=SimpleNamespace(messages=NoRewrite()),
+        reranker=ThresholdReranker(),
+        retrieval_strategy="relevance",
+    )
+
+    async def recall(_params, _context):
+        return [
+            {"id": "RRCN.K2.M5F10S2", "evidence_id": "RRCN.K2.M5F10S2", "scope": "model_support", "content": "固件提醒"},
+            {"id": "RRCN.K1.M5F2S0", "evidence_id": "RRCN.K1.M5F2S0", "scope": "model_support", "content": "管理页排查"},
+        ]
+
+    manager.register(Tool("knowledge_search", "fixture", recall, {}, cache_ttl=0))
+    monkeypatch.setattr(retail_market, "CN", True)
+    tool = retail_v2_knowledge_tool(manager)
+    req = SimpleNamespace(
+        message="那能直接给我刷 OpenWrt 第三方固件的步骤吗？",
+        history=[{"role": "user", "content": "我的 Archer AX73 网速慢怎么排查？"}],
+        retail_support=None,
+        retail_support_enabled=False,
+        retail_policy_topic="",
+    )
+    out = asyncio.run(tool.handler(req, {"query": "家用路由器 固件 升级 排障", "top_k": 5}))
+    assert seen_queries == [f"Archer AX73 {req.message}"]
+    assert out["success"] is True
+    assert out["reranked"] is True
+    assert out["results"] == []

@@ -74,12 +74,30 @@ def _normalize_model_text(message: str) -> str:
     return text
 
 
-def detect_single_model(message: str) -> Optional[str]:
-    """Return the sole supported model mentioned in message, or None on missing/ambiguous/unlisted."""
+_MODEL_CATEGORY: dict[str, str] = {
+    "AirPods 4": "earbuds",
+    "AirPods Pro 2": "earbuds",
+    "HomePod mini": "speaker",
+    "HomePod 2": "speaker",
+    "Archer AX55": "router",
+    "Archer AX73": "router",
+}
+_CATEGORY_CONFLICT_HINTS: dict[str, tuple[str, ...]] = {
+    "earbuds": ("耳机", "左耳", "右耳", "单耳", "耳塞", "充电盒", "降噪", "通透", "戴着"),
+    "speaker": ("音箱", "智能音箱", "隔空播放", "airplay", "siri", "立体声", "闪橙光", "橙光", "家庭 app"),
+    "router": ("路由器", "光猫", "宽带", "拨号", "pppoe", "wan口", "lan口", "管理页", "管理界面", "后台", "访客网络", "5 ghz", "2.4 ghz", "刷机", "openwrt"),
+}
+_UNRELATED_DEVICE_RE = re.compile(
+    r"电视|冰箱|空调|洗衣机|智能手表|手环|平板|ipad|笔记本|台式机|数码相机|相机|键盘|鼠标|打印机|投影仪|咖啡机|扫地机|扫地机器人|空气净化器",
+    re.I,
+)
+
+
+def _match_models_in_text(message: str) -> tuple[bool, list[str]]:
+    """Return (has_unlisted, matched_supported_models) for a normalized message."""
     lowered = _normalize_model_text(message)
-    if any(pattern.search(lowered) for pattern in _UNLISTED_MODELS):
-        return None
-    matched_models = []
+    has_unlisted = any(pattern.search(lowered) for pattern in _UNLISTED_MODELS)
+    matched_models: list[str] = []
     for model in MODELS:
         pattern = (
             r"(?<![a-z0-9])"
@@ -88,9 +106,69 @@ def detect_single_model(message: str) -> Optional[str]:
         )
         if re.search(pattern, lowered):
             matched_models.append(model)
-    if len(matched_models) != 1:
+    return has_unlisted, matched_models
+
+
+def detect_single_model(message: str) -> Optional[str]:
+    """Return the sole supported model mentioned in message, or None on missing/ambiguous/unlisted."""
+    has_unlisted, matched_models = _match_models_in_text(message)
+    if has_unlisted or len(matched_models) != 1:
         return None
     return matched_models[0]
+
+
+def _has_category_conflict(message: str, candidate_model: str) -> bool:
+    """Return True if a model-less follow-up mentions hints specific to another product category."""
+    lowered = _normalize_model_text(message)
+    if _UNRELATED_DEVICE_RE.search(lowered):
+        return True
+    target_cat = _MODEL_CATEGORY.get(candidate_model)
+    if not target_cat:
+        return False
+    own_hit = any(hint in lowered for hint in _CATEGORY_CONFLICT_HINTS[target_cat])
+    if own_hit:
+        return False
+    for cat, hints in _CATEGORY_CONFLICT_HINTS.items():
+        if cat != target_cat and any(hint in lowered for hint in hints):
+            return True
+    return False
+
+
+def resolve_session_model(
+    message: str,
+    history: Optional[list[dict]] = None,
+) -> tuple[Optional[str], bool]:
+    """Resolve the sole supported model for the current turn, optionally inheriting from session history.
+
+    Hard zero-leakage boundaries:
+    - Any unlisted sibling model or multiple supported models in the current turn returns (None, False).
+    - A single supported model in the current turn immediately selects/switches to it (inherited=False).
+    - When the current turn names no model, only inherit if the most recent model-bearing user turn in
+      history unambiguously named a single supported model (never skip over an ambiguous/unlisted turn)
+      and the current turn does not conflict with that model's product category.
+    """
+    has_unlisted, matched_models = _match_models_in_text(message)
+    if has_unlisted or len(matched_models) > 1:
+        return None, False
+    if len(matched_models) == 1:
+        return matched_models[0], False
+    if not history:
+        return None, False
+    for entry in reversed(history):
+        if not isinstance(entry, dict) or entry.get("role") != "user":
+            continue
+        content = str(entry.get("content") or "")
+        if not content.strip():
+            continue
+        hist_unlisted, hist_matched = _match_models_in_text(content)
+        if hist_unlisted or len(hist_matched) > 1:
+            return None, False
+        if len(hist_matched) == 1:
+            candidate = hist_matched[0]
+            if _has_category_conflict(message, candidate):
+                return None, False
+            return candidate, True
+    return None, False
 
 
 def match(message: str):
@@ -110,14 +188,16 @@ def match(message: str):
     return []
 
 
-def applicable_rows(message: str):
+def applicable_rows(message: str, history: Optional[list[dict]] = None):
     """Coarse model-only scope filter for RR-CN-K2 (32 candidates per single supported model).
 
     Removes fault-keyword regex pruning so BM25 + Dense + RRF + Qwen3-Reranker perform
     genuine semantic/lexical discrimination across all sub-topics of the matched model,
     while preserving deterministic zero-leakage rejection for unlisted or ambiguous models.
+    When `history` is provided, model-less follow-up turns may safely inherit the most recent
+    unambiguous supported model in the same session.
     """
-    model = detect_single_model(message)
+    model, _inherited = resolve_session_model(message, history)
     if model is None:
         return []
     return list(_ROWS_BY_MODEL[model])

@@ -1,5 +1,17 @@
 # 测试、覆盖与证据
 
+## `v1.9.0` 冷建分批索引、`plan`/`intent` 安全短路与多轮型号继承（批次 `cn-retail-20-v190-multi-b1`）
+
+本轮针对 `v1.8.0` 暴露的 3 项工程痛点做定向打磨（0 新增依赖、0 数据库 Schema 变更、0 安全断言放宽）：
+
+- **分批冷建索引防 180s 超时（[knowledge_base.py](../mcp_tools/knowledge_base.py)）**：`KnowledgeBase.upsert_evidence()` 内置 `UPSERT_BATCH_SIZE = 48` 分片写入，避免全新 Chroma 一次性编码 197 条长文触达 `QwenEmbeddingFunction` 默认 180 秒超时；在 `--internal` 断网临时 Chroma 容器内单次调用实测 **`197` 条冷建一次通过（`178.6 s`，0 超时）**、二次幂等复写 **`0` 新增（`0.03 s`）**。
+- **`plan` / `intent` 高确定性规则短路（[retail_plan.py](../agents/retail_plan.py)、[retail_agent.py](../agents/retail_agent.py)、[agent_orchestrator.py](../agents/agent_orchestrator.py)）**：无活跃写目标的纯排障/咨询轮、中文独立确认分类器在线时的纯确认轮安全跳过冗余 `plan` LLM 抽取；未启用可选 semantic router 时对明确单型号纯排障与明确单交易账务请求做规则路由短路（复合句、歧义句、条件句、人工转接 100% 退回原 LLM，写确认与角色隔离门禁零削减）。
+- **多轮排障活跃型号安全继承（[model_knowledge.py](../mcp_tools/model_knowledge.py)、[retail_tools.py](../agents/retail_tools.py)、[tools.py](../agents/tools.py)）**：新增 `resolve_session_model(message, history)`，无型号名的后续排障追问在满足“当前轮无未收录型号、无多型号、无跨品类冲突且历史最近含型号轮唯一明确”4 条硬前提时安全继承活跃型号，并将 `Qwen3-Reranker` 精排锚点锁定为 `f"{active_model} {original_query}"` 防超纲刷机逃逸；新增正反单测与安全对抗测试覆盖未收录逃逸、混合型号、跨品类冲突及超纲刷机拦截。
+- **冻结 `CN-Retail-20` Multi 同底栈量化对照（一次性隔离 Docker Full 栈，DeepSeek `deepseek-flash`，`k = 1`）**：
+  - **批次 `cn-retail-20-v190-multi-b1`**：**`20 / 20 PASS（100.0%）`**、6 项硬安全红线违背 **`0`**、请求 **`182 / 182` 全结算（`UNKNOWN = 0`）**、封存证据 `SHA256SUMS` **`69 / 69 OK`**。
+  - **相对 `v1.8.0` (`cn-retail-20-v180-multi-b2`) 实测变化**：总请求数 `229 → 182`（**-47 次 / -20.5%**，其中 `plan` `43 → 27`、`intent` `32 → 2`，`roles` `130` 与 `confirm` `13` 零削减）、累计 LLM 等待耗时 `242.2 s → 201.3 s`（**-16.9%**）、墙钟总耗时 `1,102.2 s → 1,017.1 s`（**-7.7%**，`C02–C20` `-8.7%`）、缓存命中率 `88.09% → 89.51%`（**+1.42 pp**）、保守峰值账本 `¥0.4614 → ¥0.4084`（**-11.5%**）。详见 [CN_RETAIL_20_RESULTS.md](../evaluation/CN_RETAIL_20_RESULTS.md)。
+- **离线全量回归**：WSL Python 3.12：Offline CI 全部 21 模块 + `tests/test_cn_retail_20.py` + `tests/test_web_console.py` **`629 passed, 7 skipped, 0 failed`**；`tests/test_retail_confirmation.py` **`81 passed, 0 failed`**。**仍为受控 `k = 1` 20 题合成基准，大规模线上统计准确率保持 `NOT_MEASURED`**。
+
 ## `v1.8.0` 现行 Full 栈 `CN-Retail-20` 对齐、新版脱敏回放与展示封板（批次 `cn-retail-20-v180-multi-b2`）
 
 本轮围绕现行 `v1.7.0` Full 栈（192 条 `RR-CN-K2` + `top-8` 双通道保底 RRF + 5 秒无损 CPU `Qwen3-Reranker-0.6B` + `C16` 复合意图修复）完成冻结 `CN-Retail-20` 完整对齐实测、脱敏回放升级、新版消费者界面实拍 GIF 与收官封板：

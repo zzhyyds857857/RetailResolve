@@ -915,3 +915,53 @@ def test_publish_check_hook_revises_aligned_guard_findings():
     assert feedback is not None
     assert "non-CNY currency" in feedback
     assert "no matching verified business event" in feedback
+
+
+def test_plan_extraction_short_circuit_and_deterministic_intent_boundaries(monkeypatch):
+    from agents.agent_orchestrator import AgentOrchestrator, Request
+    from agents.retail_plan import can_skip_extraction
+    from mcp_tools import retail_market
+
+    empty_plan = {"goals": []}
+    # 1) Pure troubleshooting / refund-status question with no open goals -> skip plan LLM
+    assert can_skip_extraction(empty_plan, [], "我的 HomePod mini 隔空播放连不上，能按资料排查吗？") == "no_write_intent"
+    assert can_skip_extraction(empty_plan, [], "刚才订单 #W8770097 的退款是不是已经到账了？") == "no_write_intent"
+    # Any write/drop verb or open goal must NOT skip
+    assert can_skip_extraction(empty_plan, [], "请取消订单 #W8770097") is None
+    assert can_skip_extraction(empty_plan, [], "我搬家了，帮我改一下默认地址") is None
+    assert can_skip_extraction({"goals": [{"id": "G1", "kind": "return", "status": "open"}]}, [], "好的我试过了") is None
+
+    # 2) Pure confirmation skips plan LLM only when independent confirmation classifier is enabled
+    pending = [{"op_id": "OP-1", "kind": "cancel", "order_id": "#W8770097", "status": "displayed"}]
+    plan_await = {"goals": [{"id": "G1", "kind": "cancel", "order_id": "#W8770097", "status": "awaiting_confirmation"}]}
+    assert can_skip_extraction(plan_await, pending, "核对无误，确认取消订单 #W8770097。", allow_pure_confirmation=True) == "pure_confirmation"
+    assert can_skip_extraction(plan_await, pending, "核对无误，确认取消订单 #W8770097。", allow_pure_confirmation=False) is None
+    # Conditional, withdrawal, compound, or foreign-order confirmation must NOT skip
+    assert can_skip_extraction(plan_await, pending, "如果10分钟内秒到账我就确认取消，否则千万别取消。", allow_pure_confirmation=True) is None
+    assert can_skip_extraction(plan_await, pending, "确认取消，顺便再帮我修改收货地址。", allow_pure_confirmation=True) is None
+    assert can_skip_extraction(plan_await, pending, "确认取消 #W9999999", allow_pure_confirmation=True) is None
+    assert can_skip_extraction(plan_await, pending, "撤回取消申请", allow_pure_confirmation=True) is None
+
+    # 3) Deterministic intent routing boundaries
+    monkeypatch.setattr(retail_market, "CN", True)
+    assert AgentOrchestrator._retail_deterministic_intent(
+        Request(message="我的 HomePod mini 隔空播放连不上，怎么排查？", user_id="u", conv_id="c")
+    ) == ("general", "query", "cn_model_support")
+    assert AgentOrchestrator._retail_deterministic_intent(
+        Request(
+            message="这些步骤我都试过了，还是放不出声音。",
+            user_id="u",
+            conv_id="c",
+            history=[{"role": "user", "content": "我的 HomePod mini 隔空播放失败怎么办？"}],
+        )
+    ) == ("general", "query", "cn_model_support")
+    assert AgentOrchestrator._retail_deterministic_intent(
+        Request(message="请帮我取消待处理订单 #W8770097，误下单了。", user_id="u", conv_id="c")
+    ) == ("billing", "refund", "explicit_billing")
+    # Human handoff or compound troubleshooting + billing must fall back to LLM (None)
+    assert AgentOrchestrator._retail_deterministic_intent(
+        Request(message="请转人工客服帮我取消订单 #W8770097", user_id="u", conv_id="c")
+    ) is None
+    assert AgentOrchestrator._retail_deterministic_intent(
+        Request(message="我的 HomePod mini 隔空播放还是连不上，顺便退货订单 #W9800002", user_id="u", conv_id="c")
+    ) is None

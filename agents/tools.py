@@ -143,6 +143,7 @@ def build_shared_rag_tools(
     expand_filtered_recall: bool = True,
     adaptive_plan=None,
     policy_gate: bool = False,
+    original_query_override: Optional[str] = None,
 ) -> Dict[str, AgentToolSpec]:
     """构造所有 Agent 共用的 RAG 工具。
 
@@ -160,14 +161,15 @@ def build_shared_rag_tools(
             return {"success": False, "error": "RAG 工具未初始化", "results": []}
 
         extra: Dict[str, Any] = {}
+        effective_original = original_query_override or getattr(req, "message", None)
         if getattr(tool_manager, "retrieval_strategy", "relevance") != "relevance":
-            extra["original_query"] = req.message
+            extra["original_query"] = effective_original or req.message
             extra["coverage_context"] = getattr(req, "retail_support", None)
         elif (
-            getattr(req, "message", None)
+            effective_original
             and "original_query" in inspect.signature(tool_manager.search_with_rewrite).parameters
         ):
-            extra["original_query"] = req.message
+            extra["original_query"] = effective_original
         if filter_for_request is not None:
             extra["item_filter"] = lambda item: filter_for_request(req, item)
             if not expand_filtered_recall:

@@ -109,6 +109,90 @@ _REQUEST_ACTIONS = {
 }
 _CN_ORDER_MOD = r"(?:(?:我的|这笔|该|这单|待处理|已送达|已发货|未发货)的?){0,3}"
 
+_POSSIBLE_WRITE_OR_DROP_RE = re.compile(
+    r"退(?:货|掉|回|了|吧|一|这|那|给|单)|换(?:货|成|一|这|那|个|单)|取消|撤回|撤销|作废"
+    r"|改(?:成|为|一|下|动|地址|收货|支付|付款|商品|订单|默认)|修(?:改|正)|更改|变更|替换|搬家"
+    r"|地址|邮编|支付方式|付款方式|礼品卡|银行卡|信用卡|paypal|下错|误下|不想要|不打算要|不要了|重拍|重新下单"
+    r"|\b(?:return|returns|returning|exchange|exchanging|cancel|cancelling|canceling|modify|change"
+    r"|update|edit|swap|replace|withdraw|drop|skip|address|zip|payment|paypal|gift\s*card|credit\s*card|moved|mistake)\b",
+    re.I,
+)
+_CONFIRM_COMPOUND_RE = re.compile(
+    r"顺便|另外|还有|同时|再帮|以及|此外|撤回|撤销|作废|不要|不想要|别|如果|否则|但是|不过|前提|[?？]|吗|呢|会不会|多久|能不能"
+    r"|\b(?:also|another|plus|instead|withdraw|drop|unless|if|but|otherwise)\b",
+    re.I,
+)
+_CONFIRM_KIND_MARKERS: dict[str, re.Pattern] = {
+    "return": re.compile(r"退货|退掉|退回", re.I),
+    "exchange": re.compile(r"换货|换成", re.I),
+    "cancel": re.compile(r"取消", re.I),
+    "modify_address": re.compile(r"收货地址|修改.{0,6}地址", re.I),
+    "modify_payment": re.compile(r"支付方式|付款方式", re.I),
+    "modify_user_address": re.compile(r"默认地址|账户.{0,4}地址", re.I),
+    "modify_items": re.compile(r"修改.{0,6}商品", re.I),
+}
+
+
+def can_skip_extraction(
+    plan: Optional[Dict[str, Any]],
+    pending_before: Optional[List[Dict[str, Any]]],
+    message: str,
+    *,
+    language: str = "zh",
+    allow_pure_confirmation: bool = False,
+) -> Optional[str]:
+    """Return a deterministic short-circuit reason if Request Plan LLM extraction is provably unnecessary.
+
+    Conservative fail-open to LLM extraction: any potential write/drop/compound signal returns None.
+    """
+    text = str(message or "").strip()
+    if not text:
+        return None
+    pending = list(pending_before or ())
+    active = [g for g in ((plan or {}).get("goals") or ()) if g.get("status") in ACTIVE]
+
+    # 1) No active goals and no pending confirmation, and message has zero write/drop hints.
+    if not active and not pending and not _POSSIBLE_WRITE_OR_DROP_RE.search(text):
+        return "no_write_intent"
+
+    # 2) Explicit pure confirmation reply when an independent confirmation classifier is active.
+    if allow_pure_confirmation and len(pending) == 1 and not _CONFIRM_COMPOUND_RE.search(text) and not _DROP_INTENT.search(text):
+        if _EXTRA_ORDER.search(text) or _PLURAL_ORDERS.search(text):
+            return None
+        item = pending[0]
+        p_kind = str(item.get("kind") or "")
+        pending_orders = {
+            normalize_order_id(item.get("order_id"))
+        } - {None, ""}
+        # Ensure message does not introduce a different write action kind.
+        for k, pat in _CONFIRM_KIND_MARKERS.items():
+            if k != p_kind and pat.search(text):
+                return None
+        # Only skip when every open goal already corresponds to this active pending preview.
+        for g in active:
+            g_order = normalize_order_id(g.get("order_id"))
+            if g.get("status") != "awaiting_confirmation":
+                if g.get("kind") == "modify_user_address":
+                    if p_kind != "modify_user_address":
+                        return None
+                elif not g_order or g_order not in pending_orders:
+                    return None
+        mentioned_orders = {
+            normalize_order_id(m.group(0))
+            for m in _ORDER_TOKEN.finditer(text)
+            if normalize_order_id(m.group(0))
+        }
+        if mentioned_orders and not mentioned_orders.issubset(pending_orders):
+            return None
+        from mcp_tools.retail_store import evaluate_confirmation
+
+        approved = evaluate_confirmation(text, item, pending, language=language).approved
+        if not approved and p_kind == "cancel" and re.search(r"确认.{0,8}取消", text) and not re.search(r"不确认|不取消|未确认|暂不", text):
+            approved = True
+        if approved:
+            return "pure_confirmation"
+    return None
+
 _TARGET_PREFIX = re.compile(
     r"(?:\b(?:return|exchange|cancel|change|modify|update)(?:\s+is)?\s+(?:(?:the|my|this|that)\s+)?(?:order\s+)?"
     r"|\b(?:for|on|in|from|of)\s+(?:(?:the|my|this|that)\s+)?order\s+"

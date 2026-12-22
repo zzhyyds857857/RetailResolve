@@ -455,15 +455,43 @@ class RetailService:
                 "accepted": [a["action"] for a in out["accepted"]],
                 "rejected": [r["reason"] for r in out["rejected"]]}
 
-    async def _update_plan(self, message, client_user_id, conv_id, turn, after_event_id) -> Dict[str, Any]:
+    async def _update_plan(
+        self,
+        message,
+        client_user_id,
+        conv_id,
+        turn,
+        after_event_id,
+        pending_before=(),
+    ) -> Dict[str, Any]:
         """抽取本轮用户提出或放弃的请求并校验引用后更新清单；同一轮只处理一次。"""
         if self.plan_client is None:
             return {}
-        from agents.retail_plan import apply_ops, extract
+        from agents.retail_plan import apply_ops, can_skip_extraction, extract
 
         plan, processed = self.store.request_plan(client_user_id, conv_id)
         if processed >= turn:
             return {"error": "plan_turn_invalid"}
+        skip_reason = can_skip_extraction(
+            plan,
+            pending_before,
+            message,
+            language=self.language,
+            allow_pure_confirmation=(self.language == "zh" and self.confirmation_client is not None),
+        )
+        if skip_reason is not None:
+            self.store.save_request_plan(client_user_id, conv_id, plan, turn)
+            live_events.emit("check", "request_plan_skipped", turn=turn, reason=skip_reason)
+            return {
+                "processed_turn": turn,
+                "accepted": [],
+                "rejected": [],
+                "clarification": None,
+                "write_unresolved": False,
+                "rejected_links": [],
+                "only_rejected_links": False,
+                "skipped": skip_reason,
+            }
         history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
         with live_events.span("step", "request_plan") as live:
@@ -553,7 +581,10 @@ class RetailService:
             self._judge_confirmations(message, client_user_id, conv_id, turn,
                                       [] if withdrawal is not None else pending_before),
             self._update_facts(message, client_user_id, conv_id, turn),
-            self._update_plan(message, client_user_id, conv_id, turn, first_event_id)
+            self._update_plan(
+                message, client_user_id, conv_id, turn, first_event_id,
+                pending_before=[] if withdrawal is not None else pending_before,
+            )
             if closed_confirmation is None else asyncio.sleep(0, result={}))
         # 根据已有业务事件和待确认记录刷新请求清单
         plan = self._refresh_plan(client_user_id, conv_id, pending_before) if self.plan_client is not None else None

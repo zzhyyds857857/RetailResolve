@@ -357,3 +357,52 @@ def test_rrf_dual_channel_floor_protects_top8_rerank_pool_against_lexical_noise(
     # Within top-8, items remain sorted by descending RRF score.
     scores = [r["rrf_score"] for r in protected[:8]]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_upsert_evidence_batches_large_corpus_and_remains_idempotent():
+    from mcp_tools.knowledge_base import KnowledgeBase
+
+    stored: dict[str, tuple[str, dict]] = {}
+    batch_sizes: list[int] = []
+
+    class FakeCollection:
+        def get(self, ids, include):
+            found_ids = [i for i in ids if i in stored]
+            return {
+                "ids": found_ids,
+                "documents": [stored[i][0] for i in found_ids],
+                "metadatas": [stored[i][1] for i in found_ids],
+            }
+
+        def upsert(self, ids, documents, metadatas):
+            batch_sizes.append(len(ids))
+            for i, d, m in zip(ids, documents, metadatas):
+                stored[i] = (d, m)
+
+    kb = KnowledgeBase.__new__(KnowledgeBase)
+    kb._collection = FakeCollection()
+    passages = [
+        {"evidence_id": f"E{i:03d}", "doc_id": "D1", "title": f"T{i}", "content": f"内容段落 {i}"}
+        for i in range(110)
+    ]
+    added = kb.upsert_evidence(passages)
+    assert added == 110
+    assert batch_sizes == [48, 48, 14]
+    # Re-running with identical passages must be a 0-upsert idempotent no-op
+    assert kb.upsert_evidence(passages) == 0
+    assert batch_sizes == [48, 48, 14]
+
+
+def test_session_model_inheritance_supports_followup_and_model_switching():
+    from mcp_tools.model_knowledge import applicable_rows, resolve_session_model
+
+    hist = [
+        {"role": "user", "content": "我的 HomePod mini 隔空播放失败、AirPlay 连不上，能先按资料给我排查建议吗？"},
+        {"role": "assistant", "content": "请先核实手机和音箱在同一局域网。"},
+    ]
+    # Model-less follow-up inherits HomePod mini
+    assert resolve_session_model("这些排查步骤我都按顺序试过了，还是放不出声音，没有解决。", hist) == ("HomePod mini", True)
+    rows = applicable_rows("这些排查步骤我都按顺序试过了，还是放不出声音，没有解决。", hist)
+    assert len(rows) == 32 and all(r["model"] == "HomePod mini" for r in rows)
+    # Explicit switch to another supported model overrides history
+    assert resolve_session_model("顺便问下我的 Archer AX55 管理页进不去怎么排查？", hist) == ("Archer AX55", False)

@@ -64,6 +64,7 @@ class KnowledgeBase:
     """由 ChromaDB 服务或本地持久化支撑的 RAG 知识库。"""
 
     COLLECTION_NAME = "knowledge_base"
+    UPSERT_BATCH_SIZE = 48
 
     def __init__(
         self,
@@ -216,7 +217,7 @@ class KnowledgeBase:
                 metadata[key] = str(passage.get(key))
         return metadata
 
-    def upsert_evidence(self, passages: List[Dict[str, Any]]) -> int:
+    def upsert_evidence(self, passages: List[Dict[str, Any]], *, batch_size: Optional[int] = None) -> int:
         """按 evidence_id 原样写入知识段，不切块；返回新增数量。
 
         重复导入相同内容保持幂等；同一 ID 的内容或来源不一致时在写入前
@@ -286,11 +287,14 @@ class KnowledgeBase:
                 )
 
         if new_ids:
-            self._collection.upsert(
-                ids=new_ids,
-                documents=new_docs,
-                metadatas=new_metas,
-            )
+            step = max(1, int(batch_size or self.UPSERT_BATCH_SIZE))
+            for start in range(0, len(new_ids), step):
+                end = start + step
+                self._collection.upsert(
+                    ids=new_ids[start:end],
+                    documents=new_docs[start:end],
+                    metadatas=new_metas[start:end],
+                )
             logger.info(f"零售证据写入 {len(new_ids)} 段")
         return len(new_ids)
 
