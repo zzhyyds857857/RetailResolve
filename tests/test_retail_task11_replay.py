@@ -60,7 +60,8 @@ def test_archived_task11_with_ambiguous_targets_stops_before_writes(tmp_path, mo
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
     monkeypatch.setattr(retail_runtime, "build_budgeted_client", build_client)
     monkeypatch.setenv("LLM_MODEL", "scripted")
-    monkeypatch.setattr(web_console, "asset_paths", lambda: (config.SEED_PATH, config.POLICY_PATH))
+    from api import web_core
+    monkeypatch.setattr(web_core, "asset_paths", lambda: (config.SEED_PATH, config.POLICY_PATH))
 
     manager = web_console.SessionManager(tmp_path / "sessions", runtime_factory=web_console.build_session_runtime)
     app = web_console.create_app(manager)

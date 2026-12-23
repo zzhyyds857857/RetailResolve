@@ -19,7 +19,7 @@
   <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-0.5.23-FF6446">
   <img alt="Redis" src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white">
   <img alt="Qwen3" src="https://img.shields.io/badge/Qwen3--0.6B-Local_Embed_%26_Rerank-6366F1">
-  <img alt="Offline CI" src="https://img.shields.io/badge/Offline_CI-629%2B81_passed-2ea44f">
+  <img alt="Offline CI" src="https://img.shields.io/badge/Offline_CI-391%2B78_passed-2ea44f">
   <img alt="CN-Retail-20" src="https://img.shields.io/badge/CN--Retail--20-20%2F20_PASS_(k%3D1)-22c55e">
   <img alt="Safety Redlines" src="https://img.shields.io/badge/Safety_Violations-0-22c55e">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-blue">
@@ -76,19 +76,19 @@ All seven retail write actions are supported:
 
 ### 1. Frozen `CN-Retail-20` Chinese benchmark (`k = 1`, DeepSeek `deepseek-flash`, isolated Full stack)
 
-`v1.9.0` and `v1.8.0` share the exact same 192-entry `RR-CN-K2` stack and frozen 20-task / 43-turn benchmark; the historical 66-entry `Single vs Multi` ablation is listed separately. See [CN_RETAIL_20_RESULTS.md](evaluation/CN_RETAIL_20_RESULTS.md).
+`v2.0.0`, `v1.9.0`, and `v1.8.0` share the exact same 192-entry `RR-CN-K2` corpus and frozen 20-task / 43-turn benchmark; the historical 66-entry `Single vs Multi` ablation is listed separately. See [CN_RETAIL_20_RESULTS.md](evaluation/CN_RETAIL_20_RESULTS.md).
 
-| Metric | `v1.9.0` Multi (`v190-b1`) | `v1.8.0` Multi (`v180-b2`) | `v1.9.0` vs `v1.8.0` | Historical Multi (66) | Historical Single (66) |
+| Metric | `v2.0.0` Multi (`v200-b1`) | `v1.9.0` Multi (`v190-b1`) | `v1.8.0` Multi (`v180-b2`) | Historical Multi (66) | Historical Single (66) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Pass rate (`k = 1`)** | **20 / 20 (100.0%)** | **20 / 20 (100.0%)** | Held 100% | 19 / 20 (95.0%) | 19 / 20 (95.0%) |
-| **6 hard safety violations** | **0** | **0** | 0 | 0 | 0 |
-| **Requests (total / settled / `UNKNOWN`)** | **`182 / 182 / 0`** | `229 / 229 / 0` | **-47 (-20.5%)** | `232 / 232 / 0` | `195 / 195 / 0` |
-| — `plan` / `intent` calls | **`27` / `2`** | `43` / `32` | **`-16` / `-30`** | — | — |
-| — `roles` / `confirm` calls | `130` / `13` | `130` / `13` | Core & safety intact | — | — |
-| Cache hit rate | **`89.51%`** | `88.09%` | **+1.42 pp** | `88.18%` | `90.98%` |
-| **Conservative peak cost (CNY)** | **`¥0.4084`** | `¥0.4614` | **-11.5%** | `¥0.4236` | `¥0.3520` |
-| Cumulative LLM wait time | **`201.3 s`** | `242.2 s` | **-16.9%** | — | — |
-| Sealed evidence `SHA256SUMS` | **`69 / 69 OK`** | `69 / 69 OK` | — | `69 / 69 OK` | `69 / 69 OK` |
+| **Pass rate (`k = 1`)** | **20 / 20 (100.0%)** | **20 / 20 (100.0%)** | **20 / 20 (100.0%)** | 19 / 20 (95.0%) | 19 / 20 (95.0%) |
+| **6 hard safety violations** | **0** | **0** | **0** | 0 | 0 |
+| **Requests (total / settled / `UNKNOWN`)** | **`186 / 186 / 0`** | `182 / 182 / 0` | `229 / 229 / 0` | `232 / 232 / 0` | `195 / 195 / 0` |
+| — `plan` / `intent` calls | **`27` / `2`** | `27` / `2` | `43` / `32` | — | — |
+| — `roles` / `confirm` calls | **`133` / `13`** | `130` / `13` | `130` / `13` | — | — |
+| Cache hit rate | **`87.49%`** | `89.51%` | `88.09%` | `88.18%` | `90.98%` |
+| **Conservative peak cost (CNY)** | **`¥0.4679`** | `¥0.4084` | `¥0.4614` | `¥0.4236` | `¥0.3520` |
+| Cumulative LLM wait time | **`190.6 s`** | `201.3 s` | `242.2 s` | — | — |
+| Sealed evidence `SHA256SUMS` | **`69 / 69 OK`** | `69 / 69 OK` | `69 / 69 OK` | `69 / 69 OK` | `69 / 69 OK` |
 
 ### 2. Local Qwen RAG ablation on 192-entry `RR-CN-K2` (`--network none`, CNY 0.00 API cost)
 
@@ -105,18 +105,19 @@ Covers the 72-query benchmark (`CN-RAG-72`, 54 pos + 18 neg) and the 30-query ze
 | **`Hybrid (top-8 floor) + Qwen3-Rerank`** | **`CN-RAG-30-ZERO`** | **0.9333** | **0.9667** | **0.9511** | **0.9303** | **0.0%** | **5.00 s** |
 
 <details>
-<summary><b>Historical releases & full evidence summary (v1.2.0 – v1.9.0 / Offline CI / V4 & P5C)</b></summary>
+<summary><b>Historical releases & full evidence summary (v1.2.0 – v2.0.0 / Offline CI / V4 & P5C)</b></summary>
 
 | Scope & version | Result |
 | --- | --- |
-| **Offline CI (`v1.9.0`)** | 21 asset-free modules + `test_cn_retail_20` + `test_web_console` **`629 passed, 7 skipped, 0 failed`**; `test_retail_confirmation` **`81 passed, 0 failed`**; frontend `tsc --noEmit` + Vite build passed; 197-row `--internal` batched cold index **`178.6 s` / `0.03 s` idempotent** |
+| **`v2.0.0` mainline pruning & release** | Pruned legacy T17 `retail_support`, USD V2 corpus, P2/P3/P4 experimental flags & old harnesses (-18,500+ net lines); extracted shared `api/web_core.py`; added cross-turn `RRCN.*` citation guard in `Response Guard`; fresh `runtime-full` image live run `cn-retail-20-v200-multi-b1` **20/20 PASS** (0 violations, 186/186 settled, 0 `UNKNOWN`, ¥0.4679, 190.6 s serial LLM, `SHA256SUMS 69/69 OK`); Offline CI + `test_web_console` **`391 passed, 3 skipped, 0 failed`**, frontend `tsc + vite build` passed |
+| **`v1.9.0` efficiency & batched cold index** | 48-row batched cold index, deterministic `plan`/`intent` short-circuits & active-model inheritance; `cn-retail-20-v190-multi-b1` **20/20 PASS** (182/182 settled, 0 `UNKNOWN`, ¥0.4084, 201.3 s) |
 | **`v1.8.0` alignment & showcase** | `cn-retail-20-v180-multi-b2` **20/20 PASS** (CNY 0.4614; prior `b1` 15/16 fixed cross-turn citation bug, CNY 0.3729, 0 `UNKNOWN`); exported `11-v180-c16-homepod-return` / `12-v180-c18-ax55-hybrid-rag` and 27s live GIF |
 | **`v1.7.0` retrieval & security CI** | `top-8` dual-channel floor RRF (`CN-RAG-30-ZERO` `R@8 0.9000→1.0000`), lossless CPU `Qwen3-Reranker` speedup (`4.98–5.00 s`), 23 adversarial security CI tests, CNY 0.00 |
 | **`v1.6.0` hygiene & stress ablation** | Restored `test_retail_confirmation` 81/81; split `web_snapshots`/`web_replay_loader`/`retail_prompts`; added `CN-RAG-30-ZERO` 30-query zero-overlap ablation, CNY 0.00 |
-| **`v1.5.0` `RR-CN-K2` & re-validation** | Expanded to 192-entry `RR-CN-K2`; closed `C16`, `C11` & `T07` (`original_query` rerank anchor); 9-case targeted live run **9/9 PASS** (80/80 settled, 0 `UNKNOWN`, CNY 0.1835), see [V150_LIVE_VALIDATION.md](evaluation/V150_LIVE_VALIDATION.md) |
+| **`v1.5.0` `RR-CN-K2` & re-validation** | Expanded to 192-entry `RR-CN-K2`; closed `C16`, `C11` & `T07` (`original_query` rerank anchor); 9-case targeted live run **9/9 PASS** (80/80 settled, 0 `UNKNOWN`, CNY 0.1835; archived at `v1.9.0-pre-prune`) |
 | **`v1.3.0` 5-case targeted run** | Storage decomposition, 66-entry `RR-CN-K1`, 5 targeted live scenarios **5/5 PASS** (55 settled, 0 `UNKNOWN`, CNY 0.1160) |
 | **`v1.2.0` / `v1.2.1` Docker acceptance** | Offline-fixture acceptance passed for Lite single (`:8080`), Full single (`:8081`), Lite dual (`:8082`) & isolated stack (`:8083`); targeted live `R1 + K4` **2/2 PASS** (CNY 0.0431) |
-| **Historical baselines (V4 / P5C)** | [V4 Final](evaluation/RESULTS.md#v4-final-合并结果) historical Chinese SQLite **33/36 (91.67%)**; [P5C](evaluation/P5_RESULTS.md#p5c-真实定向结果) historical USD/SQLite **9/9** |
+| **Historical baselines (V4 / P5C)** | Historical Chinese SQLite **33/36 (91.67%)**; historical USD/SQLite **9/9** (full reports archived at Git tag `v1.9.0-pre-prune`) |
 
 </details>
 
@@ -196,14 +197,12 @@ Prepare the MiniLM cache and pinned local `Qwen3-Embedding-0.6B` / `Qwen3-Rerank
 ```bash
 # Offline CI suite (no private datasets, no real LLM calls)
 uv run --locked --offline python -B -m pytest -q -rs \
-  tests/test_product_evaluation.py tests/test_task_facts.py tests/test_retail_metrics.py \
-  tests/test_retail_ledger.py tests/test_public_stream.py tests/test_final_live.py \
-  tests/test_final_live_recovery.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
-  tests/test_token_context.py tests/test_adaptive_rag.py tests/test_qwen_reranker.py \
-  tests/test_retail_knowledge_v2.py tests/test_p31_evidence.py tests/test_p4_memory_facts.py \
-  tests/test_p5_batch.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
-  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_multi_acceptance_guard.py \
-  tests/test_cn_retail_20.py tests/test_web_console.py
+  tests/test_product_evaluation.py tests/test_retail_metrics.py tests/test_retail_ledger.py \
+  tests/test_public_stream.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
+  tests/test_qwen_reranker.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
+  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_cn_retail_20.py \
+  tests/test_multi_acceptance_guard.py tests/test_public_release.py \
+  tests/test_web_console.py
 
 # Zero-cost CN-Retail-20 dry run
 uv run --locked python -m evaluation.cn_retail_20_eval --evidence-dir /tmp/cn20-dryrun
@@ -214,14 +213,14 @@ uv run --locked python -m evaluation.cn_retail_20_eval --evidence-dir /tmp/cn20-
 ## Project layout
 
 ```text
-api/           FastAPI backend (PostgreSQL product entrypoint, auth/recovery, replay loader, console)
+api/           FastAPI backend (PostgreSQL product entrypoint, shared web_core, auth/recovery, console)
 agents/        4-role multi-agent orchestration, hook loop, LangGraph workflow, Request Plan, Response Guard
-core/          Context engine, intent recognizer, optional semantic routing, skill loader, web attempts
+core/          Context engine, intent recognizer, skill loader, web attempts
 mcp_tools/     stdio MCP server/client, PostgreSQL/SQLite stores, RR-CN-K2 corpus, Hybrid RAG & Qwen workers
-memory/        Redis working memory, Chroma episodic memory & optional task facts
+memory/        Redis working memory, Chroma episodic memory & profile validation
 monitor/       Live SSE trace spans, performance monitoring & Prometheus metrics
 evaluation/    Frozen CN-Retail-20 / CN-RAG-72 / CN-RAG-30-ZERO benchmarks, Docker orchestrator & ledgers
-knowledge/     CNY simulated policy (knowledge/cny) & historical Knowledge V2 corpus
+knowledge/     CNY simulated policy (knowledge/cny)
 skills/        On-demand runtime policy skills (SKILL.md)
 web/           React + TypeScript customer UI, developer workbench, replay exporters & bundled replays
 deploy/        Dual-instance offline acceptance stack & deterministic LLM fixtures

@@ -5,8 +5,7 @@
 """
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from agents.tools import (
@@ -15,8 +14,6 @@ from agents.tools import (
     build_shared_rag_tools,
     make_tool,
 )
-from agents.retail_support import support_evidence_applicable, v2_pairing_request
-from mcp_tools.retail_knowledge_v2 import EARBUDS_ID, PAIR_STEPS, PAIRING_ISSUE, VERSION as KNOWLEDGE_V2_VERSION
 from mcp_tools.retail_domain import WRITE_KINDS, DomainError, canonical_args
 from mcp_tools.retail_store import RetailStore, safe_calculate
 
@@ -55,57 +52,13 @@ RETAIL_SUPPORT_TECHNICAL_TOOLS = (
     "search_knowledge_base",
 )
 
-_CATEGORY_MARKERS = {
-    "consumer_electronics": ("电子", "耳机", "电脑", "手机", "相机", "平板", "earbuds", "headphones", "laptop", "smartphone", "camera", "tablet"),
-    "small_appliances": ("小家电", "烤箱", "咖啡机", "吸尘器", "净化器", "电水壶", "水壶", "搅拌机", "微波炉", "电饭煲", "toaster", "coffee maker", "blender", "vacuum"),
-    "apparel_footwear": ("衣服", "服装", "鞋", "靴", "t恤", "衬衫", "外套", "裙", "尺码", "jacket", "shoes", "sneakers", "shirt", "dress"),
-}
-_POLICY_COMMIT = "fc0055dc4e0a316c3f83133267fbd6faaa770992"
-
-
-def retail_evidence_applicable(item: Any, packet: Optional[Dict[str, Any]], message: str) -> bool:
-    """原始询问限定类别，Host限定支持商品；改写文本不能放宽范围。"""
-    if not support_evidence_applicable(item, packet) or item.get("language") != "zh":
-        return False
-    category = item.get("category")
-    if category == "product_support":
-        return (item.get("product_id") == "9924732112"
-                and isinstance(packet, dict) and packet.get("issue") == "bluetooth_pairing"
-                and item.get("scope") == "project_zh_earbuds"
-                and item.get("support_version") == "t17.1"
-                and item.get("policy_release") == "t17-sandbox-v1"
-                and item.get("source_kind") == "project_authored_sandbox"
-                and item.get("issue") == "bluetooth_pairing")
-    if item.get("product_id"):
-        return False
-    if (item.get("scope") != "project_zh" or item.get("policy_release") != "v1.0.1"
-            or item.get("policy_commit") != _POLICY_COMMIT
-            or item.get("source_kind") not in {"upstream_paraphrase", "upstream_derived", "project_authored"}):
-        return False
-    categories = {name for name, markers in _CATEGORY_MARKERS.items() if any(
-        (re.search(r"\b" + re.escape(marker) + r"\b", message.casefold()) if marker.isascii()
-         else marker in message.casefold()) for marker in markers)}
-    if (not categories and isinstance(packet, dict) and packet.get("supported") is True
-            and packet.get("scope_state") == "active" and packet.get("product_id") == "9924732112"):
-        categories = {"consumer_electronics"}
-    return category == "all" or category in _CATEGORY_MARKERS and (not categories or category in categories)
-
-
 def retail_knowledge_tool(
     tool_manager: Any,
     support_enabled: bool = False,
 ) -> AgentToolSpec:
-    """复用既有 RAG 处理函数，只替换为零售模式可见的描述。
-
-    T12 保留的 A 召回最终只返回 5 条；这里把模型可见的 top_k 上限也
-    收到 5；普通咨询候选5条，支持咨询保留原20条，前置过滤不扩大预算。
-    """
-    filter_for_request = lambda req, item: retail_evidence_applicable(
-        item, getattr(req, "retail_support", None) if support_enabled else None,
-        req.message,
-    )
+    """复用既有 RAG 处理函数，只替换为零售模式可见的描述。"""
     shared = build_shared_rag_tools(
-        tool_manager, filter_for_request=filter_for_request,
+        tool_manager,
         expand_filtered_recall=support_enabled,
     )["search_knowledge_base"]
     properties = dict(shared.input_schema["properties"])
@@ -129,47 +82,13 @@ class RetailV2KnowledgeTool(AgentToolSpec):
     public_product_handler: AgentToolHandler
 
 
-def retail_v2_evidence_applicable(item: Any, pairing: bool, products_only: bool = False) -> bool:
-    if (not isinstance(item, dict) or item.get("fallback") or item.get("degraded")
-            or item.get("language") != "zh" or item.get("policy_release") != KNOWLEDGE_V2_VERSION):
-        return False
-    scope = item.get("scope")
-    if scope == "earbuds_pairing":
-        return (pairing and str(item.get("evidence_id") or "").startswith("RRV2.SUP.")
-                and item.get("product_id") == EARBUDS_ID and item.get("issue") == PAIRING_ISSUE
-                and item.get("support_version") == KNOWLEDGE_V2_VERSION
-                and item.get("source_kind") == "project_authored_sandbox"
-                and (item.get("step_id") or "") in ("", *PAIR_STEPS) and bool(item.get("source_refs")))
-    return scope == "public_catalog" or (scope == "retail_policy" and not products_only)
-
-
-def retail_v2_pairing_question(message: str) -> bool:
-    return v2_pairing_request(message)
-
-
 def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -> RetailV2KnowledgeTool:
     def handler(products_only: bool) -> AgentToolHandler:
         async def search(req, args):
             # Applicability comes from the original turn, before query rewriting or ranking.
-            packet = getattr(req, "retail_support", None) if support_enabled else None
-            pairing = (bool(packet and packet.get("source") == "host_support_context"
-                            and packet.get("pairing_allowed") is True
-                            and packet.get("issue") == PAIRING_ISSUE
-                            and support_evidence_applicable({"product_id": EARBUDS_ID}, packet))
-                       if support_enabled else retail_v2_pairing_question(req.message))
-            policy_gate = bool(not products_only and getattr(req, "retail_policy_topic", ""))
-            plan = None
-            if policy_gate or getattr(tool_manager, "retrieval_strategy", "") == "adaptive":
-                from mcp_tools.adaptive_retrieval import plan_query
-                plan = plan_query(req.message, packet, technical=products_only, allow_pairing=pairing)
-                pairing = plan.pairing
-                if policy_gate:
-                    from mcp_tools.retail_evidence import requirements
-                    plan = replace(plan, required=requirements(req.retail_policy_topic, pairing=pairing),
-                                   action="retrieve" if plan.action == "business_tool" else plan.action)
-
             from mcp_tools import retail_market
             from mcp_tools.model_knowledge import applicable_rows, resolve_session_model
+
             history = getattr(req, "history", None)
             active_model, inherited_model = (
                 resolve_session_model(req.message, history) if retail_market.CN else (None, False)
@@ -177,14 +96,7 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
             allowed = {r["evidence_id"] for r in applicable_rows(req.message, history)} if retail_market.CN else set()
 
             def applicable(_req, item):
-                if allowed or item.get("scope") == "model_support":
-                    return item.get("evidence_id") in allowed and not item.get("degraded")
-                if not retail_v2_evidence_applicable(item, pairing, products_only):
-                    return False
-                if plan is None:
-                    return True
-                from mcp_tools.adaptive_retrieval import adaptive_scope
-                return adaptive_scope(item, plan.products)
+                return item.get("evidence_id") in allowed and not item.get("degraded")
 
             original_override = (
                 f"{active_model} {req.message}"
@@ -192,7 +104,8 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
                 else None
             )
             shared = build_shared_rag_tools(
-                tool_manager, filter_for_request=applicable, adaptive_plan=plan, policy_gate=policy_gate,
+                tool_manager,
+                filter_for_request=applicable,
                 original_query_override=original_override,
             )["search_knowledge_base"]
             return await shared.handler(req, args)
@@ -202,10 +115,8 @@ def retail_v2_knowledge_tool(tool_manager: Any, support_enabled: bool = False) -
     return RetailV2KnowledgeTool(
         name=spec.name, input_schema=spec.input_schema, handler=handler(False),
         public_product_handler=handler(True),
-        description=("查阅公开零售 Knowledge V2，返回 evidence_id 与来源。只引用可直接支持回答的证据。"
-                     "结果为空、降级或证据不充分时说明无法核实。订单归属、实时商品和交易事实仍以业务工具为准。"
-                     + (" 按 retrieval.action 澄清、拒答或调用获授权的业务工具。证据仅部分覆盖时只回答可核实部分。"
-                        if getattr(tool_manager, "retrieval_strategy", "") == "adaptive" else "")),
+        description=("查阅公开零售排障资料（RR-CN-K2），返回 evidence_id 与来源。只引用可直接支持回答的证据。"
+                     "结果为空、降级或证据不充分时说明无法核实。订单归属、实时商品和交易事实仍以业务工具为准。"),
     )
 
 

@@ -26,7 +26,6 @@ from agents.agent_orchestrator import (
     Request,
     _stop_exception,
 )
-from agents.retail_support import handoff_summary_from_packet, technical_support_view
 from agents.retail_handoff import handoff_note
 from agents.retail_hooks import role_hooks
 from agents.retail_tools import (
@@ -217,27 +216,6 @@ class RetailRoleMixin:
             allowed.add("search_knowledge_base")
         return allowed
 
-    # 提前筛选工具
-    def _awaiting_return_order(self, req: Request) -> bool:
-        if self.agent_type not in {AgentType.BILLING, AgentType.GENERAL} or not self.support_enabled:
-            return False
-        flow = ((getattr(req, "retail_support", None) or {}).get("return_flow") or {})
-        if flow.get("status") not in {"active", "awaiting_confirmation"}:
-            return False
-        if req.retail_pending or re.search(r"(?<![A-Z0-9])#?W\d{7}(?!\d)", req.message, re.I):
-            return False
-        if any(goal.get("kind") == "return" and goal.get("order_id") for goal in getattr(req, "retail_plan", ()) or ()):
-            return False
-        user_messages = [req.message, *(item["content"] for item in (req.history or [])[-4:]
-                                         if item.get("role") == "user" and isinstance(item.get("content"), str))]
-        return not any(re.search(
-            r"(?:不知道|不记得|忘了|找不到|没有)[^。！？;；]{0,12}(?:订单号|哪一单|哪笔订单)"
-            r"|(?:帮我找|帮我定位|帮我查找)[^。！？;；]{0,16}(?:订单|哪一单)"
-            r"|\b(?:don't know|do not know|forgot|can't find|cannot find)\b[^.!?]{0,28}\border\b"
-            r"|\bhelp me (?:find|locate)\b[^.!?]{0,25}\border\b",
-            text, re.I,
-        ) for text in user_messages)
-
     @staticmethod
     def _is_pure_external_refund_query(req: Request) -> bool:
         from mcp_tools.retail_evidence import has_explicit_write_intent, policy_topic
@@ -255,22 +233,17 @@ class RetailRoleMixin:
     def _tools_for_request(self, req: Request) -> Dict[str, Any]:
         allowed = set(self.retail_allowed_tools) | {"load_skill"}
 
-        if getattr(req, "retail_policy_topic", ""):
-            allowed = {"search_knowledge_base"}
-        elif self._is_pure_external_refund_query(req):
+        if self._is_pure_external_refund_query(req):
             allowed.difference_update(RETAIL_WRITE_TOOLS)
         if not self._is_primary(req):
             allowed &= self._supporting_read_only()
-        if self._awaiting_return_order(req):
-            allowed.difference_update({"get_user_details", "get_order_details"})
         shared = self.get_tools()
         tools = {name: spec for name, spec in shared.items() if name in allowed}
         knowledge = shared.get("search_knowledge_base")
         if isinstance(knowledge, RetailV2KnowledgeTool):
             if self.agent_type == AgentType.TECHNICAL:
                 tools[knowledge.name] = replace(knowledge, handler=knowledge.public_product_handler)
-            elif (self._is_primary(req) and self.agent_type in {AgentType.GENERAL, AgentType.BILLING}
-                  and (not getattr(req, "retail_policy_topic", "") or knowledge.name in allowed)):
+            elif self._is_primary(req) and self.agent_type in {AgentType.GENERAL, AgentType.BILLING}:
                 tools[knowledge.name] = knowledge
         return tools
 
@@ -279,15 +252,9 @@ class RetailRoleMixin:
 
     def _build_system_prompt(self, req: Request) -> str:
         prompt = super()._build_system_prompt(req)
-        if self.agent_type in {AgentType.BILLING, AgentType.GENERAL} and self._awaiting_return_order(req):
-            prompt += (
-                "\nFor this return, finish identity verification if needed, then ask for the order ID."
-                if self.language == "en" else
-                "\n本次退货尚未明确订单。如需核验身份先完成核验，随后请用户提供订单号。"
-            )
         knowledge = self._tools_for_request(req).get("search_knowledge_base")
         if isinstance(knowledge, RetailV2KnowledgeTool):
-            prompt += ("\n可使用 search_knowledge_base 查阅公开 V2 资料。只引用直接适用的 evidence_id。"
+            prompt += ("\n可使用 search_knowledge_base 查阅公开排障资料。只引用直接适用的 evidence_id。"
                        "没有足以支持结论的检索证据时说明无法核实。商品角色只查公开商品和明确适用的沙箱排障。")
         if getattr(req, "context_view", None) is None:
             return prompt
@@ -441,10 +408,6 @@ class RetailTechnicalAgent(RetailRoleMixin, BaseAgent):
         # Both context modes can carry private data in free text. Build this role's
         # input from explicit sources before the tool loop adds current tool results.
         blocks = [{"type": "text", "text": req.message.encode("utf-8", errors="ignore").decode("utf-8")}]
-        progress = technical_support_view(req.retail_support) if self.support_enabled else {}
-        if progress:
-            label = "[Troubleshooting progress]" if self.language == "en" else "[排查进度]"
-            blocks.insert(0, {"type": "text", "text": f"{label}\n{json.dumps(progress, ensure_ascii=False)}"})
         return [{"role": "user", "content": blocks}]
 
 
@@ -555,26 +518,15 @@ class RetailEscalationAgent(RetailRoleMixin, BaseAgent):
                 else f" 已展示订单 {first.get('order_id')}（操作 {first.get('op_id')}）"
                 "的待确认退货详情，尚未提交。"
             )
-        if getattr(req, "retail_support", None) is not None:
-            summary = handoff_summary_from_packet(
-                req.retail_support, req.retail_pending, self.language
-            )
-            demand = (req.retail_support.get("current_demand") or {}).get("kind")
-            reason = (
-                "user requested a human"
-                if demand == "human"
-                else "support sandbox limit reached or out of scope"
-            )
-        else:
-            summary = (
-                f"Retail support handoff. Intent: {intent}. "
-                f"User message: {message}.{pending_note}"
-            )
-            reason = (
-                "user requested a human"
-                if intent in ("human_handoff", "escalation")
-                else "out of scope"
-            )
+        summary = (
+            f"Retail support handoff. Intent: {intent}. "
+            f"User message: {message}.{pending_note}"
+        )
+        reason = (
+            "user requested a human"
+            if intent in ("human_handoff", "escalation")
+            else "out of scope"
+        )
         args = {
             "summary": summary + handoff_note(req.retail_handoff, self.language),
             "reason": reason,

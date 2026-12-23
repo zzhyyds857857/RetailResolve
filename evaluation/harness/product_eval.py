@@ -433,8 +433,7 @@ def main():
         raise Stop("unreviewed schedule")
     from api.web_console import asset_paths
     from mcp_tools.model_knowledge import corpus
-    from mcp_tools.retail_knowledge_v2 import load_corpus
-    if corpus(load_corpus()[0])[1] != locks["knowledge"]:
+    if corpus()[1] != locks["knowledge"]:
         raise Stop("knowledge mismatch")
     seed, policy = asset_paths()
     retail_market.verify(retail_market.META, seed, policy)

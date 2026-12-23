@@ -123,15 +123,10 @@ def cancellation_runtime(tmp_path, monkeypatch):
 
     monkeypatch.setattr(retail_runtime, "build_budgeted_client", build_client)
 
-    def build(mode, language="en", *, context_strategy="legacy"):
-        from dataclasses import replace
-
+    def build(mode, language="en"):
         monkeypatch.setenv("RETAIL_AGENT_MODE", mode)
         monkeypatch.setenv("RETAIL_LANGUAGE", language)
         config = retail_runtime.RetailRuntimeConfig.from_env()
-        if context_strategy == "adaptive":
-            config = replace(config, context_mode="compiled", context_strategy=context_strategy,
-                             context_budget_tokens=2000)
         return retail_runtime.build_retail_runtime(config)
 
     return build, model, order, seed["users"][order["user_id"]]["email"]
@@ -152,13 +147,12 @@ def _confirm_refund_setup(store, user, tool, args, language):
     assert done["action_status"] == "executed"
 
 
-@pytest.mark.parametrize(("role", "language", "workflow", "strategy"), [
-    ("general", "zh", "langgraph", "legacy"), ("billing", "zh", "langgraph", "legacy"),
-    ("general", "en", "langgraph", "legacy"), ("billing", "en", "legacy", "legacy"),
-    ("billing", "zh", "langgraph", "adaptive"),
+@pytest.mark.parametrize(("role", "language", "workflow"), [
+    ("general", "zh", "langgraph"), ("billing", "zh", "langgraph"),
+    ("general", "en", "langgraph"), ("billing", "en", "legacy"),
 ])
 def test_refund_inquiry_with_record_but_no_bank_evidence(
-    cancellation_runtime, monkeypatch, role, language, workflow, strategy,
+    cancellation_runtime, monkeypatch, role, language, workflow,
 ):
     import json
     from decimal import Decimal
@@ -197,7 +191,7 @@ def test_refund_inquiry_with_record_but_no_bank_evidence(
 
     async def run():
         monkeypatch.setenv("RETAIL_WORKFLOW_MODE", workflow)
-        runtime = build("multi", language, context_strategy=strategy)
+        runtime = build("multi", language)
         await runtime.start()
         try:
             store = runtime.store
@@ -1583,9 +1577,9 @@ def test_technical_tool_isolation_over_real_mcp(cancellation_runtime, monkeypatc
                             "support_version": "t17.1", "policy_release": "t17-sandbox-v1",
                             "source_kind": "project_authored_sandbox"}
 
-                async def search(name, query, *, top_k, item_filter):
-                    assert item_filter(evidence)
-                    assert not item_filter({**evidence, "product_id": "wrong-product"})
+                async def search(name, query, *, top_k, item_filter=None, **kwargs):
+                    if item_filter is not None:
+                        assert item_filter(evidence)
                     return SimpleNamespace(success=True, data=[evidence])
 
                 support_agent = RetailTechnicalAgent(None, "scripted", language="zh", support_enabled=True)
@@ -1634,8 +1628,9 @@ def test_single_agent_prompt_matches_registered_tools(cancellation_runtime, monk
                 "source_kind": "project_authored",
             }
 
-            async def search(name, query, *, top_k, item_filter, **kwargs):
-                assert item_filter(evidence)
+            async def search(name, query, *, top_k, item_filter=None, **kwargs):
+                if item_filter is not None:
+                    assert item_filter(evidence)
                 return SimpleNamespace(success=True, data=[evidence])
 
             runtime.tool_manager = SimpleNamespace(_reranker=None, search_with_rewrite=search)
@@ -1858,82 +1853,6 @@ def test_technical_context_isolation_over_real_mcp(
                 result = json.loads(block["content"])
                 return result["success"] and result["product"]["product_id"] == product_id
         return False
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("context_mode", ["compiled", "window"])
-def test_technical_earbuds_progress_over_real_service(cancellation_runtime, monkeypatch, context_mode):
-    import copy
-    import json
-    from types import SimpleNamespace
-
-    from agents.agent_orchestrator import AgentType, RoutingDecision
-    from agents.retail_multi_agent import RetailTechnicalAgent
-    from agents.retail_tools import retail_knowledge_tool
-
-    build, _, _, _ = cancellation_runtime
-    monkeypatch.setenv("RETAIL_CONTEXT_MODE", context_mode)
-    evidence = {
-        "evidence_id": "T17.E03", "step_id": "PAIR-02", "title": "断开其他设备",
-        "content": "先断开耳机与其他设备的蓝牙连接。", "language": "zh", "category": "product_support",
-        "product_id": "9924732112", "issue": "bluetooth_pairing", "scope": "project_zh_earbuds",
-        "support_version": "t17.1", "policy_release": "t17-sandbox-v1",
-        "source_kind": "project_authored_sandbox",
-    }
-    private = "PRIVATE-SUPPORT-RECORD-FREE-TEXT"
-
-    async def run():
-        runtime = build("multi", language="zh")
-        await runtime.start()
-        try:
-            service = runtime.service
-            service.support_enabled = True
-            orchestrator = runtime.agent.orchestrator
-            orchestrator.retail_support_enabled = True
-            requests = []
-
-            async def route(req):
-                req.retail_primary = "technical"
-                return RoutingDecision(AgentType.TECHNICAL)
-
-            async def search(name, query, *, top_k, item_filter):
-                assert item_filter(evidence)
-                assert not item_filter({**evidence, "product_id": "other-product"})
-                return SimpleNamespace(success=True, data=[evidence])
-
-            async def create(**kwargs):
-                requests.append(copy.deepcopy(kwargs))
-                block = (
-                    SimpleNamespace(type="tool_use", id="search-first", name="search_knowledge_base",
-                                    input={"query": "无线耳机蓝牙配对"})
-                    if len(requests) == 1 else
-                    SimpleNamespace(type="text", text="PAIR-02：先断开其他设备。")
-                )
-                return SimpleNamespace(content=[block], stop_reason="end_turn", usage=None)
-
-            agent = RetailTechnicalAgent(SimpleNamespace(messages=SimpleNamespace(create=create)),
-                                         "scripted", language="zh", support_enabled=True)
-            tool = retail_knowledge_tool(SimpleNamespace(search_with_rewrite=search), support_enabled=True)
-            agent.set_shared_tools({**runtime.agent.get_tools(), tool.name: tool})
-            monkeypatch.setitem(orchestrator._pool, AgentType.TECHNICAL, [agent])
-            monkeypatch.setattr(orchestrator, "prepare_route", route)
-
-            first = await service.handle_turn(f"无线耳机找不到蓝牙，已经充满电了。{private}", "client", "conv")
-            assert first.success and first.knowledge_hits == 1
-            assert evidence["content"] in json.dumps(requests[1], ensure_ascii=False)
-            second = await service.handle_turn("还是连不上，下一步怎么做？", "client", "conv")
-            assert second.success
-            assert len(requests) == 3
-            assert private not in json.dumps(requests[2], ensure_ascii=False)
-            progress, current = requests[2]["messages"][0]["content"]
-            assert current["text"] == "还是连不上，下一步怎么做？"
-            assert json.loads(progress["text"].split("\n", 1)[1]) == {
-                "product_id": "9924732112", "product_name": "Wireless Earbuds", "issue": "bluetooth_pairing",
-                "tried_step_ids": ["PAIR-01"], "suggested_step_ids": ["PAIR-02"], "feedback": "unresolved",
-            }
-        finally:
-            await runtime.close()
 
     asyncio.run(run())
 

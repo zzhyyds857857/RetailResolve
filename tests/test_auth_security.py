@@ -43,7 +43,8 @@ def small_store(tmp_path, monkeypatch):
     seed.write_text(json.dumps({"users": users, "orders": orders, "products": {}}))
     policy = tmp_path / "policy.md"
     policy.write_text("Offline authorization fixture.", encoding="utf-8")
-    monkeypatch.setattr(web_console, "asset_paths", lambda: (seed, policy))
+    from api import web_core
+    monkeypatch.setattr(web_core, "asset_paths", lambda: (seed, policy))
     monkeypatch.setattr(retail_store, "EXPECTED_SEED_COUNTS", {"users": 2, "orders": 2, "products": 0})
 
     class FixtureStore(retail_store.RetailStore):
@@ -151,7 +152,8 @@ def web_app(tmp_path, small_store, monkeypatch):
         registry.require(principal, session.id)
         return None, None
 
-    monkeypatch.setattr(web_console, "admit_turn", admit_offline_turn)
+    from api import web_core
+    monkeypatch.setattr(web_core, "admit_turn", admit_offline_turn)
     return web_console.create_app(manager), manager
 
 
@@ -172,7 +174,8 @@ def test_web_a_b_ownership_rejects_before_any_agent_execution(web_app, monkeypat
         log = session.log_path.read_bytes()
         diagnostics = session.diagnostic_path.read_bytes()
         blocked_run = AsyncMock(side_effect=AssertionError("Unauthorized subscription reached run_turn"))
-        monkeypatch.setattr(web_console, "run_turn", blocked_run)
+        from api import web_core
+        monkeypatch.setattr(web_core, "run_turn", blocked_run)
         for method, path, kwargs in (
             ("GET", url + "/db", {}),
             ("GET", url + "/db", {"params": {"q": ORDER_B}}),
@@ -238,7 +241,8 @@ def test_stale_recordings_and_unlisted_builtins_stay_private(web_app, tmp_path, 
     builtins = tmp_path / "builtins"
     builtins.mkdir()
     (builtins / "unlisted.jsonl").write_text(DRAFT)
-    monkeypatch.setattr(web_console, "BUILTIN_REPLAYS", builtins)
+    from api import web_core
+    monkeypatch.setattr(web_core, "BUILTIN_REPLAYS", builtins)
     with TestClient(app) as client:
         assert client.get("/api/web/replays/builtin/unlisted").status_code == 404
         _provision(app.state.auth)

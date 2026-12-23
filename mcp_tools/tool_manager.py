@@ -195,7 +195,6 @@ class RetrievalToolManager:
         client: Optional[Any] = None,
         reranker: Optional[Any] = None,
         retrieval_strategy: str = "relevance",
-        adaptive_options=None,
     ):
         if not model:
             raise ValueError("model is required")
@@ -206,12 +205,9 @@ class RetrievalToolManager:
         self._client = client or AsyncAnthropic(**kwargs)
         self._model = model
         self._reranker = reranker
-        from mcp_tools.evidence_coverage import STRATEGIES
-        from mcp_tools.adaptive_retrieval import MODE, Options
-        if retrieval_strategy not in (*STRATEGIES, MODE):
+        if retrieval_strategy != "relevance":
             raise ValueError("未知检索选择策略")
         self.retrieval_strategy = retrieval_strategy
-        self._adaptive_options = adaptive_options or Options()
         self._tools: Dict[str, Tool] = {}
         self._cache: Dict[str, tuple] = {}
 
@@ -441,82 +437,12 @@ class RetrievalToolManager:
         item_filter: Optional[Callable[[Any], bool]] = None,
         expand_filtered_recall: bool = True,
         original_query: Optional[str] = None,
-        coverage_context: Optional[Dict[str, Any]] = None,
-        adaptive_plan=None,
-        policy_gate: bool = False,
     ) -> ToolResult:
         """执行改写、并行召回、合并去重和重排。
 
         item_filter 转发给本地知识处理器，在各通道top-k前过滤；合并后再复核。
         带范围的调用不读写结果缓存，避免不同会话范围串用。
         """
-        if policy_gate or self.retrieval_strategy == "adaptive":
-            from dataclasses import replace
-            from mcp_tools.adaptive_retrieval import Options, plan_query, retrieve_adaptive
-            from mcp_tools.qwen_reranker import validate_scores
-
-            plan = adaptive_plan or plan_query(original_query or query, coverage_context)
-            scoped = {**(context or {}), "knowledge_item_filter": item_filter}
-
-            async def adaptive_recall(text, k):
-                result = await self.call(tool_name, {"query": text, "top_k": k}, scoped, use_cache=False)
-                if not result.success or result.degraded or not isinstance(result.data, list):
-                    raise RuntimeError("effective_recall_unavailable")
-                return [item for item in result.data if isinstance(item, dict)
-                        and item.get("evidence_id") and item.get("content")
-                        and not (item.get("fallback") or item.get("degraded"))
-                        and (item_filter is None or item_filter(item))]
-
-            async def adaptive_score(text, items):
-                if self._reranker is None:
-                    raise RuntimeError("local_reranker_unavailable")
-                scorer = getattr(self._reranker, "score_with_diagnostics", None)
-                if scorer is None:
-                    scores, stats = await asyncio.to_thread(self._reranker.score, text, items), {}
-                else:
-                    scores, stats = await asyncio.to_thread(scorer, text, items)
-                return validate_scores(scores, len(items)), stats
-
-            options = self._adaptive_options
-            if policy_gate:
-                options = (replace(options, coverage=True) if self.retrieval_strategy == "adaptive"
-                           else Options(rerank_limit=0))
-            items, details = await retrieve_adaptive(
-                plan, adaptive_recall, adaptive_score, top_k=top_k, options=options,
-            )
-            if policy_gate:
-                details["configured_strategy"] = self.retrieval_strategy
-                if self.retrieval_strategy != "adaptive":
-                    details["strategy"] = "bounded_policy_evidence"
-            details["final_ids"] = [item["evidence_id"] for item in items]
-            if diagnostics is not None:
-                diagnostics.update(details)
-            return ToolResult(success=bool(items), data=items, tool_name=tool_name,
-                              reranked=details["rerank_status"] == "applied",
-                              degraded=not items and bool(details["fallback"]), diagnostics=details,
-                              error=None if items else "未取得可用于回答的公开证据")
-        if self.retrieval_strategy != "relevance":
-            from mcp_tools.evidence_coverage import retrieve_with_coverage
-            async def recall(text, k):
-                scoped = {**(context or {}), "knowledge_item_filter": item_filter} if item_filter else context
-                result = await self.call(tool_name, {"query": text, "top_k": k}, scoped, use_cache=False)
-                if not result.success or result.degraded or not isinstance(result.data, list):
-                    raise RuntimeError(result.error or "未获得有效候选")
-                return result.data
-            async def scoring(text, items):
-                if self._reranker is None:
-                    raise RuntimeError("实验策略只允许本地专用重排，不回退付费服务")
-                return await asyncio.to_thread(self._reranker.score, text, items)
-            items, details = await retrieve_with_coverage(
-                original_query or query, recall, scoring, strategy=self.retrieval_strategy,
-                top_k=top_k, context=coverage_context, item_filter=item_filter)
-            details.update(rewrite_status="disabled_experimental_original_only", final_count=len(items),
-                           final_ids=[item.get("evidence_id") or item.get("id") for item in items])
-            if diagnostics is not None:
-                diagnostics.update(details)
-            return ToolResult(success=bool(items), data=items, tool_name=tool_name,
-                              reranked=bool(details.get("scores")), degraded=bool(details["failure"] and not items),
-                              diagnostics=details, error=details["failure"] if not items else None)
         diag = diagnostics if diagnostics is not None else {}
         total_start = time.monotonic()
         settings = retrieval_config(top_k)

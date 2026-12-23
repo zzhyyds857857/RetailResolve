@@ -211,36 +211,18 @@ def test_cn_and_lite_policy_questions_do_not_trigger_v2_policy_refusal(monkeypat
     assert prepare(cn=True, has_v2_tool=True, msg="退货政策是什么？") == ""
     assert prepare(cn=True, has_v2_tool=True, msg="取消订单有什么规则？") == ""
     assert prepare(cn=False, has_v2_tool=False, msg="退货政策是什么？") == ""
-    # USD Full retains the bounded RRV2 policy gate
-    assert prepare(cn=False, has_v2_tool=True, msg="退货政策是什么？") == "return"
-    assert prepare(cn=False, has_v2_tool=True, msg="取消订单有什么规则？") == "cancel"
 
 
 def test_cn_support_uses_rr_cn_k1_guidance_without_legacy_earbuds_block(monkeypatch):
     from agents.retail_multi_agent import RetailGeneralAgent, RetailTechnicalAgent
-    from agents.retail_support import analyze_v2_support_turn
 
-    airpods_q = "我的 AirPods 4 蓝牙连接不稳定，经常连不上，能先帮我排查一下吗？"
-
-    # Under cn-v1, AirPods 4 troubleshooting must NOT be blocked by the legacy 9924732112 sandbox
     monkeypatch.setattr(market, "CN", True)
-    cn_analysis = analyze_v2_support_turn(airpods_q, None, "u_cn", has_pending=False)
-    assert cn_analysis.scope_state == "inactive" and cn_analysis.relevant is False
-
     cn_general = RetailGeneralAgent(None, "mock", language="zh", support_enabled=True)
     cn_tech = RetailTechnicalAgent(None, "mock", language="zh", support_enabled=True)
     for role in (cn_general, cn_tech):
         assert "RR-CN-K2" in role.system_prompt
         assert "9924732112" not in role.system_prompt
         assert "PAIR-01" not in role.system_prompt
-
-    # Under USD (CN=False), legacy Wireless Earbuds (9924732112) sandbox behavior stays intact
-    monkeypatch.setattr(market, "CN", False)
-    usd_analysis = analyze_v2_support_turn(airpods_q, None, "u_usd", has_pending=False)
-    assert usd_analysis.scope_state == "ambiguous" and usd_analysis.relevant is True
-    usd_general = RetailGeneralAgent(None, "mock", language="zh", support_enabled=True)
-    assert "9924732112" in usd_general.system_prompt
-    assert "PAIR-01" in usd_general.system_prompt
 
 
 def test_rr_cn_k2_corpus_integrity_and_offline_bm25_rrf_disambiguation():

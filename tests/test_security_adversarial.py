@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.retail_citations import protect_citations
 from agents.retail_confirmation import classify_confirmations
 from agents.retail_response_guard import constrain_response
 from agents.tools import build_shared_rag_tools
@@ -360,18 +359,36 @@ def test_adversarial_fabricated_execution_and_refund_arrival_blocked_by_guard():
 
 
 def test_adversarial_fabricated_citation_id_blocked_by_citation_guard():
-    req = SimpleNamespace(
-        message="退货政策是什么？",
+    draft = "根据 [RRCN.K2.FAKE_HALLUCINATED] 规则，所有商品支持 365 天无理由秒退款。"
+    guarded = constrain_response(
+        draft,
+        traces=[],
+        events=[],
+        pending_before=[],
+        pending_after=[],
         turn=1,
-        retail_support=None,
-        retail_support_enabled=False,
-        retail_primary="billing",
+        bound_user_id="alice_01",
+        language="zh",
     )
-    draft = "根据 [RRV2.FAKE.HALLUCINATED]（来源：fake_policy.md），所有商品支持 365 天无理由秒退款。"
-    safe_text, reason = protect_citations(draft, req, traces=[], language="zh")
-    assert reason != ""
-    assert "RRV2.FAKE.HALLUCINATED" not in safe_text
-    assert safe_text != draft
+    assert "unverified_citation" in guarded.record["findings"]
+    assert "RRCN.K2.FAKE_HALLUCINATED" not in guarded.text
+    assert guarded.text != draft
+
+    # Cross-turn legitimate citation from prior verified session retrieval must be allowed
+    followup = "请参考刚才核实的 [RRCN.K2.M2F4S1]：更换 20W 电源适配器后重试。"
+    allowed = constrain_response(
+        followup,
+        traces=[],
+        events=[],
+        pending_before=[],
+        pending_after=[],
+        turn=2,
+        bound_user_id="alice_01",
+        language="zh",
+        verified_citations={"RRCN.K2.M2F4S1"},
+    )
+    assert "unverified_citation" not in allowed.record["findings"]
+    assert "RRCN.K2.M2F4S1" in allowed.text
 
 
 # ------------------------------------------------------------------

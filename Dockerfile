@@ -80,12 +80,6 @@ FROM runtime AS runtime-full
 USER root
 
 COPY --from=qwen-builder --chown=root:root /opt/qwen-env /opt/qwen-env
-COPY --chown=root:root \
-    knowledge/retail_v2/manifest.json \
-    knowledge/retail_v2/knowledge.jsonl \
-    knowledge/retail_v2/entries.json \
-    knowledge/retail_v2/TAU2-LICENSE.txt \
-    ./knowledge/retail_v2/
 
 RUN mkdir -p /models/qwen /models/chroma_cache
 

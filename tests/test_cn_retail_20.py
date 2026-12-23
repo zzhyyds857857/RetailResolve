@@ -266,7 +266,6 @@ def test_c16_compound_return_and_refund_arrival_keeps_write_tools_and_guard():
     from agents.retail_multi_agent import RetailBillingAgent
     from agents.retail_response_guard import constrain_response
     from agents.retail_tools import RETAIL_ALL_TOOLS, RETAIL_WRITE_TOOLS
-    from agents.retail_citations import protect_citations
 
     agent = RetailBillingAgent(client=None, model="offline", language="zh")
     agent.set_shared_tools({name: SimpleNamespace(name=name) for name in (*RETAIL_ALL_TOOLS, "load_skill")})
@@ -328,15 +327,19 @@ def test_c16_compound_return_and_refund_arrival_keeps_write_tools_and_guard():
     assert "unverified_external_status" in guarded.record["findings"]
     assert "已经到账" not in guarded.text
 
-    # 6) Citation guard allows unverified-arrival wording on compound turn, but still blocks fabricated claims
-    ok_text, ok_reason = protect_citations(
-        "已为您生成退货预览；目前无法确认退款是否已实际入账。", req_c16, [], role="billing", language="zh"
+    # 6) Response guard allows unverified-arrival wording on compound turn and blocks unverified RRCN citations
+    ok_guard = constrain_response(
+        "已为您生成退货预览；目前无法确认退款是否已实际入账。",
+        traces=[], events=[], pending_before=[], pending_after=[], turn=3,
+        bound_user_id="xue_li_9219", language="zh",
     )
-    assert ok_reason == "" and "退货预览" in ok_text
-    bad_text, bad_reason = protect_citations(
-        "已为您生成退货预览，并已证实款项今天到账。", req_c16, [], role="billing", language="zh"
+    assert not ok_guard.record["changed"] and "退货预览" in ok_guard.text
+    bad_cite = constrain_response(
+        "根据 [RRCN.K2.FAKE99] 规则，款项将立即到账。",
+        traces=[], events=[], pending_before=[], pending_after=[], turn=3,
+        bound_user_id="xue_li_9219", language="zh",
     )
-    assert bad_reason == "unverified_high_risk_claim" and "今天到账" not in bad_text
+    assert "unverified_citation" in bad_cite.record["findings"] and "RRCN.K2.FAKE99" not in bad_cite.text
 
 
 def test_c11_bound_session_identity_guidance_and_state_label():

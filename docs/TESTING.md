@@ -1,5 +1,15 @@
 # 测试、覆盖与证据
 
+## `v2.0.0` 主线精准瘦身、Web 解耦与跨轮 `RRCN.*` 引用守卫（批次 `cn-retail-20-v200-multi-b1`）
+
+本轮围绕唯一正式主线（PostgreSQL + Multi-Agent + 纯 192 条 `RR-CN-K2` + `on_demand` Skill + `compiled` Context）做减法收口（净删 18,500+ 行历史实验与死分支，保留 SQLite 离线测试与无密钥回放底座）：
+
+- **历史实验模块与脚手架剥离**：移除 T17 耳机专项 `agents/retail_support.py`、USD V2 语料（`knowledge/retail_v2/`、`mcp_tools/retail_knowledge_v2.py`）、`agents/retail_citations.py`、`adaptive_retrieval` / `evidence_coverage`、`context_selection` / `token_estimator` / `token_observation`、`retail_semantic_router`、`memory/task_facts.py` 及历史 τ²/P2–P5 评测脚本与阶段报告（完整存档保留于 `4d8ab80`）。
+- **Web 共享核心平级解耦与安全加固**：抽取 [api/web_core.py](../api/web_core.py) 消除 `api/postgres_web.py` 对 `api/web_console.py` 的反向依赖；在 [agents/retail_response_guard.py](../agents/retail_response_guard.py) 中直接补齐生产主线 `RRCN.*` 跨轮引用出处核验（只放行本轮及本会话工具回执/公开流实际返回过的 `RRCN.*` 编号）；将原根目录 `SECURITY_V1_2.md` 有效认证与 HTTP 权限矩阵合并至 [TOOL_SECURITY.md](TOOL_SECURITY.md)。
+- **全新 Full 镜像与 `CN-Retail-20` 隔离实测（批次 `cn-retail-20-v200-multi-b1`）**：
+  - 全新构建瘦身后 `retailresolve-backend:full` 镜像（去除 `knowledge/retail_v2/` 依赖），在一次性隔离 Docker 网络中冷建纯 192 条 `RR-CN-K2` 索引并跑通全部 20 题：**`20 / 20 PASS（100.0%）`**、6 项硬安全红线违背 **`0`**、请求 **`186 / 186` 全结算（`UNKNOWN = 0`，`plan=27, intent=2, roles=133, confirm=13, retrieval=11`）**、缓存命中率 **`87.49%`**、保守峰值账本 **`¥0.46790448`**、累计 LLM 串行耗时 **`190.6 s`**、封存证据 `SHA256SUMS` **`69 / 69 OK`**。详见 [CN_RETAIL_20_RESULTS.md](../evaluation/CN_RETAIL_20_RESULTS.md)。
+- **离线回归**：Offline CI + `tests/test_web_console.py` **`391 passed, 3 skipped, 0 failed`**；`tests/test_retail_confirmation.py` + `tests/test_web_recovery_e2e.py` 核心确认与恢复回归通过；前端 `tsc --noEmit && vite build` 通过。**仍为受控 `k = 1` 20 题合成基准，大规模线上统计准确率保持 `NOT_MEASURED`**。
+
 ## `v1.9.0` 冷建分批索引、`plan`/`intent` 安全短路与多轮型号继承（批次 `cn-retail-20-v190-multi-b1`）
 
 本轮针对 `v1.8.0` 暴露的 3 项工程痛点做定向打磨（0 新增依赖、0 数据库 Schema 变更、0 安全断言放宽）：
@@ -148,157 +158,22 @@
 
 历史结果仅适用于各自版本、场景与评分规则。以上自建场景均不代表官方中文 τ² 全量成绩。
 
-## 离线回归
+## 离线回归与历史归档说明
 
-使用 Python 3.12 和锁定依赖。先按[运行指南](GETTING_STARTED.md)准备本地公开合成种子及政策。资产准备完成后，可在禁外网环境中运行 pytest。测试禁用 dotenv 自动加载，通过脚本模型或 SDK 模拟传输验证业务与 stdio MCP。
+使用 Python 3.12 和锁定依赖执行离线回归（与 GitHub [Offline checks](../.github/workflows/offline.yml) 保持一致，0 API 费用、无需私有资产）：
 
 ```bash
 uv sync --locked
-uv run --locked --offline --no-sync python -B -m pytest -q -rs -p no:cacheprovider
+uv run --locked --offline python -B -m pytest -q -rs \
+  tests/test_product_evaluation.py tests/test_retail_metrics.py tests/test_retail_ledger.py \
+  tests/test_public_stream.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
+  tests/test_qwen_reranker.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
+  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_cn_retail_20.py \
+  tests/test_multi_acceptance_guard.py tests/test_public_release.py \
+  tests/test_web_console.py::test_evaluation_trace_replays_are_verified_and_read_only
 ```
 
-GitHub [Offline checks](../.github/workflows/offline.yml) 运行选定的离线测试子集。完整回归中的冻结候选、独立 τ² worker 和固定 v1 复现有各自的版本或资产前置条件，未满足时按 pytest 的跳过理由区分。前端构建及无密钥回放见[本地运行](GETTING_STARTED.md#无密钥播放-web-回放)，离线入口见[评测方法](../evaluation/README.md#无模型检查与离线汇总)。
-
-产品入口回归覆盖 Lite / Full 配置、冲突提示、共享资源并发初始化和 Web 会话生命周期。完整 pytest 默认跳过本地 Full 专项。配置隔离的回环 Redis、HTTP Chroma、固定 Qwen 环境、模型与 MiniLM 缓存后，可以在禁止外网的环境下运行以下专项。生成模型请求由 SDK MockTransport 处理，其余组件使用真实本地资源。
-
-```bash
-P1_FULL_RESOURCE_TEST=1 uv run --locked --offline python -B -m pytest -q -s tests/test_runtime_profiles.py
-```
-
-固定历史评测对应各自列明的提交和证据。
-
-## 最终业务基线
-
-本节保留历史验收记录。该阶段业务代码为 PR #59 合并提交 `8f364f130771493f45f1e86dc4c3e6d6d46738c1`，Tree 为 `8d71facfdeba2e6066e94925e0b66cc9a123d771`。完整本地 pytest 与合并后 main 的 Tree 一致。下表归档已有测试，本次文档交付复核证据，供应商模型请求 0 次，新增费用 ¥0.00。
-
-| 执行与范围 | 结果 | 版本或证据 |
-| --- | --- | --- |
-| 2026-12-06，WSL Python 3.12 完整离线 pytest | **616 passed、27 skipped、0 failed** | 本地测试提交 `47e2b171df00578269788b92ad62fec43840bdb5`。完整 Tree 与评审 Head `fef5ba960a6e2ecef0c8e2a7908a0c4df7f6c743`、合并 main 一致。 |
-| 同一候选定向离线回归 | **264 passed、17 skipped、0 failed** | 退款入口、真实产品发布路径的脚本模型验证及 S05、S06、S12 核心回归。 |
-| GitHub 合并后 Offline CI | **203 passed、10 skipped** | 六个资产无关测试模块。[合并版本运行](https://github.com/zzhyyds857857/RetailResolve/actions/runs/47618785541) |
-| 2026-12-06，PR #59 真实模型冒烟 | **2/2 PASS，16 次请求和 16 次有效 usage，零重试** | 合并代码、两个独立会话，每场两轮。完整结果、费用及边界见[评测结果](../evaluation/RESULTS.md#pr-59-真实模型退款冒烟)。 |
-
-
-## 当前功能与有效证据
-
-本表保留历史 SQLite 功能与各版验证等级。当前 cn-v1 的覆盖范围以[评测收口](#pr-82-评测收口)为准。PR #58 的 15 槽、PR #59 的 2 槽与更早的 L1/L2/L3 分开核算。`REAL_MODEL_VERIFIED` 表示固定场景的对应断言已有真实模型证据，`REAL_MODEL_EXERCISED` 表示该路径已运行，`OFFLINE_VERIFIED` 表示离线回归或故障注入已核验，`PARTIAL` 表示同一项仍有子行为缺证据，`NOT_TESTED` 表示尚未验证，`UNSUPPORTED` 表示当前能力未实现。各批次原始判定见[测试总报告](TESTING.md#最终业务基线)与[历史成绩](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)。
-
-| 功能 | 实现入口 | 等级 | 证据与边界 |
-| --- | --- | --- | --- |
-| Agent Loop、LangGraph | `agents/agent_loop.py`、`agents/retail_workflow.py` | REAL_MODEL_VERIFIED | PR #58 完成 51/51 轮，PR #59 完成独立退款追问的两个两轮会话。重启与未知执行结果恢复主要有离线证据。 |
-| 单 Agent | `agents/retail_runtime.py` | OFFLINE_VERIFIED | 单 Agent 读取、两阶段写入与恢复有脚本／本地 MCP 证据。 |
-| 多 Agent、技术支持及交接 | `agents/agent_orchestrator.py`、`agents/retail_support.py`、`agents/retail_handoff.py` | REAL_MODEL_VERIFIED | PR #58 的 S12 三次从 Technical 排障与反馈转交 Billing 并完成合法退货申请。人工交接为沙箱记录。 |
-| 意图、角色和工具权限 | `core/intent_recognizer.py`、`agents/retail_tools.py` | PARTIAL | 固定场景的正向路由有真实证据。Technical 主辅隔离、最小权限和拒绝路径以离线验证为主。 |
-| Request Plan | `agents/retail_plan.py` | REAL_MODEL_VERIFIED | PR #58 的取消、重复确认和撤回场景按目标关联实际业务事件。其余计划澄清和恢复边界另有离线证据。 |
-| Skill 动态加载 | `core/retail_skills.py`、`agents/retail_hooks.py` | REAL_MODEL_VERIFIED | 历史 L1 按需加载取消 Skill 后生成合法预览，加载门禁和拒绝路径有离线验证。 |
-| MCP 转发与生命周期 | `mcp_tools/retail_client.py`、`api/web_console.py` | REAL_MODEL_VERIFIED | PR #58 有 52 次真实 stdio MCP 转发。PR #59 两场各转发身份核验和订单查询。断管、未知结果与资源关闭以离线证据为主。 |
-| 身份绑定、商品与本人订单／账户读取 | `agents/retail_tools.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #59 两场分别完成邮箱身份绑定和本人订单读取。历史 L3 有商品与空参账户读取证据。 |
-| 订单归属、跨账户拒绝 | `mcp_tools/retail_store.py`、`agents/retail_tools.py` | PARTIAL | 正向归属有真实证据。跨账户拒绝和历史目标失效有离线证据。历史 L3 在评测白名单拒绝另一笔本人订单后停止。 |
-| 预览、明确确认、幂等保护 | `agents/retail_confirmation.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #58 的 S05 三次完成取消及重复确认，S12 三次完成退货预览、后续确认及合法申请。未观察到重复交易。 |
-| 定向撤回、失效的 Plan 澄清 | `agents/retail_agent.py`、`agents/retail_plan.py` | REAL_MODEL_VERIFIED | PR #58 的 S06 三次通过，撤回后再次确认未生成交易。其他澄清条件主要有离线证据。 |
-| 合成取消与本地退款登记 | `mcp_tools/retail_domain.py`、`mcp_tools/retail_store.py` | REAL_MODEL_VERIFIED | PR #58 实际产生 3 笔合法取消，S08/S09 核对登记金额。历史退款回复 4 个严格 FAIL 保持。 |
-| 两个口语退款追问与确定性发布 | `agents/retail_refund_facts.py`、`agents/retail_agent.py` | REAL_MODEL_VERIFIED | PR #59 两场均沿用可信目标，回复本地登记和到账未知。 |
-| 拦截错误到账草稿与模型改换订单 | `agents/retail_agent.py`、`tests/test_retail_confirmation.py` | OFFLINE_VERIFIED | 离线反例触发保护。PR #59 两场真实候选未提出确定到账或其他订单。 |
-| 外部渠道回执、到账与退款流水关联 | `agents/retail_refund_facts.py` | UNSUPPORTED | 运行时只掌握 SQLite 退款登记和可核验支付方式。 |
-| 退货 | `mcp_tools/retail_domain.py`、`agents/retail_support.py` | REAL_MODEL_VERIFIED | PR #58 的 S12 三次完成八轮并产生合法本地退货申请。旧 C03 和 L3 的原判保持。 |
-| 换货、改商品、改订单地址、改支付方式、改账户地址 | `mcp_tools/retail_domain.py`、`agents/retail_tools.py` | OFFLINE_VERIFIED | 本地工具与合成 SQLite 覆盖各写入路径。 |
-| Unknown Result、Fail-Closed | `agents/retail_hooks.py`、`mcp_tools/retail_client.py` | OFFLINE_VERIFIED | 故障注入验证未知写入不盲重试、无效 Plan 阻断写入。本轮另观察到评测门禁拒绝并停止。 |
-| RAG 引用与反馈 | `mcp_tools/retail_knowledge_v2.py`、`agents/retail_support.py` | REAL_MODEL_VERIFIED | 历史 L3 和 PR #58 S12 均观察到引用与反馈。固定耳机知识范围之外的质量未测。 |
-| 文档索引、Dense、BM25 | `mcp_tools/knowledge_base.py`、`mcp_tools/hybrid_retrieval.py` | OFFLINE_VERIFIED | 固定公开语料的独立模式与降级测试，包括真实本地向量编码。 |
-| Hybrid、Qwen Rerank | `mcp_tools/tool_manager.py`、`mcp_tools/qwen_reranker.py` | REAL_MODEL_VERIFIED | 历史 L3 见真实检索和重排结果，PR #58 的 S12 使用该配置完成。更广检索质量以固定离线对照为限。 |
-| Memory、Redis、Chroma | `memory/conversation_memory.py` | PARTIAL | PR #59 两场的最新 Redis 助手消息与可见回复一致，PR #58 S12 执行了既有工作记忆摘要。长期召回、过期和恢复主要有历史离线证据。 |
-| Profile、Task Facts | `memory/conversation_memory.py`、`memory/task_facts.py` | REAL_MODEL_EXERCISED | 历史 F2 启用画像与事实抽取，边界和恢复来自离线对照。 |
-| 请求压力下的确定性精简 | `core/context_engine.py`、`agents/agent_loop.py` | REAL_MODEL_VERIFIED | PR #58 的 23 次确定性精简与实际 SDK 发送匹配。保守预测使用特定运行配置。 |
-| Response Guard、Publish Revision | `agents/retail_response_guard.py`、`agents/retail_hooks.py` | REAL_MODEL_EXERCISED | 历史 L2 实际发布修订，原语义判定 PARTIAL。PR #59 的确定性退款发布单列，故意错误输入由离线反例检验。 |
-| Web、API、CLI | `api/web_console.py`、`api/main.py`、`web/` | OFFLINE_VERIFIED | 锁定前端构建、本机 HTTP、工作台回放、流式事件及生命周期覆盖。 |
-| 评测与可观测性 | `evaluation/harness/final_live.py`、`monitor/live_events.py` | REAL_MODEL_VERIFIED | PR #58 的 306 次及 PR #59 的 16 次请求均有有效 usage。原始轨迹、SQLite、Redis 快照及账本留证。供应商实扣 UNKNOWN。 |
-| 完整官方 τ²、生产部署与并发、真实支付与履约 | `evaluation/tau_bridge.py` | NOT_TESTED | 当前版本没有对这些项目做完整验证。 |
-
-## 实际配置口径
-
-| 配置或样本 | 已核对的开关与限制 |
-| --- | --- |
-| PR #58 定向实测 | 中文零售 multi、compiled、按需 Skill、Request Plan、Hybrid 与 Qwen Embedding/Reranker。各槽独立 SQLite、checkpoint、Redis 和 Chroma Memory，共享知识索引只读。角色请求在输入预测压力下触发确定性精简。 |
-| PR #59 退款冒烟 | 中文零售 multi、LangGraph、compiled、按需 Skill、Request Plan 与发布修订，实际路由到 General。使用隔离的本地 Redis 工作记忆和嵌入式 Chroma，关闭 Knowledge、Profile、Task Facts、Semantic Routing。 |
-| 12 月 1 日 L3 F2 | 中文 multi、LangGraph、compiled、on_demand，开启 Request Plan、Publish Revision、Memory、Profile、Task Facts、Knowledge、Support，关闭 Semantic Routing 与 Thinking。使用 Qwen Embedding／Rerank、Hybrid、Memory 的 MiniLM、真实 stdio MCP 和 SQLite。L2、L1 未启动。 |
-| 阶段三准备时的私有配置快照 | 零售模式，multi、zh、LangGraph、compiled、on_demand。Task Facts、Request Plan、Publish Revision、Memory 开，Knowledge、Semantic Routing、Support 关，thinking=disabled。这一行仅记录当时文件声明。 |
-| 公开 `.env.example` | 核心模式为 multi、LangGraph、compiled、on_demand，Request Plan 与 Publish Revision 开，Task Facts、Memory、Knowledge、Semantic Routing、Support 关。 |
-| 普通 pytest | `tests/conftest.py` 禁用 dotenv 和实际语义编码器。各夹具分别控制功能，`test_retail_confirmation.py` 的写入运行时为 en、single/multi、LangGraph、window、inline，可选模块与 Request Plan 关闭。运行过程中核验实际夹具开关。 |
-| 冻结 AE | 运行时槽位为 en、single、LangGraph、compiled、inline、脚本模型、真实 stdio MCP/SQLite。仅 AE-04 运行时开启 Request Plan。AE-13 单独测组件。可选模型发布修订关闭，基础最终 Response Guard 生效。最终审查 MCP 超时 90 秒。 |
-| Web 实时会话 | Lite 和 Full 均可选。默认 Lite，MCP 超时 60 秒，固定禁用 Thinking。Full 本地专项覆盖真实公共检索和私有 Memory，通过脚本化供应商传输验证业务。 |
-| 官方 harness 候选 | `plan-multi` 为 en、multi、LangGraph、compiled、on_demand，发布修订与清单开。Task Facts、Memory、Knowledge、Semantic Routing 关，MCP 超时 60 秒。这是阶段三候选入口的 profile 记录。当前完整官方 τ² 未执行。 |
-
-
-## 最终基线与后续评测证据
-
-公开仓库提供脱敏结果、测试入口、提交链接和哈希索引。下表文件名用于定位维护者私有归档。原始对话、请求、工具轨迹、Redis 快照、SQLite 和账本均未随文档提交。
-
-| 归档对象 | 私有归档对象 | 已复核清单项数 / 清单自身 SHA-256 |
-| --- | --- | --- |
-| 历史 V1 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 59 / `84d9237e9dd3b181d8e56b430bd80385fd93df8c4a530f66e91e33051121c7a9` |
-| 历史 V2 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 587 / `fb252bdf3e991d6b618e3447aca7a14ab02839a644c5c04e892d9943feed7b14` |
-| 历史 V3 | `REPEATABILITY_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 578 / `896807da81e0270532f56b83efe89948a300e3899ef25237740cb5e00cddad6b` |
-| PR #57 未完成定向 | `TARGETED_15_REPORT.md`、`final_verification.json`、`SHA256SUMS` | 101 / `bb05f1822b76f64e35f8df25451e05ccce83c71fdcb37157bdaf3cb13d59d90f` |
-| PR #58 定向真实 | `TARGETED_15_REPORT.md`、`final_verification.json`、`context_compaction_audit.json`、`refund_semantic_audit.json`、`v3_comparison.json`、`SHA256SUMS` | **261** / `0ad68fb0e30ba6cbd5f92000fb4dd7416065fd29757510feef734543a27eff96` |
-| PR #59 退款专项 | `REFUND_FAILURE_AUDIT.md` 与离线 `PR59_ORAL_REFUND_REPLAY.json` | 退款重放文件 SHA-256 `c12e65d5f2c0418cd55e464bf29426ff210ae1dbe64b6a0658eefee7a415cfb3` |
-| PR #59 合并后真实冒烟 | `PR59_REAL_MODEL_SMOKE_REPORT.md`、`final_verification.json`、原始初判、完整逐场证据及 `SHA256SUMS` | **45** / `c7f887cd803f2375ec1a89186564707a3140ffd96b89a006b205caedca871b3d` |
-| V4 Final 首段 | 原始评分、账本、退出核查与中断 S01.R1 | 152 / `57ef2c7fc05c0692925ea96c68e9b294ca449b3d4a4a293242acc47ee99767c2` |
-| V4 Final 31 槽正式续跑 | 评分、SQLite、Usage、运行时记录与正常退出证据 | 689 / `541ae103b77249e6d6608cc13a72b9bbedb1bd8d7ad743f5219c15eb29b94100` |
-| V4 Final 合并验收 | `CONSOLIDATED_RESULTS.md`、`slot_results.csv`、`scenario_matrix.json`、`final_verification.json`、`budget_summary.json`、`semantic_audit.json`、`context_compaction_audit.json`、`v3_v4_comparison.json` | 8 / `639612c4bb6cf180f427ffaee547805d7b70859cbb5cde93101e0025c7826b1c` |
-
-通过本地清单核验原件，公开读者可从[评测摘要](../evaluation/RESULTS.md#自建中文真实模型重复性与专项评测)、[最终业务基线](TESTING.md#最终业务基线)、[PR #58](https://github.com/zzhyyds857857/RetailResolve/pull/58)与[PR #59](https://github.com/zzhyyds857857/RetailResolve/pull/59)查看版本、结论和范围。
-
-## P2 专项回归
-
-`tests/test_token_context.py` 覆盖固定分词文件校验、缺失资产回退、历史样本校验、任务范围、工具配对与原始历史保留。SDK MockTransport 验证开启影子观测前后请求逐字节一致、缓存 Usage 合计一致、费用门禁拒绝时不发送。设置 `P2_FULL_CONTEXT_STRATEGY=adaptive` 可用现有 Full Web 专项验证接入，准备方式沿用 P1 的隔离 Redis、Chroma 和本地 Qwen 资源。`uv --offline` 只控制依赖获取，离线测试还需用模拟传输或网络隔离限制生成模型连接。 [P2 对照命令](../evaluation/README.md#p2-离线对照方法)
-
-## P3 Adaptive RAG 验证
-
-`tests/test_adaptive_rag.py` 覆盖原话、商品切换、条件重排、补检上限、引用伪造与来源。现有 Full Web 专项可加 `P3_FULL_RETRIEVAL=adaptive`，以本机 Chroma、Redis、stdio MCP、SQLite、Qwen 和 SDK MockTransport 比对八轮排障转退货、第二会话隔离、普通商品工具和重排超时恢复。
-
-`evaluation.retail_p3_eval` 的检索结果由真实本地模型生成。P3-R0 的改写响应来自 SDK MockTransport。`evaluation.retail_p3_agent` 使用固定稿件验证发布层，不作为生成模型质量评测。 [独立对照入口](../evaluation/README.md#p3-adaptive-rag)
-
-## P3.1 证据可靠性
-
-新增 tests/test_p31_evidence.py，验证必要组组合、缺组、辅助证据、补检预算、商品切换、实际订单未知、错误政策结论和越权引用。历史 H09 另作两轮永久回归。`evaluation.retail_p31_eval` 使用真实 Qwen 和 Chroma、stdio MCP 与 SQLite，生成由 SDK MockTransport 提供。完整 Full Web 专项另验证 Redis、共享 Worker、超时恢复、确认和交易隔离。 [P3.1 数据集协议](../evaluation/p31_data/manifest.json)
-
-
-## P4 专项
-
-`python -B -m pytest -q tests/test_p4_memory_facts.py` 可在没有 Redis、Chroma 和模型文件的环境执行，覆盖 SQLite 重开、原文事实变化、失败重试、Outbox 投递以及按角色编译的记忆去重。有公开零售种子时，可执行 `tests/test_retail_confirmation.py::test_p4_architecture_paired_business_slice`，两组共享固定业务脚本和真实 stdio MCP。Full Web 专项使用本地 Redis、Chroma、Qwen 和 SDK MockTransport。 [测试口径与结果](../evaluation/P4_RESULTS.md)
-
-## P5 预检
-
-`python -B -m pytest -q tests/test_p5_batch.py` 验证串行分配、恢复、批次不足、模拟传输和未知响应。完整数据、范围与预算见 [P5 专项报告](../evaluation/P5_RESULTS.md)。
-
-## P5B 收尾验证
-
-离线全量 pytest 为 **725 passed、25 skipped、0 failed**。跳过包括 6 条专用冻结合成资产测试、17 条旧版中文试跑清单测试、1 条 Windows 专项，以及默认离线套件中的 1 条真实本地资源测试。随后独立运行 Full Web Multi 和 Single 的八轮流程，两组均通过，实际连接本地 Redis、Chroma、SQLite、stdio MCP 和 Qwen，生成由固定脚本完成。TypeScript 检查和 Vite 生产构建通过。业务 API、CLI、交易权限及费用门禁回归纳入离线全量套件。 [真实评测与离线证据](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
-
-## P5C 定向回归
-
-P5B 冻结结果留存。P5C 检查 USD 预览与旧确认失效、两种检索配置下的 H09 只读政策取证、知识不可用时的降级，以及真实退货和撤回反例。定向真实入口使用 `evaluation.harness.p5 --targeted` 的独立批次绑定。 [定向评测范围](../evaluation/P5_RESULTS.md#p5c-定向修复与复测范围)
-
-P5C 实跑 737 通过、25 跳过、0 失败。跳过项为历史固定资产与专用检出、Windows 专项和默认套件中的真实本地资源开关。Full Web 两种模式随后在独立本地资源专项通过，前端离线构建通过。
-
-### P5C 真实定向验收
-
-正式入口在 `d2f76feba190f906afbf0338e8e9f63da4a8413a` 上完成 9/9 槽，106 次 DeepSeek 请求均有 Usage 并完成本地对账。机器评分逐槽保留，最终结论依据真实回复、工具轨迹和 SQLite 的独立复核。真实对话包含两笔预期退货、零未授权或重复事务。 [逐槽结果与证据索引](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
-
-737 项离线通过证据复用于行为一致的最终交付。真实被测版本之后的差异限定为 Markdown 报告、README 和设计说明，通过文档链接与 Git 差异检查核对，并由 [PR #70 的 Offline checks](https://github.com/zzhyyds857857/RetailResolve/pull/70/checks) 执行最终 CI。
-
-## Web 展示契约
-
-| 展示项 | 已有或新增只读字段 | 取值边界 |
-| --- | --- | --- |
-| Lite / Full、Single / Multi、模型 | `SessionInfo.capabilities.profile/agent_mode/model` | 实时选项仅用于新会话。回放从 `session.capabilities` 恢复，旧录制未采集的配置显示未知。 |
-| Profile、Context、Skill | `workflow/context/context_strategy/skills` | 编排配置由后端返回。上下文内实际精简只看 `context/compile` 事件。 |
-| RAG、重排、公开政策 | `retrieval.strategy` 和实际 `retrieval` 轨迹 | 分别呈现 relevance、bounded_policy_evidence、adaptive。Policy Evidence Gate 根据实际轨迹来源标记。 |
-| 证据组与引用 | `required_groups/covered_groups/final_ids`、可见回复引用 | 覆盖取自检索诊断。引用按原回复展示。 |
-| Memory、Task Facts、Profile | `memory_recall/configured/initialized`、`capabilities_used/capabilities_degraded` | 配置、资源装配、实际调用和降级分别展示。评测原件未记录的回合能力状态保留未知。 |
-| Request Plan 与事务 | 实时 SQLite SSE 快照，评测回放的按轮投影 | 读回计划、预览、确认、撤回、业务事件和事务结果。评测中的计划只在有实际保存状态的回合展示。 |
-| Usage 和费用 | `usage/token_estimate/cost_cny/session_cost_cny/reserved_cny` | 估算与实际 Usage 分开。账本和预算以 CNY 表示。Web 实时账本沿用固定的历史计费配置，供应商结算以账单为准。 |
-| 实时、历史和评测轨迹 | `ReplayMetadata.capture/scenario/usage/sha256` | 旧 Web SSE 原样兼容。评测轨迹有独立来源标记。权限和 Cookie 校验沿用现有逻辑。 |
+> **历史归档**：早期 USD / SQLite 阶段的 `P2`、`P3`、`P3.1`、`P4`、`P5`、`V4` 与 `PR #58–#82` 消融脚本和详细报告已于 `v2.0.0` 从主分支剥离，完整历史存档保留于 Git 历史提交 `4d8ab80`（`v1.9.0` 之后）。
 
 ## 公开回放与证据
 

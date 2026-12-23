@@ -23,13 +23,6 @@ from anyio import CancelScope
 
 from agents.agent_orchestrator import AgentOrchestrator, ResponseComposer
 from agents.retail_agent import RetailAgent, RetailService
-from agents.retail_support import (
-    MAX_HANDOFF_CHARS,
-    SUPPORT_EVIDENCE_IDS,
-    SUPPORT_ISSUE,
-    SUPPORT_PRODUCT_ID,
-    SUPPORT_STEP_IDS,
-)
 from agents.retail_multi_agent import (
     RetailBillingAgent,
     RetailEscalationAgent,
@@ -50,10 +43,10 @@ from evaluation.retail_ledger import (
     build_budgeted_client,
 )
 from mcp_tools.knowledge_base import KnowledgeBase
+from mcp_tools.model_knowledge import CORPUS_ID as MODEL_CORPUS_ID, corpus as load_model_corpus
 from mcp_tools.qwen_embedding import QwenEmbeddingFunction
 from mcp_tools.qwen_reranker import QwenReranker
 from mcp_tools.retail_client import RetailMCPClient
-from mcp_tools.retail_knowledge_v2 import CORPUS_ID as V2_CORPUS_ID, load_corpus as load_v2_corpus
 from mcp_tools.retail_store import RetailStore
 from mcp_tools.tool_manager import MCPToolManager, Tool
 from memory.conversation_memory import MemoryManager
@@ -68,15 +61,7 @@ EXPECTED_KNOWLEDGE_SHA256 = (
     "e7360f9d22531ed836da12fe34d90c971a9300a3ed943031d75f8f6dc3b734c0"
 )
 EXPECTED_KNOWLEDGE_SEGMENTS = 29
-EXPECTED_SUPPORT_KNOWLEDGE_SHA256 = (
-    "ca15b525e749a1f0b89e7fe87bfe5fe4b42dfb929558c7997222e4f1fac8c044"
-)
-EXPECTED_SUPPORT_SEGMENTS = 6
-COMBINED_KNOWLEDGE_SEGMENTS = (
-    EXPECTED_KNOWLEDGE_SEGMENTS + EXPECTED_SUPPORT_SEGMENTS
-)
-SUPPORT_MANIFEST_FORMAT = "agent_ecommerce_retail_support_manifest"
-DEFAULT_SUPPORT_COLLECTION = "retail_earbuds_support_v1"
+DEFAULT_SUPPORT_COLLECTION = "retail_cn_k2_v1"
 RETRIEVAL_TOP_K = 5
 
 _COLLECTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$")
@@ -206,132 +191,6 @@ def _load_knowledge(path: Path) -> List[Dict[str, Any]]:
     return rows
 
 
-def _load_support_knowledge(path: Path) -> List[Dict[str, Any]]:
-    """加载项目自编 6 段；旧 29 段始终由固定文件单独校验。"""
-    rows: List[Dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            text = line.strip()
-            if not text:
-                continue
-            try:
-                row = json.loads(text)
-            except json.JSONDecodeError as ex:
-                raise RuntimeError(
-                    f"支持知识第 {line_number} 行不是合法 JSON: {ex}"
-                ) from ex
-            if not isinstance(row, dict):
-                raise RuntimeError(f"支持知识第 {line_number} 行必须是对象")
-            rows.append(row)
-    if len(rows) != EXPECTED_SUPPORT_SEGMENTS:
-        raise RuntimeError(
-            "支持知识片段数量不符: "
-            f"{len(rows)} != {EXPECTED_SUPPORT_SEGMENTS}"
-        )
-    evidence_ids = [str(row.get("evidence_id") or "") for row in rows]
-    if tuple(evidence_ids) != SUPPORT_EVIDENCE_IDS:
-        raise RuntimeError(
-            "支持知识 evidence_id 不符: "
-            f"{evidence_ids} != {list(SUPPORT_EVIDENCE_IDS)}"
-        )
-    for row in rows:
-        if str(row.get("product_id") or "") != SUPPORT_PRODUCT_ID:
-            raise RuntimeError(
-                f"支持知识商品不匹配: {row.get('evidence_id')}"
-            )
-        if str(row.get("issue") or "") != SUPPORT_ISSUE:
-            raise RuntimeError(
-                f"支持知识问题不匹配: {row.get('evidence_id')}"
-            )
-        step_id = str(row.get("step_id") or "")
-        if step_id and step_id not in SUPPORT_STEP_IDS:
-            raise RuntimeError(
-                f"支持知识步骤不在固定集合: {row.get('evidence_id')} {step_id}"
-            )
-        if str(row.get("source_kind") or "") != "project_authored_sandbox":
-            raise RuntimeError(
-                f"支持知识来源不是项目自编沙箱: {row.get('evidence_id')}"
-            )
-        if str(row.get("language") or "") != "zh":
-            raise RuntimeError(
-                f"支持知识必须是中文: {row.get('evidence_id')}"
-            )
-    return rows
-
-
-def _load_support_manifest(
-    path: Path,
-    support_knowledge_path: Path,
-) -> Dict[str, Any]:
-    """校验清单格式、资产哈希、旧 29 段与新 35 段口径。"""
-    try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as ex:
-        raise RuntimeError(f"无法读取支持清单: {ex}") from ex
-    if not isinstance(manifest, dict):
-        raise RuntimeError("支持清单顶层必须是对象")
-    if manifest.get("format") != SUPPORT_MANIFEST_FORMAT:
-        raise RuntimeError(
-            f"支持清单格式不符: {manifest.get('format')!r}"
-        )
-    if manifest.get("nature") != "project_authored_sandbox_not_vendor_documentation":
-        raise RuntimeError("支持清单必须声明项目自编沙箱性质")
-    product = manifest.get("product") or {}
-    if (
-        str(product.get("product_id") or "") != SUPPORT_PRODUCT_ID
-        or str(product.get("issue") or "") != SUPPORT_ISSUE
-    ):
-        raise RuntimeError("支持清单商品或问题不在固定范围")
-
-    for entry in (manifest.get("files") or {}).values():
-        if not isinstance(entry, dict):
-            raise RuntimeError("支持清单 files 条目必须是对象")
-        relative = str(entry.get("path") or "")
-        expected = str(entry.get("sha256") or "")
-        if not relative or not expected:
-            raise RuntimeError("支持清单 files 缺少 path 或 sha256")
-        asset_path = Path(relative)
-        if not asset_path.is_absolute():
-            asset_path = _PROJECT_ROOT / asset_path
-        if not asset_path.is_file():
-            raise RuntimeError(f"支持资产不存在: {asset_path}")
-        actual = _sha256_file(asset_path)
-        if actual != expected:
-            raise RuntimeError(
-                f"支持资产哈希不一致: {asset_path} {actual} != {expected}"
-            )
-
-    support = manifest.get("support_knowledge") or {}
-    if int(support.get("count") or 0) != EXPECTED_SUPPORT_SEGMENTS:
-        raise RuntimeError("支持清单片段数量不是 6")
-    if tuple(support.get("evidence_ids") or ()) != SUPPORT_EVIDENCE_IDS:
-        raise RuntimeError("支持清单 evidence_id 列表不符")
-    if tuple(support.get("step_ids") or ()) != SUPPORT_STEP_IDS:
-        raise RuntimeError("支持清单 step_id 列表不符")
-    declared_support_path = Path(str(support.get("path") or ""))
-    if not declared_support_path.is_absolute():
-        declared_support_path = _PROJECT_ROOT / declared_support_path
-    if declared_support_path.resolve() != support_knowledge_path.resolve():
-        raise RuntimeError("支持清单知识路径与运行时配置不一致")
-    if str(support.get("sha256") or "") != EXPECTED_SUPPORT_KNOWLEDGE_SHA256:
-        raise RuntimeError("支持清单知识哈希不是冻结值")
-
-    legacy = manifest.get("legacy_knowledge") or {}
-    if int(legacy.get("count") or 0) != EXPECTED_KNOWLEDGE_SEGMENTS:
-        raise RuntimeError("支持清单旧知识数量不是 29")
-    if str(legacy.get("sha256") or "") != EXPECTED_KNOWLEDGE_SHA256:
-        raise RuntimeError("支持清单旧知识哈希与冻结值不一致")
-    combined = manifest.get("combined") or {}
-    if int(combined.get("count") or 0) != COMBINED_KNOWLEDGE_SEGMENTS:
-        raise RuntimeError("支持清单合并数量不是 35")
-    if str(combined.get("collection_default") or "") != DEFAULT_SUPPORT_COLLECTION:
-        raise RuntimeError("支持清单默认集合名不符")
-    scenarios = manifest.get("scenarios") or {}
-    if len(scenarios.get("case_ids") or []) != 8:
-        raise RuntimeError("支持清单必须有 8 个固定验收案例")
-    return manifest
-
-
 def _register_knowledge_tool(
     tool_manager: MCPToolManager,
     knowledge_base: KnowledgeBase,
@@ -410,40 +269,17 @@ class RetailRuntimeConfig:
     agent_mode: str = "multi"
     enable_memory: bool = True
     enable_knowledge: bool = True
-    # T17 默认关闭；开启时只加独立支持集合与工作记录，不改旧 29 段集合。
     language: str = "zh"
     support_enabled: bool = False
     support_collection: str = DEFAULT_SUPPORT_COLLECTION
-    support_knowledge_path: Path = field(
-        default_factory=lambda: (
-            _PROJECT_ROOT
-            / "evaluation"
-            / "data"
-            / "retail_support"
-            / "knowledge.jsonl"
-        )
-    )
-    support_manifest_path: Path = field(
-        default_factory=lambda: (
-            _PROJECT_ROOT
-            / "evaluation"
-            / "data"
-            / "retail_support"
-            / "manifest.json"
-        )
-    )
-    support_max_chars: int = MAX_HANDOFF_CHARS
     embedding_model: str = "qwen"
     retrieval_mode: str = "hybrid"
     reranker_model: str = "qwen"
     retrieval_strategy: str = "relevance"
-    adaptive_rerank: bool = True
     workflow_mode: str = "langgraph"
     checkpoint_path: Optional[Path] = None
     existing_web_bundle: Any = None
     postgres: Any = field(default=None, repr=False)
-    semantic_routing: bool = True
-    semantic_model_path: Optional[Path] = None
     # 评测按供应商缓存分价结算；生产默认沿用统一单价上界。
     ledger_settlement_policy: str = "legacy"
     # 供应商思考模式：disabled 时所有阶段请求统一关闭，空值沿用供应商默认。
@@ -453,21 +289,14 @@ class RetailRuntimeConfig:
     context_budget_tokens: int = 32000
     # on_demand：政策动作章节拆为按需加载的 Skill 并绑定写工具；inline：整份政策常驻提示词。
     skill_mode: str = "on_demand"
-    # 会话事实账本：每轮结构化抽取用户陈述并校验引用（需 compiled 上下文才进入模型输入）。
-    # S3 小样本未见显著收益且成本约增三成，默认关闭。
-    task_facts: bool = False
     # 发布前用守卫不变量检查草稿，有问题时反馈给模型修订一次。
     publish_revision: bool = True
     # 会话请求清单：每轮抽取用户提出的写操作请求，进度由业务事件推出（需 compiled 上下文）。
-    # 小样本漏做写操作减半、安全不退步，成本约增一成半，默认开启。
     request_plan: bool = True
     knowledge_corpus: str = ""
     qwen_python: Optional[Path] = None
     qwen_model_dir: Optional[Path] = None
     product_profile: str = ""
-    context_strategy: str = "legacy"
-    tokenizer_path: Optional[Path] = None
-    task_facts_mode: str = "per_turn"
     memory_recall: str = "legacy"
 
     @classmethod
@@ -475,10 +304,8 @@ class RetailRuntimeConfig:
         """读取通用资源参数，显式产品 Profile 覆盖固定能力。"""
         validate_retail_mode()
         entry = dict(entry or {})
-        from agents.runtime_profiles import task_facts_setting
 
         product_options = product.runtime_options() if product is not None else {}
-        task_facts, task_facts_mode = task_facts_setting()
 
         def entry_setting(field, parse):
             return entry[field] if field in entry else parse()
@@ -594,13 +421,9 @@ class RetailRuntimeConfig:
             agent_mode=agent_mode,
             workflow_mode=_env_text("RETAIL_WORKFLOW_MODE", "langgraph"),
             checkpoint_path=_env_optional_path("RETAIL_CHECKPOINT_PATH"),
-            semantic_routing=_env_bool("RETAIL_SEMANTIC_ROUTING", True),
-            semantic_model_path=_env_optional_path("RETAIL_SEMANTIC_MODEL_PATH"),
             model_thinking=_env_text("RETAIL_MODEL_THINKING").lower(),
             context_mode=_env_text("RETAIL_CONTEXT_MODE", "compiled").lower(),
             skill_mode=_env_text("RETAIL_SKILL_MODE", "on_demand").lower(),
-            task_facts=task_facts,
-            task_facts_mode=task_facts_mode,
             memory_recall=_env_text("RETAIL_MEMORY_RECALL", "legacy").lower(),
             publish_revision=_env_bool("RETAIL_PUBLISH_REVISION", True),
             request_plan=_env_bool("RETAIL_REQUEST_PLAN", True),
@@ -615,44 +438,14 @@ class RetailRuntimeConfig:
             qwen_model_dir=_env_optional_path("RETAIL_QWEN_MODEL_DIR"),
             reranker_model=_env_text("RETAIL_RERANKER_MODEL", "qwen").lower(),
             retrieval_strategy=_env_text("RETAIL_RETRIEVAL_STRATEGY", "relevance").lower(),
-            adaptive_rerank=_env_bool("RETAIL_ADAPTIVE_RERANK", True),
             language=language,
             support_enabled=support_enabled,
             support_collection=support_collection,
-            support_knowledge_path=_env_path(
-                "RETAIL_SUPPORT_KNOWLEDGE_PATH",
-                _PROJECT_ROOT
-                / "evaluation"
-                / "data"
-                / "retail_support"
-                / "knowledge.jsonl",
-            ),
-            support_manifest_path=_env_path(
-                "RETAIL_SUPPORT_MANIFEST_PATH",
-                _PROJECT_ROOT
-                / "evaluation"
-                / "data"
-                / "retail_support"
-                / "manifest.json",
-            ),
-            support_max_chars=max(
-                1000,
-                min(
-                    MAX_HANDOFF_CHARS,
-                    int(_env_text("RETAIL_SUPPORT_MAX_CHARS", str(MAX_HANDOFF_CHARS))),
-                ),
-            ),
         )
         fields.update(entry)
         fields.update(product_options)
         if product is not None:
-            from agents.runtime_profiles import ProfileError
-
-            strategy = _env_text("RETAIL_CONTEXT_STRATEGY", "legacy").lower()
-            if strategy not in {"legacy", "shadow", "tokenizer", "adaptive"}:
-                raise ProfileError("RETAIL_CONTEXT_STRATEGY 应设置为 legacy、shadow、tokenizer 或 adaptive。")
-            fields.update(product_profile=product.name, context_strategy=strategy,
-                          tokenizer_path=_env_optional_path("RETAIL_TOKENIZER_PATH"))
+            fields.update(product_profile=product.name)
         return cls(**fields)
 
     @classmethod
@@ -701,8 +494,7 @@ class RetailRuntime:
             if not self.borrows_public_knowledge and self.config.enable_knowledge and self.config.embedding_model == "qwen":
                 await asyncio.to_thread(self.knowledge_base._embedding_function, ["模型预热"])
             if (not self.borrows_public_knowledge and self.tool_manager is not None
-                    and self.tool_manager._reranker is not None
-                    and getattr(self.config, "retrieval_strategy", "relevance") != "adaptive"):
+                    and self.tool_manager._reranker is not None):
                 await asyncio.to_thread(self.tool_manager._reranker.score, "模型预热", [{"content": "政策帮助"}])
             await self.mcp_client.start()
             discovered = self.mcp_client.tools()
@@ -718,7 +510,7 @@ class RetailRuntime:
             if self.config.enable_knowledge:
                 if self.tool_manager is None:
                     raise RuntimeError("启用知识检索但未构建工具管理器")
-                if self.config.knowledge_corpus == V2_CORPUS_ID:
+                if self.config.knowledge_corpus == MODEL_CORPUS_ID:
                     tools["search_knowledge_base"] = retail_v2_knowledge_tool(self.tool_manager, self.config.support_enabled)
                 else:
                     tools["search_knowledge_base"] = retail_knowledge_tool(
@@ -745,12 +537,6 @@ class RetailRuntime:
         self._started = False
         # A failed stdio task may have cancelled this task through its AnyIO scope.
         with CancelScope(shield=True):
-            router = getattr(getattr(getattr(self, "agent", None), "orchestrator", None), "_retail_semantic_router", None)
-            if router is not None:
-                try:
-                    await asyncio.to_thread(router.close)
-                except Exception:
-                    logger.exception("关闭语义路由编码器失败")
             workflow = getattr(getattr(self, "service", None), "workflow", None)
             if workflow is not None:
                 try:
@@ -791,8 +577,6 @@ def build_retail_runtime(
 ) -> RetailRuntime:
     """按环境配置构造零售运行时；不会自动重置已有业务库。"""
     config = config or RetailRuntimeConfig.from_env()
-    if config.task_facts_mode not in {"per_turn", "event_driven"}:
-        raise ValueError("Task Facts mode must be per_turn or event_driven")
     if config.memory_recall not in {"legacy", "on_demand"}:
         raise ValueError("RETAIL_MEMORY_RECALL must be legacy or on_demand")
     if config.context_mode not in {"compiled", "window"}:
@@ -805,21 +589,13 @@ def build_retail_runtime(
         raise ValueError("RETAIL_RETRIEVAL_MODE 只能是 dense、bm25 或 hybrid")
     if config.reranker_model not in {"llm", "qwen"}:
         raise ValueError("RETAIL_RERANKER_MODEL 只能是 llm 或 qwen")
-    from mcp_tools.evidence_coverage import STRATEGIES
-    if config.retrieval_strategy not in (*STRATEGIES, "adaptive"):
+    if config.retrieval_strategy != "relevance":
         raise ValueError("未知RETAIL_RETRIEVAL_STRATEGY")
-    if config.retrieval_strategy != "relevance" and config.reranker_model != "qwen":
-        raise ValueError("实验覆盖策略需要本地Qwen重排")
-    if config.enable_knowledge and config.retrieval_strategy == "adaptive" and (
-        config.knowledge_corpus != V2_CORPUS_ID or config.embedding_model != "qwen"
-        or config.retrieval_mode != "hybrid"
-    ):
-        raise ValueError("Adaptive RAG 需要 Knowledge V2 和 Qwen Hybrid")
-    if config.knowledge_corpus not in {"", V2_CORPUS_ID}:
-        raise ValueError("RETAIL_KNOWLEDGE_CORPUS 只能为留空或 retail-knowledge-v2")
-    if config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID:
+    if config.knowledge_corpus not in {"", MODEL_CORPUS_ID}:
+        raise ValueError(f"RETAIL_KNOWLEDGE_CORPUS 只能为留空或 {MODEL_CORPUS_ID}")
+    if config.enable_knowledge and config.knowledge_corpus == MODEL_CORPUS_ID:
         if config.language != "zh":
-            raise ValueError("Knowledge V2 只支持中文零售 profile")
+            raise ValueError("RR-CN-K2 只支持中文零售 profile")
     encoder = public_knowledge.encoder if public_knowledge is not None else None
     if encoder is None and config.enable_knowledge and config.embedding_model == "qwen":
         model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
@@ -837,14 +613,11 @@ def build_retail_runtime(
         raise
 
 
-def _knowledge_material(config, use_v2):
+def _knowledge_material(config, use_cn_corpus):
     knowledge_rows = []
     corpus_sha = None
-    if use_v2:
-        knowledge_rows, corpus_sha = load_v2_corpus()
-        if market.CN:
-            from mcp_tools.model_knowledge import corpus
-            knowledge_rows, corpus_sha = corpus(knowledge_rows)
+    if use_cn_corpus:
+        knowledge_rows, corpus_sha = load_model_corpus()
     elif config.enable_knowledge:
         knowledge_sha = _sha256_file(config.knowledge_path)
         if knowledge_sha != EXPECTED_KNOWLEDGE_SHA256:
@@ -852,44 +625,17 @@ def _knowledge_material(config, use_v2):
                 f"冻结知识哈希不一致: {knowledge_sha} != {EXPECTED_KNOWLEDGE_SHA256}"
             )
         knowledge_rows = _load_knowledge(config.knowledge_path)
-
-    support_rows: List[Dict[str, Any]] = []
-    if config.support_enabled and not use_v2:
-        for path, label in (
-            (config.support_knowledge_path, "支持知识"),
-            (config.support_manifest_path, "支持清单"),
-        ):
-            if not path.is_file():
-                raise RuntimeError(f"{label}文件不存在: {path}")
-        support_sha = _sha256_file(config.support_knowledge_path)
-        if support_sha != EXPECTED_SUPPORT_KNOWLEDGE_SHA256:
-            raise RuntimeError(
-                "支持知识哈希不一致: "
-                f"{support_sha} != {EXPECTED_SUPPORT_KNOWLEDGE_SHA256}"
-            )
-        _load_support_manifest(
-            config.support_manifest_path,
-            config.support_knowledge_path,
-        )
-        support_rows = _load_support_knowledge(config.support_knowledge_path)
-        if len(knowledge_rows) + len(support_rows) != COMBINED_KNOWLEDGE_SEGMENTS:
-            raise RuntimeError("旧 29 段与支持 6 段合并后不是 35 段")
-
-    return knowledge_rows, corpus_sha, support_rows
+    return knowledge_rows, corpus_sha, []
 
 
-def _prepare_knowledge(config, encoder, use_v2, material, *, shared=False):
-    knowledge_rows, corpus_sha, support_rows = material
+def _prepare_knowledge(config, encoder, use_cn_corpus, material, *, shared=False):
+    knowledge_rows, corpus_sha, _ = material
     collection_name = (
         config.support_collection
         if config.support_enabled
         else config.knowledge_collection
     )
-    expected_segments = (
-        COMBINED_KNOWLEDGE_SEGMENTS
-        if config.support_enabled
-        else EXPECTED_KNOWLEDGE_SEGMENTS
-    )
+    expected_segments = len(knowledge_rows) if use_cn_corpus else EXPECTED_KNOWLEDGE_SEGMENTS
     knowledge_base = KnowledgeBase(
         chroma_host=config.chroma_host,
         chroma_port=config.chroma_port,
@@ -897,19 +643,14 @@ def _prepare_knowledge(config, encoder, use_v2, material, *, shared=False):
         collection_name=collection_name,
         load_demo_documents=False,
         embedding_function=encoder,
-        **({"v2_corpus_sha": corpus_sha} if use_v2 else {}),
+        **({"v2_corpus_sha": corpus_sha} if use_cn_corpus else {}),
         **({"require_server": True, "owns_embedding": False} if shared else {}),
     )
-    if use_v2:
-        expected_segments = len(knowledge_rows)
+    if use_cn_corpus:
         expected_ids = {row["evidence_id"] for row in knowledge_rows}
         if not set(knowledge_base.list_ids()) <= expected_ids:
-            raise RuntimeError("Knowledge V2 集合包含未登记的证据 ID")
-    incoming_rows = (
-        list(knowledge_rows) + list(support_rows)
-        if config.support_enabled
-        else list(knowledge_rows)
-    )
+            raise RuntimeError("RR-CN-K2 集合包含未登记的证据 ID")
+    incoming_rows = list(knowledge_rows)
     added = knowledge_base.upsert_evidence(incoming_rows)
     knowledge_base.configure_retrieval(incoming_rows, config.retrieval_mode)
     total = knowledge_base.doc_count
@@ -958,8 +699,8 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         (config.seed_path, "公开种子"),
         (config.policy_path, "固定政策"),
     ]
-    use_v2 = config.enable_knowledge and config.knowledge_corpus == V2_CORPUS_ID
-    if config.enable_knowledge and not use_v2:
+    use_cn_corpus = config.enable_knowledge and config.knowledge_corpus == MODEL_CORPUS_ID
+    if config.enable_knowledge and not use_cn_corpus:
         required_files.append((config.knowledge_path, "冻结知识"))
     for path, label in required_files:
         if not path.is_file():
@@ -971,7 +712,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         raise RuntimeError(
             f"固定政策哈希不一致: {policy_sha} != {expected_policy}"
         )
-    material = _knowledge_material(config, use_v2) if public_knowledge is None else None
+    material = _knowledge_material(config, use_cn_corpus) if public_knowledge is None else None
 
     bundle = config.existing_web_bundle
     postgres = config.postgres
@@ -996,21 +737,12 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
     api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     if client_factory is None and not api_key:
         raise RuntimeError("未设置 ANTHROPIC_API_KEY")
-    options = {}
-    if config.context_strategy in {"shadow", "tokenizer", "adaptive"}:
-        from core.token_estimator import product_estimator
-        from core.token_observation import WireTokenObserver
-
-        options["wire_observer"] = WireTokenObserver(
-            product_estimator(config.model, config.base_url, config.tokenizer_path)
-        )
     client = (client_factory or build_budgeted_client)(
         api_key=api_key,
         base_url=config.base_url or None,
         ledger=ledger,
         stage="agent",
         thinking={"type": config.model_thinking} if config.model_thinking in {"enabled", "disabled"} else None,
-        **options,
     )
 
     if startup_cleanup is not None:
@@ -1065,12 +797,11 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         if public_knowledge is not None:
             knowledge_base, reranker = public_knowledge.index, public_knowledge.reranker
         else:
-            knowledge_base = _prepare_knowledge(config, encoder, use_v2, material)
+            knowledge_base = _prepare_knowledge(config, encoder, use_cn_corpus, material)
             reranker = None
             if config.reranker_model == "qwen":
                 model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
                 reranker = QwenReranker(python=config.qwen_python, model_path=model_dir / "qwen3-reranker-0.6b")
-        from mcp_tools.adaptive_retrieval import DEFAULT_RERANK, Options
         tool_manager = MCPToolManager(
             api_key=api_key,
             base_url=config.base_url or None,
@@ -1078,7 +809,6 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
             client=client.for_stage("retrieval"),
             reranker=reranker,
             retrieval_strategy=config.retrieval_strategy,
-            adaptive_options=Options(rerank_limit=DEFAULT_RERANK if config.adaptive_rerank else 0),
         )
         _register_knowledge_tool(tool_manager, knowledge_base)
 
@@ -1095,17 +825,6 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         policy_text = skill_library.base_policy()
     skill_manager = None
     if config.agent_mode == "multi":
-        from core.retail_semantic_router import DEFAULT_MODEL, RetailSemanticRouter
-
-        semantic_router = None
-        if config.semantic_routing and language == "zh":
-            model_dir = config.qwen_model_dir or _PROJECT_ROOT / "data/models"
-            semantic_router = RetailSemanticRouter(
-                config.semantic_model_path or DEFAULT_MODEL,
-                encoder=encoder, owns_encoder=encoder is None,
-                qwen_python=config.qwen_python, qwen_model_path=model_dir / "qwen3-embedding-0.6b",
-            )
-
         # 四个角色、识别与 Composer 共用同一预算客户端，并按阶段计数。
         # 多 Agent 组织与路由
         orchestrator = AgentOrchestrator(
@@ -1130,7 +849,6 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
                 "escalation": RetailEscalationAgent,
             },
             retail_support_enabled=config.support_enabled,
-            retail_semantic_router=semantic_router,
         )
         # 把整个多 Agent 系统包装成一个统一入口
         agent = RetailMultiAgent(
@@ -1162,22 +880,12 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         from core.context_engine import ContextEngine, make_llm_summarizer
 
         projection_ceiling = getattr(client, "input_projection_ceiling", None)
-        adaptive = config.context_strategy == "adaptive"
-        tokenizer_budget = config.context_strategy in {"tokenizer", "adaptive"}
-        soft_estimator = None
-        if tokenizer_budget and options:
-            from core.token_estimator import qualified_estimator
-
-            soft_estimator = qualified_estimator(options["wire_observer"].estimator)
-        preserve_history = adaptive or soft_estimator is not None or (
-            type(projection_ceiling) is int and projection_ceiling > 0
-        )
+        preserve_history = type(projection_ceiling) is int and projection_ceiling > 0
         summarizer = None if preserve_history else make_llm_summarizer(
             client.for_stage("compact", count_turn=True), config.model, language=language)
         context_engine = ContextEngine(
             store, language=language, budget_tokens=config.context_budget_tokens,
             summarizer=summarizer, preserve_history=preserve_history,
-            adaptive=adaptive, soft_estimator=soft_estimator,
         )
 
     # 负责协调把很多不同的组件组合到了一起
@@ -1195,9 +903,7 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         max_context_chars=config.max_context_chars,
         language=language,
         support_enabled=config.support_enabled,
-        support_max_chars=config.support_max_chars,
-        support_v2=use_v2 and config.support_enabled,
-        adaptive_rag=use_v2 and config.retrieval_strategy == "adaptive",
+        support_v2=use_cn_corpus and config.support_enabled,
         workflow_mode=config.workflow_mode,
         checkpoint_path=config.checkpoint_path,
         existing_checkpoint=bundle.checkpoint if bundle else None,
@@ -1208,9 +914,6 @@ def _build_retail_runtime(config: RetailRuntimeConfig, encoder, *, client_factor
         confirmation_model=config.model,
         context_engine=context_engine,
         skill_library=skill_library,
-        fact_client=(client.for_stage("extract", count_turn=True)
-                     if config.task_facts and config.context_mode == "compiled" else None),
-        task_facts_mode=config.task_facts_mode,
         memory_recall=config.memory_recall,
         publish_revision=config.publish_revision,
         plan_client=(client.for_stage("plan", count_turn=True)

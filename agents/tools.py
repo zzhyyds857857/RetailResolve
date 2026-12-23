@@ -141,8 +141,6 @@ def build_shared_rag_tools(
     tool_manager: Any,
     filter_for_request: Optional[Callable[[Request, Any], bool]] = None,
     expand_filtered_recall: bool = True,
-    adaptive_plan=None,
-    policy_gate: bool = False,
     original_query_override: Optional[str] = None,
 ) -> Dict[str, AgentToolSpec]:
     """构造所有 Agent 共用的 RAG 工具。
@@ -152,8 +150,7 @@ def build_shared_rag_tools(
     """
 
     async def search_knowledge_base(req: Request, args: Dict[str, Any]) -> Dict[str, Any]:
-        adaptive = policy_gate or getattr(tool_manager, "retrieval_strategy", "") == "adaptive"
-        query = str(req.message if adaptive else args.get("query") or req.message or "").strip()
+        query = str(args.get("query") or req.message or "").strip()
         top_k = int(args.get("top_k", 5) or 5)
         if not query:
             return {"success": False, "error": "query 不能为空", "results": []}
@@ -162,10 +159,7 @@ def build_shared_rag_tools(
 
         extra: Dict[str, Any] = {}
         effective_original = original_query_override or getattr(req, "message", None)
-        if getattr(tool_manager, "retrieval_strategy", "relevance") != "relevance":
-            extra["original_query"] = effective_original or req.message
-            extra["coverage_context"] = getattr(req, "retail_support", None)
-        elif (
+        if (
             effective_original
             and "original_query" in inspect.signature(tool_manager.search_with_rewrite).parameters
         ):
@@ -174,10 +168,6 @@ def build_shared_rag_tools(
             extra["item_filter"] = lambda item: filter_for_request(req, item)
             if not expand_filtered_recall:
                 extra["expand_filtered_recall"] = False
-        if adaptive and adaptive_plan is not None:
-            extra["adaptive_plan"] = adaptive_plan
-        if policy_gate:
-            extra["policy_gate"] = True
         result = await tool_manager.search_with_rewrite(
             "knowledge_search",
             query,
@@ -185,21 +175,6 @@ def build_shared_rag_tools(
             **extra,
         )
         degraded = bool(getattr(result, "degraded", False))
-        if adaptive:
-            import monitor.live_events as live_events
-            details = result.diagnostics
-            visible = {key: details[key] for key in (
-                "strategy", "configured_strategy", "action", "rewrite_calls", "recall_calls", "rerank_calls",
-                "rerank_candidates", "rerank_status", "initial_count", "candidate_count", "supplement_queries",
-                "supplement_added", "evidence_status", "coverage_is_proxy", "fallback", "selected_missing",
-                "recall_ms", "rerank_ms", "total_ms", "final_ids",
-                "required_groups", "covered_groups", "required_missing",
-            ) if key in details}
-            visible["tool_query_differs"] = str(args.get("query") or "").strip() not in ("", query)
-            live_events.emit("retrieval", "policy_evidence" if policy_gate else "adaptive_rag", **visible)
-            return {"success": result.success, "results": result.data if result.success else [],
-                    "reranked": result.reranked, "degraded": degraded, "retrieval": visible,
-                    "error": result.error}
         if not getattr(result, "success", False):
             return {
                 "success": False,

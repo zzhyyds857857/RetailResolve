@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from agents.retail_support import support_handoff_view
-
 ROLES = {"general", "technical", "billing", "escalation"}
 
 
@@ -78,19 +76,11 @@ def build_role_handoff(store, req, previous, target_role) -> RoleHandoff:
     pending = store.active_pending(req.user_id, req.conv_id)
     events = store.list_events(req.user_id, req.conv_id)
     bound = store.bound_user_id(req.user_id, req.conv_id)
-    packet = req.retail_support or {}
-    view = support_handoff_view(packet, pending)
-    work = packet.get("work_record") or {}
-    flow = view["return_flow"]
-    demand = packet.get("current_demand") or {}
-    steps = list(work.get("taken_steps") or []) + list(packet.get("taken_steps") or [])
-    retrieved = list(work.get("retrieved_evidence") or [])
     return {
         "version": 1, "from_role": previous.get("role", ""), "to_role": target_role,
         "source_turn": previous.get("turn", 0), "target_turn": req.turn,
-        "task": {"goal": "return" if pending or flow.get("status") in {"active", "awaiting_confirmation"}
-                 else str(demand.get("kind") or "retail")[:40],
-                 "phase": str(view["phase"])[:40]},
+        "task": {"goal": "return" if pending else "retail",
+                 "phase": "awaiting_confirmation" if pending else "active"},
         "identity": {"source": "server_session", "bound": bool(bound), "user_id": bound},
         "user_report": {"source": "user_message", "turn": req.turn, "text": req.message[:200]},
         "pending_refs": [{"op_id": p["op_id"], "order_id": p["order_id"], "status": p["status"],
@@ -99,14 +89,9 @@ def build_role_handoff(store, req, previous, target_role) -> RoleHandoff:
         "event_refs": [{"event_id": e["event_id"], "kind": e["event_type"],
                         "order_id": e.get("order_id"), "op_id": e.get("op_id"),
                         "source": "business_sqlite"} for e in events[-6:]],
-        "support_refs": {"source": "host_support_record", "record_turn": work.get("last_turn", 0), "view_turn": req.turn,
-                         "product_id": str(packet.get("product_id") or "")[:40],
-                         "issue": str(packet.get("issue") or "")[:60],
-                         "user_reported_steps": list(dict.fromkeys(str(s.get("step_id") or "")[:40]
-                                                    for s in steps if isinstance(s, dict)))[:6],
-                         "retrieved_evidence_ids": list(dict.fromkeys(str(e.get("evidence_id") or "")[:80]
-                                                     for e in retrieved if isinstance(e, dict)))[:6],
-                         "unresolved": [str(u)[:120] for u in view["unresolved"][-4:]]},
+        "support_refs": {"source": "host_support_record", "record_turn": 0, "view_turn": req.turn,
+                         "product_id": "", "issue": "",
+                         "user_reported_steps": [], "retrieved_evidence_ids": [], "unresolved": []},
         "previous_role": previous,
     }
 

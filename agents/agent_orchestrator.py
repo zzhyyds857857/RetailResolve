@@ -715,13 +715,11 @@ class AgentOrchestrator:
         policy_text: str = "",
         retail_role_clients: Optional[Dict[str, Any]] = None,
         retail_support_enabled: bool = False,
-        retail_semantic_router: Optional[Any] = None,
     ):
         if not model:
             raise ValueError("model is required")
         self.language = str(language or "zh").lower()
         self.retail_support_enabled = retail_support_enabled
-        self._retail_semantic_router = retail_semantic_router
         self._intent_recognizer = intent_recognizer or IntentRecognizer(
             model=model, client=client, language=self.language
         )
@@ -824,21 +822,14 @@ class AgentOrchestrator:
         language = str(getattr(self, "language", "zh"))
         pending_reply = False
         if req.retail_pending:
-            from agents.retail_support import analyze_message
             from mcp_tools.retail_store import evaluate_confirmation
-            action = ((req.retail_support or {}).get("return_flow") or {}).get("action")
-            if not action and language != "en":
-                action = analyze_message(req.message, has_pending=True).return_flow_action
             # 优先使用本轮分类器判定；分类器未判定时才回退到偏保守的规则。
             judged = [item.get("confirmation_approved") for item in req.retail_pending]
             approved = (any(judged) if any(j is not None for j in judged) else any(
                 evaluate_confirmation(req.message, item, req.retail_pending, language=language).approved
                 for item in req.retail_pending
             ))
-            pending_reply = action not in {
-                "cancel", "human", "switch_to_troubleshooting", "conditional_return",
-                "related_question", "independent_question",
-            } and (action == "provide_info" or approved)
+            pending_reply = approved
         # 1. 调用方未识别过意图时，这里识别。
         if req.intent is None:
             if pending_reply:
@@ -850,16 +841,8 @@ class AgentOrchestrator:
             else:
                 intent_result = await self._retail_selective_intent(req)
                 if intent_result is None:
-                    recognition_history = req.history
-                    if getattr(self, "_retail_semantic_router", None) is not None and language == "zh":
-                        # 状态标明服务端来源并进入原识别缓存键，不能冒作用户确认。
-                        recognition_history = list((req.history or [])[-2:]) + [{
-                            "role": "system",
-                            "content": "服务端调度语境，仅供意图消歧，不提供身份或交易授权：" +
-                                       json.dumps(req.retail_task, ensure_ascii=False, sort_keys=True),
-                        }]
                     intent_result = await self._intent_recognizer.recognize(
-                        req.message, history=recognition_history
+                        req.message, history=req.history
                     )
                 req.intent  = intent_result.intent
                 req.intent_group = intent_result.intent_group
@@ -873,11 +856,7 @@ class AgentOrchestrator:
 
         if self._needs_clarification(req):
             # 零售会话已有身份或对话上下文时，单句低置信度不代表需求不明，交给 General 结合上下文判断。
-            if getattr(req, "retail_user_id", None) or req.history:
-                pass
-            elif self._support_routing(req) is not None or self._information_followup(req):
-                # 支持范围的澄清由 General 结合 Host 上下文完成，避免通用
-                # 低置信度分支先截断用户已说明的耳机问题。
+            if getattr(req, "retail_user_id", None) or req.history or self._information_followup(req):
                 pass
             else:
                 result = OrchestratorResult(
@@ -909,23 +888,12 @@ class AgentOrchestrator:
                 self._record_tool_trace(result)
                 return result
 
-        # 支持状态先于默认角色选择。
-        support_decision = self._support_routing(req)
-        decision = support_decision or self._route_decision(req)
-        flow_exit_reasons = {
-            "support_return_flow_cancelled",
-            "support_return_flow_switched_to_troubleshooting",
-            "support_user_requested_human_handoff",
-        }
+        decision = self._route_decision(req)
         if (
             pending_reply
             and req.intent not in (
                 IntentCategory.ESCALATION,
                 IntentCategory.HUMAN_HANDOFF,
-            )
-            and not (
-                support_decision is not None
-                and support_decision.reason in flow_exit_reasons
             )
             and decision.primary_agent != AgentType.ESCALATION
             and self._pool.get(AgentType.BILLING)
@@ -954,37 +922,22 @@ class AgentOrchestrator:
         return decision
 
     async def _retail_selective_intent(self, req):
-        """状态分支和本地分类先于唯一一次原识别器回退。"""
-        router = getattr(self, "_retail_semantic_router", None)
+        """高确定性规则短路先于原意图识别器回退。"""
         if self.language != "zh":
             return None
         from core.intent_recognizer import IntentResult
-        support = self._support_routing(req)
         human = bool(re.fullmatch(r"(?:请|麻烦|帮我)?(?:转(?:接)?|联系|找)(?:人工(?:客服)?|真人(?:客服)?)[。！!？?\s]*", req.message))
-        state_reasons = {
-            "support_user_requested_human_handoff", "support_user_currently_chose_return",
-            "support_return_flow_continuation", "support_return_flow_cancelled",
-            "support_return_flow_switched_to_troubleshooting", "support_return_flow_related_question",
-            "support_conditional_return_requires_troubleshooting_first", "support_limited_troubleshooting",
-        }
-        if human or (support is not None and support.reason in state_reasons):
-            role = "escalation" if human else support.primary_agent.value
-            label = {"general": "query", "billing": "refund", "technical": "technical",
-                     "escalation": "human_handoff"}[role]
-            req.retail_routing = {"path": "rule", "reason": "human" if human else support.reason,
-                                  "role": role, "intent": label, "encoder_calls": 0}
-        elif router is None:
+        if human:
+            label = "human_handoff"
+            req.retail_routing = {"path": "rule", "reason": "human",
+                                  "role": "escalation", "intent": label, "encoder_calls": 0}
+        else:
             fast = self._retail_deterministic_intent(req)
             if fast is None:
                 return None
             role, label, reason = fast
             req.retail_routing = {"path": "rule", "reason": reason,
                                   "role": role, "intent": label, "encoder_calls": 0}
-        else:
-            req.retail_routing = await asyncio.to_thread(router.classify, req.message, req.history, req.retail_task)
-            if req.retail_routing.get("path") != "local":
-                return None
-            label = req.retail_routing["intent"]
         intent = IntentCategory(label)
         recognizer = self._intent_recognizer
         return IntentResult(intent=intent, confidence=min(1.0, max(0.0, req.retail_routing.get("score", 1.0))),
@@ -1068,17 +1021,6 @@ class AgentOrchestrator:
         supporting_responses = [
             await self._execute(req, at) for at in supporting
         ]
-        if getattr(self, "retail_support_enabled", False):
-            from agents.retail_support import merge_role_handoff
-
-            for agent_type, response in zip(supporting, supporting_responses):
-                req.retail_support = merge_role_handoff(
-                    req.retail_support,
-                    agent_type.value,
-                    decision.primary_agent.value,
-                    req.turn,
-                    response,
-                )
         primary_response = await self._execute(req, decision.primary_agent)
         valid_responses = supporting_responses + [primary_response]
         # Composer 以主角色结论为主，辅助内容附后。
@@ -1181,136 +1123,6 @@ class AgentOrchestrator:
         }
 
     # ── 路由 ──────────────────────────────────────────────────────────────────
-
-    def _support_routing(self, req: Request) -> Optional[RoutingDecision]:
-        """有限支持模式由 Host 按当前诉求选择下一步，不扩成固定流水线。"""
-        if getattr(req, "retail_policy_topic", "") and self._pool.get(AgentType.BILLING):
-            return RoutingDecision(primary_agent=AgentType.BILLING, supporting_agents=[],
-                                   reason="support_return_policy_consultation", confidence=0.95)
-        if not getattr(self, "retail_support_enabled", False):
-            return None
-        packet = getattr(req, "retail_support", None)
-        if not isinstance(packet, dict) or packet.get("enabled") is not True:
-            return None
-        scope = str(packet.get("scope_state") or "")
-        demand = packet.get("current_demand") or {}
-        demand_kind = str(demand.get("kind") or "none")
-        flow = packet.get("return_flow") or {}
-        flow_action = str(flow.get("action") or "none")
-        if demand_kind == "human" or flow_action == "human":
-            return RoutingDecision(primary_agent=AgentType.ESCALATION, supporting_agents=[],
-                                   reason="support_user_requested_human_handoff", confidence=1.0)
-        if flow_action == "independent_question":
-            return None
-        if req.intent in (IntentCategory.ORDER_STATUS, IntentCategory.REFUND,
-                          IntentCategory.HUMAN_HANDOFF, IntentCategory.GREETING, IntentCategory.OTHER):
-            # 商品澄清不能覆盖已识别的当前目标；退出动作仍由支持状态处理。
-            if flow_action not in ("cancel", "switch_to_troubleshooting"):
-                return None
-        if demand_kind == "return" and scope != "active":
-            return None
-        if scope == "ambiguous":
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                supporting_agents=[],
-                reason="support_scope_requires_clarification",
-                confidence=0.95,
-            )
-        if scope == "out_of_scope":
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                supporting_agents=[],
-                reason="support_request_out_of_scope",
-                confidence=0.95,
-            )
-        if scope != "active":
-            return None
-        record = packet.get("work_record") or {}
-        stage = str(record.get("stage") or "")
-        flow_status = str(flow.get("status") or "idle")
-        flow_active = flow_status in ("active", "awaiting_confirmation")
-        if flow_action == "switch_to_troubleshooting":
-            return RoutingDecision(
-                primary_agent=AgentType.TECHNICAL,
-                supporting_agents=[],
-                reason="support_return_flow_switched_to_troubleshooting",
-                confidence=0.95,
-            )
-        if flow_action == "cancel":
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                supporting_agents=[],
-                reason="support_return_flow_cancelled",
-                confidence=0.95,
-            )
-        if demand_kind == "return":
-            return RoutingDecision(
-                primary_agent=AgentType.BILLING,
-                supporting_agents=[],
-                reason="support_user_currently_chose_return",
-                confidence=0.95,
-            )
-        if (
-            flow_active
-            and flow_action == "related_question"
-            and self._pool.get(AgentType.TECHNICAL)
-        ):
-            # 暂时询问相关排查问题不结束退货流程；状态仍保留在支持记录中。
-            return RoutingDecision(
-                primary_agent=AgentType.TECHNICAL,
-                supporting_agents=[],
-                reason="support_return_flow_related_question",
-                confidence=0.85,
-            )
-        if flow_active and flow_action in ("provide_info", "none"):
-            # 只续接当前任务；独立问题已在上方退出支持路由。
-            return RoutingDecision(
-                primary_agent=AgentType.BILLING,
-                supporting_agents=[],
-                reason="support_return_flow_continuation",
-                confidence=0.95,
-            )
-        if demand_kind == "conditional_return":
-            return RoutingDecision(
-                primary_agent=AgentType.TECHNICAL,
-                supporting_agents=[],
-                reason="support_conditional_return_requires_troubleshooting_first",
-                confidence=0.9,
-            )
-        if demand_kind == "resolved":
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                supporting_agents=[],
-                reason="support_issue_user_reported_resolved",
-                confidence=0.9,
-            )
-        if stage == "return_requested":
-            return RoutingDecision(
-                primary_agent=AgentType.BILLING,
-                supporting_agents=[],
-                reason="support_return_flow_continuation",
-                confidence=0.9,
-            )
-        if demand_kind == "none" and stage in ("resolved", "handoff_recorded"):
-            return RoutingDecision(
-                primary_agent=AgentType.GENERAL,
-                supporting_agents=[],
-                reason="support_record_already_closed_or_handed_off",
-                confidence=0.8,
-            )
-        if self._pool.get(AgentType.TECHNICAL):
-            return RoutingDecision(
-                primary_agent=AgentType.TECHNICAL,
-                supporting_agents=[],
-                reason="support_limited_troubleshooting",
-                confidence=0.9,
-            )
-        return RoutingDecision(
-            primary_agent=AgentType.GENERAL,
-            supporting_agents=[],
-            reason="support_no_technical_role_available",
-            confidence=0.4,
-        )
 
     def _route_decision(self, req: Request) -> RoutingDecision:
         """构造结构化路由决策。

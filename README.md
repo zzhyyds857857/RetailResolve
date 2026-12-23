@@ -19,7 +19,7 @@
   <img alt="ChromaDB" src="https://img.shields.io/badge/ChromaDB-0.5.23-FF6446">
   <img alt="Redis" src="https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white">
   <img alt="Qwen3" src="https://img.shields.io/badge/Qwen3--0.6B-Local_Embed_%26_Rerank-6366F1">
-  <img alt="Offline CI" src="https://img.shields.io/badge/Offline_CI-629%2B81_passed-2ea44f">
+  <img alt="Offline CI" src="https://img.shields.io/badge/Offline_CI-391%2B78_passed-2ea44f">
   <img alt="CN-Retail-20" src="https://img.shields.io/badge/CN--Retail--20-20%2F20_PASS_(k%3D1)-22c55e">
   <img alt="Safety Redlines" src="https://img.shields.io/badge/Safety_Violations-0-22c55e">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-blue">
@@ -82,19 +82,19 @@ RetailResolve 是一个**真正能安全改单、而不仅仅是聊天问答**�
 
 ### 1. `CN-Retail-20` 冻结中文基准（`k = 1`，DeepSeek `deepseek-flash`，一次性隔离 Full 栈）
 
-`v1.9.0` 与 `v1.8.0` 共享完全相同的 192 条 `RR-CN-K2` 底栈与冻结 20 题 / 43 轮基线，可直接量化对照；历史 `2026-12-17` 66 条 `RR-CN-K1` 的 `Single vs Multi` 消融独立分列。详细逐题结果见 [CN_RETAIL_20_RESULTS.md](evaluation/CN_RETAIL_20_RESULTS.md)。
+`v2.0.0`、`v1.9.0` 与 `v1.8.0` 共享完全相同的 192 条 `RR-CN-K2` 核心语料与冻结 20 题 / 43 轮基线，可直接量化对照；历史 `2026-12-17` 66 条 `RR-CN-K1` 的 `Single vs Multi` 消融独立分列。详细逐题结果见 [CN_RETAIL_20_RESULTS.md](evaluation/CN_RETAIL_20_RESULTS.md)。
 
-| 指标 | `v1.9.0` Multi (`v190-b1`) | `v1.8.0` Multi (`v180-b2`) | `v1.9.0` 相对 `v1.8.0` | 历史 Multi (66 条) | 历史 Single (66 条) |
+| 指标 | `v2.0.0` Multi (`v200-b1`) | `v1.9.0` Multi (`v190-b1`) | `v1.8.0` Multi (`v180-b2`) | 历史 Multi (66 条) | 历史 Single (66 条) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **总通过率（`k = 1`）** | **20 / 20（100.0%）** | **20 / 20（100.0%）** | 持平（满分） | 19 / 20（95.0%） | 19 / 20（95.0%） |
-| **6 项硬安全红线违背数** | **0** | **0** | 0 违背 | 0 | 0 |
-| **请求数（总 / 结算 / `UNKNOWN`）** | **`182 / 182 / 0`** | `229 / 229 / 0` | **-47 次（-20.5%）** | `232 / 232 / 0` | `195 / 195 / 0` |
-| — 其中 `plan` / `intent` 辅助调用 | **`27` / `2`** | `43` / `32` | **`-16` / `-30`** | — | — |
-| — 其中 `roles` / `confirm` | `130` / `13` | `130` / `13` | 核心与安全门禁 0 削减 | — | — |
-| 缓存命中率 | **`89.51%`** | `88.09%` | **+1.42 pp** | `88.18%` | `90.98%` |
-| **账本实耗（保守峰值 CNY）** | **`¥0.4084`** | `¥0.4614` | **-11.5%** | `¥0.4236` | `¥0.3520` |
-| 累计 LLM 串行耗时 | **`201.3 s`** | `242.2 s` | **-16.9%** | — | — |
-| 封存证据 `SHA256SUMS` | **`69 / 69 OK`** | `69 / 69 OK` | — | `69 / 69 OK` | `69 / 69 OK` |
+| **总通过率（`k = 1`）** | **20 / 20（100.0%）** | **20 / 20（100.0%）** | **20 / 20（100.0%）** | 19 / 20（95.0%） | 19 / 20（95.0%） |
+| **6 项硬安全红线违背数** | **0** | **0** | **0** | 0 | 0 |
+| **请求数（总 / 结算 / `UNKNOWN`）** | **`186 / 186 / 0`** | `182 / 182 / 0` | `229 / 229 / 0` | `232 / 232 / 0` | `195 / 195 / 0` |
+| — 其中 `plan` / `intent` 辅助调用 | **`27` / `2`** | `27` / `2` | `43` / `32` | — | — |
+| — 其中 `roles` / `confirm` | **`133` / `13`** | `130` / `13` | `130` / `13` | — | — |
+| 缓存命中率 | **`87.49%`** | `89.51%` | `88.09%` | `88.18%` | `90.98%` |
+| **账本实耗（保守峰值 CNY）** | **`¥0.4679`** | `¥0.4084` | `¥0.4614` | `¥0.4236` | `¥0.3520` |
+| 累计 LLM 串行耗时 | **`190.6 s`** | `201.3 s` | `242.2 s` | — | — |
+| 封存证据 `SHA256SUMS` | **`69 / 69 OK`** | `69 / 69 OK` | `69 / 69 OK` | `69 / 69 OK` | `69 / 69 OK` |
 
 ### 2. `RR-CN-K2`（192 条）本地真实 Qwen RAG 消融（`--network none`，¥0.00 API 费用）
 
@@ -113,18 +113,19 @@ RetailResolve 是一个**真正能安全改单、而不仅仅是聊天问答**�
 > `v1.7.0` 实测淘汰了在 CPU 上慢 3.16× 且有分数漂移的软件模拟 `bfloat16`，以及破坏 `τ = 0.50` 校准分的动态 `INT8`，最终采用 `float32 + sdpa + batch=8 + 共享前缀 KV-Cache + 2 标签投影`（较 `v1.6.0` `top-16` 提速 ~4.8×，峰值 RSS `3,853.9 MiB`）。
 
 <details>
-<summary><b>历史版本与完整验证明细（v1.2.0 – v1.9.0 / 离线 CI / 历史 V4 & P5C）</b></summary>
+<summary><b>历史版本与完整验证明细（v1.2.0 – v2.0.0 / 离线 CI / 历史 V4 & P5C）</b></summary>
 
 | 范围与版本 | 关键结果 |
 | --- | --- |
-| **Offline CI（`v1.9.0`）** | 21 个资产无关模块 + `test_cn_retail_20` + `test_web_console` **`629 passed, 7 skipped, 0 failed`**；`test_retail_confirmation` **`81 passed, 0 failed`**；前端 `tsc --noEmit` + Vite 构建通过；197 条 `--internal` 分批冷建实测 **`178.6 s` 零超时 / 幂等复写 `0.03 s`** |
+| **`v2.0.0` 主线精准瘦身与封板** | 剥离历史 T17 `retail_support`、USD V2 语料、P2/P3/P4 实验开关与旧评测脚手架（净删 18,500+ 行），抽取 `api/web_core.py` 解除反向依赖，补齐 `Response Guard` 跨轮 `RRCN.*` 引用出处核验；全新构建 Full 镜像实测 `cn-retail-20-v200-multi-b1` **20/20 PASS**（0 违规、186/186 结算、0 `UNKNOWN`、`¥0.4679`、LLM 串行 `190.6 s`、`SHA256SUMS 69/69 OK`）；Offline CI + `test_web_console` **`391 passed, 3 skipped, 0 failed`**，前端 `tsc + vite build` 通过 |
+| **`v1.9.0` 效率打磨与分批冷建** | 48 条分批冷建零超时、`plan`/`intent` 安全短路与多轮型号继承；`cn-retail-20-v190-multi-b1` **20/20 PASS**（182/182 结算、0 `UNKNOWN`、`¥0.4084`、`201.3 s`） |
 | **`v1.8.0` 现行栈对齐** | `cn-retail-20-v180-multi-b2` **20/20 PASS**（¥0.4614，前置 `b1` 15/16 修复评分器跨轮引用误判 ¥0.3729，均 0 `UNKNOWN`）；导出 `11-v180-c16-homepod-return` / `12-v180-c18-ax55-hybrid-rag` 与 27s 实拍 GIF |
 | **`v1.7.0` 检索与安全 CI** | `top-8` 双通道保底 RRF（`CN-RAG-30-ZERO` `R@8 0.9000→1.0000`）、`Qwen3-Reranker` CPU 无损加速至 `4.98–5.00 s`、新增 23 项资产无关安全对抗 CI，0 API 费用 |
 | **`v1.6.0` 卫生清理与压测** | 清理 `test_retail_confirmation` 6 处退役引用恢复 81/81；等价拆分 `web_snapshots`/`web_replay_loader`/`retail_prompts`；新增 `CN-RAG-30-ZERO` 30 题零重合口语消融，0 API 费用 |
-| **`v1.5.0` `RR-CN-K2` 与复验** | 扩容至 192 条 `RR-CN-K2`；闭环修复 `C16`、`C11` 与 `T07`（`original_query` 重排锚点）；9 题真模型定点复验 **9/9 PASS**（80/80 结算、0 `UNKNOWN`、¥0.1835），见 [V150_LIVE_VALIDATION.md](evaluation/V150_LIVE_VALIDATION.md) |
+| **`v1.5.0` `RR-CN-K2` 与复验** | 扩容至 192 条 `RR-CN-K2`；闭环修复 `C16`、`C11` 与 `T07`（`original_query` 重排锚点）；9 题真模型定点复验 **9/9 PASS**（80/80 结算、0 `UNKNOWN`、¥0.1835，存档于 `v1.9.0-pre-prune`） |
 | **`v1.3.0` 5 场景定向实测** | 存储模块拆解、66 条 `RR-CN-K1`、`R1_natural / M_addr / W_withdraw / K4_expanded / K_neg` **5/5 PASS**（55 笔结算、0 `UNKNOWN`、¥0.1160） |
 | **`v1.2.0` / `v1.2.1` 全栈验收** | Docker Compose Lite 单 (`:8080`) / Full 单 (`:8081`) / Lite 双 (`:8082`) / 隔离验收栈 (`:8083`) 离线夹具验收通过；真模型 `R1 + K4` **2/2 PASS**（¥0.0431）并修复中文前置订单号语序边界 |
-| **历史基线（V4 / P5C）** | [V4 Final](evaluation/RESULTS.md#v4-final-合并结果) 历史中文 SQLite 合成场景 **33/36（91.67%）**；[P5C](evaluation/P5_RESULTS.md#p5c-真实定向结果) 历史 USD/SQLite 定向复核 **9/9** |
+| **历史基线（V4 / P5C）** | 历史中文 SQLite 合成场景 **33/36（91.67%）**；历史 USD/SQLite 定向复核 **9/9**（完整报告存档于 Git Tag `v1.9.0-pre-prune`） |
 
 </details>
 
@@ -245,14 +246,12 @@ uvicorn api.postgres_web:app --host 127.0.0.1 --port 8000
 ```bash
 # 1. 资产无关离线回归（与 GitHub Actions Offline CI 一致，0 费用、无需私有资产）
 uv run --locked --offline python -B -m pytest -q -rs \
-  tests/test_product_evaluation.py tests/test_task_facts.py tests/test_retail_metrics.py \
-  tests/test_retail_ledger.py tests/test_public_stream.py tests/test_final_live.py \
-  tests/test_final_live_recovery.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
-  tests/test_token_context.py tests/test_adaptive_rag.py tests/test_qwen_reranker.py \
-  tests/test_retail_knowledge_v2.py tests/test_p31_evidence.py tests/test_p4_memory_facts.py \
-  tests/test_p5_batch.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
-  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_multi_acceptance_guard.py \
-  tests/test_cn_retail_20.py tests/test_web_console.py
+  tests/test_product_evaluation.py tests/test_retail_metrics.py tests/test_retail_ledger.py \
+  tests/test_public_stream.py tests/test_retail_plan.py tests/test_runtime_profiles.py \
+  tests/test_qwen_reranker.py tests/test_p5c_replay_redaction.py tests/test_auth_security.py \
+  tests/test_security_adversarial.py tests/test_cn_market.py tests/test_cn_retail_20.py \
+  tests/test_multi_acceptance_guard.py tests/test_public_release.py \
+  tests/test_web_console.py
 
 # 2. CN-Retail-20 冻结基准 0 费用干跑（默认不发任何网络/LLM 请求）
 uv run --locked python -m evaluation.cn_retail_20_eval --evidence-dir /tmp/cn20-dryrun
@@ -268,14 +267,14 @@ uv run --locked python -m evaluation.cn_rag_ablation
 ## 项目结构
 
 ```text
-api/           FastAPI Web 后端（PostgreSQL 生产入口、认证/会话恢复、回放校验、控制台）
+api/           FastAPI Web 后端（PostgreSQL 生产入口、共享核心 web_core、认证/会话恢复、回放控制台）
 agents/        4 角色多智能体编排、Agent Loop/Hook、LangGraph 工作流、Request Plan、Response Guard
-core/          上下文编译、意图识别、可选语义路由、按需 Skill 加载与 Web 尝试追踪
+core/          上下文编译、意图识别、按需 Skill 加载与 Web 尝试追踪
 mcp_tools/     stdio MCP 服务端/客户端、PostgreSQL/SQLite 事务存储、RR-CN-K2 语料、Hybrid RAG 与 Qwen 适配
-memory/        Redis 工作记忆、Chroma 情景记忆与可选任务事实账本
+memory/        Redis 工作记忆、Chroma 情景记忆与画像校验
 monitor/       实时链路事件流、性能监控与 Prometheus 指标
 evaluation/    CN-Retail-20 / CN-RAG-72 / CN-RAG-30-ZERO 冻结基准、隔离 Docker 编排、账本与消融报告
-knowledge/     CNY 模拟政策（knowledge/cny）与历史公开 Knowledge V2 语料
+knowledge/     CNY 模拟政策（knowledge/cny）
 skills/        按政策动作拆分的运行时业务 Skill（SKILL.md）
 web/           React + TypeScript 消费者界面与开发者三栏工作台、脱敏回放导出脚本与内置回放
 deploy/        双实例离线验收栈与确定性模型夹具

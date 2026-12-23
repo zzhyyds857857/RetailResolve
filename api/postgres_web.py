@@ -20,7 +20,7 @@ from agents.retail_runtime import start_product_runtime
 from api.auth import build_auth_router
 from api.postgres_recovery import terminal_digest, verify_checkpoint
 from api.postgres_storage import PostgresAuth, PostgresSessions
-from api.web_console import (
+from api.web_core import (
     MAX_SESSIONS, run_turn, SessionManager, WebSession, WEB_DIST, build_router, filter_business, logger, web_runtime_config,
 )
 from api.web_security import project_customer_order

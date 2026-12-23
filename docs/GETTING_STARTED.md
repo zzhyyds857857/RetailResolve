@@ -67,36 +67,9 @@ uv run --locked uvicorn api.web_console:app --host 127.0.0.1 --port 8010 --worke
 
 [冻结 PRD](archive/PR2A_SESSION_RECOVERY_PRD.md) · [分阶段验证记录](archive/PR2A_IMPLEMENTATION_EVIDENCE.md)
 
-## 普通 API 与 CLI
-
-普通 API 和 CLI 默认进入零售流程。旧配置若显式设置了 `RETAIL_MODE=false`，请删除该配置或设为 true。若原本需要轻量路径，使用 `RETAIL_AGENT_MODE=single`。Web 实时会话也会提示迁移，历史回放仍可直接播放。使用示例中的显式数据路径，填写正值 `RETAIL_INPUT_CNY_PER_MTOK`、`RETAIL_OUTPUT_CNY_PER_MTOK` 和适用的 `RETAIL_BUDGET_CNY`。本地账本在发送前预留，供应商实际计费独立核对。
-
-```bash
-# 启动普通 API。健康探针只查询运行状态
-uv run --locked python -m api.main
-```
-
-默认服务为 `http://127.0.0.1:8000`。从另一个终端可以先执行只读探针：
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
-Web 实时会话与普通 API 需要登录。先按[账号初始化指引](../SECURITY_V1_2.md#配置与演示账号)创建本地演示账号。工作台使用登录表单，独立 API 可使用 `POST /auth/token` 获取 Bearer 凭据。首次 `POST /chat` 发送 `message`，续接时附上服务端返回的 `conv_id`。本地 CLI 启动方式如下。
-
-```bash
-uv run --locked python -m api.main --cli
-```
-
-同时运行独立实验时，应使用不同业务库、checkpoint、账本及事件文件。画像启用时还需隔离命名空间。[PostgreSQL Web 入口](../api/postgres_web.py) · [数据路径](#模型资产和数据路径)
-
-公开 `GET /health` 只返回健康状态。监控、Trace、指标、技能和知识诊断由管理员访问。 [完整权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
-
-历史客服入口的 `POST /eval/run`、`/knowledge/add` 和 `/knowledge/upload` 已退役。评测通过 harness 运行，零售知识材料按固定语料装配。 [评测入口](../evaluation/README.md) · [知识配置](#检索与画像可选项)
-
 ## 准备 Full 资源
 
-中文 Full 的 API、CLI 和 Web 使用同一套资源条件。先在受信任的本地环境准备 Redis、HTTP Chroma、MiniLM 缓存和经过校验的 Qwen 快照。Compose 默认端口发布未限制为回环，先按[服务暴露说明](#监听端口与服务暴露)核对环境。仅当需要服务且具备本地访问边界时启动：
+中文 Full 需先在受信任的本地环境准备 Redis、HTTP Chroma、MiniLM 缓存和经过校验的 Qwen3 快照。账号初始化与权限边界见[账号认证与 HTTP 权限矩阵](TOOL_SECURITY.md#账号认证与-http-权限矩阵)。Compose 默认端口发布未限制为回环，先按[服务暴露说明](#监听端口与服务暴露)核对环境。仅当需要宿主机直连服务且具备本地访问边界时启动：
 
 ```bash
 docker compose -f compose.yml up -d redis chromadb
@@ -111,7 +84,7 @@ uv pip sync --python data/embedding-env/bin/python \
   --index-strategy unsafe-best-match evaluation/embedding_requirements.lock
 ```
 
-在专用本地 .env 配置 Full 和模型位置。Web 也可为新会话直接选择 Full。
+在专用本地 `.env` 配置 Full 和模型位置：
 
 ```dotenv
 RETAIL_RUNTIME_PROFILE=full
@@ -120,63 +93,55 @@ RETAIL_QWEN_PYTHON=./data/embedding-env/bin/python
 RETAIL_QWEN_MODEL_DIR=./data/models
 ```
 
-模型目录须包含固定版本的 Qwen Embedding 与 Reranker，MiniLM 缓存可用 CHROMA_EMBEDDING_CACHE 指定。Full 会检查 Redis、HTTP Chroma、公开 Knowledge V2 和本地模型初始化。资源缺失时会报告失败，应用在保持 Full 配置的情况下停止本次启动。 [Qwen 环境与校验](../evaluation/README.md#可选-qwen-本地检索wsl) · [Knowledge V2](../knowledge/retail_v2/README.md) · [RAG 设计](RAG_DESIGN.md)
+模型目录须包含固定版本的 `qwen3-embedding-0.6b` 与 `qwen3-reranker-0.6b`，MiniLM 缓存可用 `CHROMA_EMBEDDING_CACHE` 指定。Full 会校验 Redis、HTTP Chroma、192 条中文 `RR-CN-K2` 语料与本地模型初始化；资源缺失时安全中止启动。详见[RAG 设计](RAG_DESIGN.md)与[Docker 部署指南](DEPLOYMENT.md)。
 
 
 ## 配置参考
 
-应用先读取进程环境，再从仓库根 .env 补齐缺失项。Web 会话可显式选择 Profile、架构和语言，优先于同名入口缺省值。固定能力的旧设置只有在与目标 Profile 一致时才兼容。切换 Full 后若仍有 RETAIL_ENABLE_MEMORY=false、RETAIL_ENABLE_KNOWLEDGE=false 或 RETAIL_SUPPORT_ENABLED=false，启动会指出冲突项，删除这些设置即可使用 Full 默认值。RETAIL_MODE=false 仍返回迁移错误。
+应用先读取进程环境，再从仓库根 `.env` 补齐缺失项。Web 会话可显式选择 Profile、架构和语言，优先于同名入口缺省值。固定能力的旧设置只有在与目标 Profile 一致时才兼容；切换 Full 后若仍有 `RETAIL_ENABLE_MEMORY=false`、`RETAIL_ENABLE_KNOWLEDGE=false` 或 `RETAIL_SUPPORT_ENABLED=false`，启动会指出冲突项，删除这些设置即可使用 Full 默认值。
 
-| 能力 | Lite | Full | 历史 Eval 配置 |
+| 能力 | Lite | Full | 说明 |
 | --- | --- | --- | --- |
-| 默认角色与语言 | Multi、中文；Single、英文可选 | Multi、中文；Single 可选 | 各评测显式配置 |
-| 工作流与上下文 | LangGraph、compiled | 同 Lite | 保留各阶段快照 |
-| 技能与发布 | on-demand、Request Plan、Response Guard、Publish Revision | 同 Lite | 由历史测试条件决定 |
-| Memory、Knowledge | 关闭 | Redis + Chroma Memory，公开 Knowledge V2 | 专项 Profile 自行装配 |
-| 检索与 Support | 关闭 | Qwen Embedding、Hybrid、Qwen Reranker，cn-v1 支持六型号排障 | 专项 Profile 自行装配 |
-| Task Facts | 默认关闭，可显式开启 | 默认关闭，可显式开启 | 由各 Profile 决定 |
-| 用户画像、Semantic Routing | 关闭 | 默认关闭。画像依赖经过身份核验的 Memory，语义路由只支持 Full Multi | 由各 Profile 决定 |
+| 默认角色与语言 | Multi、中文（Single / 英文可选） | Multi、中文（Single 可选） | 统一由 `RETAIL_RUNTIME_PROFILE` 控制 |
+| 工作流与上下文 | LangGraph、`compiled` | 同 Lite | 含请求压力确定性精简 |
+| 技能与发布 | `on_demand` Skill、Request Plan、Response Guard、Publish Revision | 同 Lite | 未加载对应 Skill 时由 Hook 锁定写工具 |
+| Memory、Knowledge | 关闭 | Redis + Chroma Memory，192 条 `RR-CN-K2` 中文排障语料 | Full 启用 `relevance` Hybrid + Qwen3-Reranker |
+| 用户画像 | 关闭 | 默认关闭（`RETAIL_PROFILE_ENABLED=true` 可显式启用） | 仅在绑定经核验账户后读写 |
 
-普通 API 和 CLI 的 MCP 超时缺省 30 秒，Thinking 缺省跟随供应商。Web 保留 60 秒超时和关闭 Thinking 的固定会话参数，以维持原有会话停机与账本口径。预算和费率仍由各入口提供。评测继续使用显式快照，包含 legacy、window 和 inline 等历史对照。 [评测配置](../evaluation/harness/config.py) · [费用估算](#费用估算与结算策略)
+Web 保留 60 秒 MCP 超时和关闭 Thinking 的固定会话参数。预算和费率由入口提供，详见[评测配置](../evaluation/harness/config.py)与[费用估算](#费用估算与结算策略)。
 
 
 ## 模型、资产和数据路径
 
-- 零售 API/CLI 读取 `ANTHROPIC_API_KEY` 与 `LLM_MODEL`，允许 `ANTHROPIC_MODEL` 回退。兼容提供方须配置 `ANTHROPIC_BASE_URL`。Web 使用同一组凭据与模型名称。录制回放不调用供应商。
-- 三个产品入口读取仓库根 .env，已有进程变量优先。Web 监听、目录、容量与预算仍在模块加载期读取。HARNESS_ENV_FILE 供独立评测使用。
-- 示例种子及政策位于 `data/retail-assets/`，使用 `RETAIL_SEED_PATH` 和 `RETAIL_POLICY_PATH`。零售解析器两项缺省指向历史 `evaluation/data/retail_sandbox/`。Web 缺省走 harness 的 `HARNESS_SEED_PATH`、`HARNESS_POLICY_PATH` 和 τ² 目录。建议保留示例的显式路径。
-- API/CLI 的 `RETAIL_DB_PATH`、`RETAIL_CHECKPOINT_PATH`、`RETAIL_BUDGET_LEDGER` 和 `RETAIL_EVENT_LOG` 用于隔离业务和账本。Web 在 `ORDERWEAVE_WEB_SESSIONS` 下按会话创建，默认 `data/web-sessions`。并行会话容量默认 4（`ORDERWEAVE_WEB_MAX_SESSIONS`）。
-- 可通过 ORDERWEAVE_RETAIL_SKILLS_DIR 指定按需 Skill 目录。ORDERWEAVE_SKILLS_DIR 保留给零售 inline 兼容路径。RETAIL_CONTEXT_BUDGET_TOKENS 缺省为 32,000。
+- 运行时读取 `ANTHROPIC_API_KEY` 与 `LLM_MODEL`（兼容提供方须配置 `ANTHROPIC_BASE_URL`）。录制回放不调用供应商。
+- 种子与政策位于 `data/retail-assets/`（或外部 `$DATA/cn.json` + `knowledge/cny/policy.md`），通过 `RETAIL_SEED_PATH` / `RETAIL_POLICY_PATH` 指定。
+- Web 在 `ORDERWEAVE_WEB_SESSIONS` 下按会话保存本地目录（默认 `data/web-sessions`），并行会话容量默认 4（`ORDERWEAVE_WEB_MAX_SESSIONS`）。
+- 可通过 `ORDERWEAVE_RETAIL_SKILLS_DIR` 指定按需 Skill 目录；`RETAIL_CONTEXT_BUDGET_TOKENS` 缺省为 `32000`。
 
 ## 费用估算与结算策略
 
-- **Web 实时会话**从进程环境读取 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`，每个会话默认 0.5 元。Web 在模块加载时读取这项配置，需在启动命令的环境中预先设置。`build_session_runtime` 为每个会话创建独立账本，并从 harness 传入固定费率，输入 2 元、输出 8 元，单位均为每百万 Token。普通 API／CLI 的预算和费率变量只作用于普通入口。 [Web 入口](../api/web_console.py) · [Harness 配置](../evaluation/harness/config.py)
-- **离线脚本/直接运行时**从 `RETAIL_INPUT_CNY_PER_MTOK` 和 `RETAIL_OUTPUT_CNY_PER_MTOK` 读取正数费率，单位同上。`RETAIL_BUDGET_CNY` 的代码默认值为 5 元，示例 `.env` 设置为 1 元（早期独立 `api/main.py` 入口已移除）。[运行时配置](../agents/retail_runtime.py)
+- **Web 实时会话**从进程环境读取 `ORDERWEAVE_WEB_SESSION_BUDGET_CNY`（默认 0.5 元）。`build_session_runtime` 为每个会话创建独立账本，并按固定参考费率预留与结算。详见[Web 共享核心](../api/web_core.py)与[Harness 配置](../evaluation/harness/config.py)。
+- **离线脚本/直接运行时**从 `RETAIL_INPUT_CNY_PER_MTOK` 和 `RETAIL_OUTPUT_CNY_PER_MTOK` 读取正数费率。`RETAIL_BUDGET_CNY` 代码默认值 5 元，示例 `.env` 为 1 元。[运行时配置](../agents/retail_runtime.py)
 
-账本在请求发出前按估计输入上界和请求允许的最大输出量预留预算。收到有效用量后，通用 `legacy` 策略把普通输入、缓存读取和缓存写入合并，按同一输入费率结算，再计入输出。Web 的模型名精确为 `deepseek-flash` 时，harness 选择 `deepseek_flash_cache_20261024`。这项策略使用固定历史费率，普通输入及缓存写入为 2 元、缓存读取为 0.04 元、输出为 8 元，单位均为每百万 Token。它以请求预留时间按 UTC+8 判定，周一至周五的 09:00–12:00、14:00–18:00 按全价，其余时段按半价，起始时间计入、结束时间排除，且没有法定节假日日历。Web 的其他模型使用 `legacy`，仍按 Web 固定费率估算。响应缺少有效用量时，本地账本按预留金额记账。 [账本实现](../evaluation/retail_ledger.py)
-
-Web 固定费率来自代码中的历史价格，账本据此做本地预算和用量估算。如果供应商费率或适用规则有变化，Web 账本可能低估或高估费用。0.5 元的默认预算只约束 Web 的本地预留与记账，实际费用以供应商当期账单为准。
+账本在请求发出前按估计输入上界和最大输出量预留预算，收到有效用量后结算；模型名为 `deepseek-flash` 时采用 `deepseek_flash_cache_20261024` 缓存分价策略，其他模型采用 `legacy` 策略。实际费用以供应商当期账单为准。[账本实现](../evaluation/retail_ledger.py)
 
 ## 检索与画像可选项
 
-- Full 使用 Qwen Embedding、Hybrid 和 Qwen Reranker。cn-v1 使用 RR-CN-K1 与通用配对语料，旧 USD 环境使用 Knowledge V2。旧语料与替代检索配置仍由独立评测装配。
-- RETAIL_SUPPORT_COLLECTION 指定公共集合基础名，实际名称包含语料与向量身份。启动校验已有集合，检测到冲突时停止。
-- RETAIL_PROFILE_ENABLED 可显式设置为 true。产品画像只在业务会话已绑定经核验账户后读写。
-- RETAIL_TASK_FACTS 默认 false，可设 true 或 per_turn 使用逐轮提取，或设 event_driven 试用事件驱动提取。RETAIL_MEMORY_RECALL 默认 legacy，可设 on_demand 试用按需情景检索。 [P4 配置与验证](../evaluation/P4_RESULTS.md)
-- RETAIL_SEMANTIC_ROUTING 可在中文 Full Multi 显式开启。RETAIL_SEMANTIC_MODEL_PATH 可指向已经准备的工件。 [知识设计](RAG_DESIGN.md) · [Agent 与记忆设计](AGENT_DESIGN.md)
+- Full 固定使用 `RR-CN-K2`（192 条中文排障语料）+ `BM25 + Qwen3-Embedding-0.6B + top-8 双通道保底 RRF + Qwen3-Reranker-0.6B`（`RETAIL_RETRIEVAL_STRATEGY=relevance`）。
+- `RETAIL_SUPPORT_COLLECTION` 指定公共集合基础名（默认 `retail_cn_k2_v1`），实际集合名包含语料与向量身份哈希，启动时核验冲突。
+- `RETAIL_PROFILE_ENABLED` 默认 `false`，显式开启后仅对已绑定经核验账户读写画像。详见[知识设计](RAG_DESIGN.md)与[Agent 设计](AGENT_DESIGN.md)。
 
 
 ## 监听端口与服务暴露
 
 | 组件 | 默认地址或发布方式 |
 | --- | --- |
-| 普通 API | `API_HOST=127.0.0.1`、`API_PORT=8000` |
-| Web 工作台 | `ORDERWEAVE_WEB_HOST=127.0.0.1`、`ORDERWEAVE_WEB_PORT=8010` |
-| Vite 开发服务器 | 5173，`/api` 代理目标为 `127.0.0.1:8010` |
-| Compose Redis | `6380:6379`（`REDIS_PORT` 可调），发布规则未指定回环地址 |
-| Compose Chroma | `8002:8000`（`CHROMA_PORT` 可调），发布规则未指定回环地址 |
+| PostgreSQL 产品后端（`api/postgres_web.py`） | `127.0.0.1:8000`（Docker Full 前端映射 `127.0.0.1:8081`） |
+| 本地 SQLite/回放工作台（`api/web_console.py`） | `ORDERWEAVE_WEB_HOST=127.0.0.1`、`ORDERWEAVE_WEB_PORT=8010` |
+| Vite 开发服务器 | `5173`，`/api` 代理目标为 `127.0.0.1:8010` |
+| Compose Redis / Chroma（宿主机模式） | `6380:6379` / `8002:8000`（仅限可信本机网络使用） |
 
-Compose 的发布端口可能监听所有接口，API 监听地址不会改变 Docker 服务的绑定。只在可信本机网络运行。需要限制服务暴露时，可在本机独立 Compose 配置中把端口映射显式绑定 `127.0.0.1`，或用宿主机防火墙限制。Redis 示例值为演示配置。Chroma 配置未设置生产认证。 [Compose 源码](../compose.yml) · [可信边界](TOOL_SECURITY.md)
+只在可信本机网络运行，详见[Compose 源码](../compose.yml)与[可信边界](TOOL_SECURITY.md)。
 
 ## 回放与零费用复现
 
@@ -218,42 +183,8 @@ RETAIL_ZH_DEMO_EXPORT="$OUT/events.jsonl" \
   uv run --locked python -m pytest -q 'tests/test_demo_zh.py::test_fixed_chinese_demo[cancel]'
 ```
 
-导出只在身份、预览、确认、SQLite、事件、Guard 与最终 SSE 的断言全部通过后发生。操作 ID、会话 ID 与时间戳由新运行生成。轻量演示无需 Redis、ChromaDB、本地检索模型或模型供应商凭证。历史 DeepSeek 试验见[验收与评测](../evaluation/RESULTS.md#v4-final-合并结果)。实时模型交互需要单独的付费授权。
+导出只在身份、预览、确认、SQLite、事件、Guard 与最终 SSE 的断言全部通过后发生。操作 ID、会话 ID 与时间戳由新运行生成。轻量演示无需 Redis、ChromaDB、本地检索模型或模型供应商凭证。实时模型交互需要单独的付费授权。
 
 ## 真实模型录制
 
-[历史 P5C 工作台](../assets/p5c-workbench.jpg)保留旧版界面，最新真实模型中文消费者界面演示见[首页 GIF](../assets/live-demo-cn-v180.gif)与[项目首页](../README.md)。
-
-启动 Web 工作台，从「录制回放」选择「真实模型录制 · 三轮取消订单」。在 HTTPS 或本地 localhost／127.0.0.1 页面，浏览器读取公开 JSONL 后会与录制元数据中的 SHA-256 比对。可从任意回合查看 LangGraph 路径、模型输出、MCP 工具结果、Response Guard 和 SQLite 快照。选择第 2 轮，查看订单字段 `status` 从 `pending` 变为 `cancelled`。 [公开事件](../web/replays/06-real-cancel-order-zh.jsonl) · [录制元数据](../web/replays/06-real-cancel-order-zh.meta.json)
-
-| 项目 | 实际记录 |
-| --- | --- |
-| 生成时间 | 2026-11-18 18:59:50（北京时间），会话 `20261118-185941-dd3edf` |
-| 业务与录制代码 SHA | [`3ab1dab85a80453ef293c95d802c76e451f2cb3b`](https://github.com/zzhyyds857857/RetailResolve/commit/3ab1dab85a80453ef293c95d802c76e451f2cb3b) |
-| 供应商与模型 | DeepSeek 官方 Anthropic 兼容接口。请求与响应 `model` 均为 `deepseek-flash`。官方文档对应版本为 DeepSeek-V4.1-Flash-1017 |
-| 架构与结果 | 中文多 Agent，三轮完成。16 次有效模型响应，5 次本地 stdio MCP 调用，另有 1 次本地 Skill 加载 |
-| Token | 输入 64,349，含缓存命中 50,812、未命中 13,537，输出 1,004。16 次使用量均与账本逐笔一致 |
-| 本地账本 | ¥0.01856924，保留 6 位小数的回放值为 ¥0.018569。本次上限 ¥0.45，零未结算预留、零超界。费率按官方 Token 元数据与时段在本地结算，供应商最终账单未独立核实 |
-| 公开文件 SHA-256 | `71fdf17148d337f16d8f79ca95e6ebb82eaaf6eb340332ee48ec9ca93c8f0208` |
-
-最新中文 PostgreSQL Full 栈真实模型操作演示见[消费者界面实拍 GIF](../assets/live-demo-cn-v180.gif)；下方保留历史 SQLite 三轮取消录制说明（对应 `web/replays/06-real-cancel-order-zh.jsonl`）。
-
-三轮输入与前面的固定演示相同。第 1 轮核验沙箱身份、加载取消 Skill、读取订单并展示待确认操作，SQLite 订单保持 `pending`。第 2 轮记录后续明确确认，订单只取消一次。第 3 轮经 MCP 查询到 `cancelled` 与一笔沙箱退款，最终答复明确实际到账无法核实。126 条公开事件保留原始顺序、工具输入和结果、已发布回复与 SQLite 差异，并省略模型系统提示、最近请求上下文和供应商响应 ID。原始事件、SQLite 与预算账本在本地保留。回放只读取公开事件。 [DeepSeek 官方模型及计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
-
-首次尝试使用录制代码 `ed7ef8d0902032721a6ad723b5785a59340ff414`。第二轮 Request Plan 遇到一次连接错误，业务取消完成后停止验收，第三轮未发送。首次尝试账本计入 ¥0.02457472，其中 ¥0.011270 为失败请求的保守预留扣记。两次账本合计 ¥0.04314396，首次尝试原始证据保留本地。两次尝试只覆盖该固定沙箱场景。
-
-## P2 上下文与 Token 估算
-
-API、CLI 和实时 Web 共用 `RETAIL_CONTEXT_STRATEGY`。`legacy` 为 Lite 和 Full 默认策略。`shadow` 在实际发送边界记录估算值，原上下文策略继续决定请求内容。显式 `tokenizer` 允许已验证范围内的校准值参与 Compiled Context 的快照去重。`adaptive` 增加历史公共商品投影，当前角色和任务满足条件且请求超过软预算时才执行。历史 Eval 配置继续使用各自的冻结策略。
-
-如需试用分词器，准备固定版本的本地 `tokenizer.json`，将路径写入 `RETAIL_TOKENIZER_PATH`，用 `deepseek-flash` 和官方 Anthropic 兼容入口 `https://api.deepseek.com/anthropic`。文件 SHA-256 为 `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`。运行时只读本地文件。无路径、哈希不匹配和不匹配的服务均可从影子轨迹看到回退原因。 [固定版本 tokenizer.json](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json)
-
-`RETAIL_CONTEXT_BUDGET_TOKENS` 是产品软预算，默认 32,000。估算的独立测试上限为 12,473 个实际输入 Token，对应分词器原始估算上限 12,785。超出观察范围时使用保守的上下文回退策略。费用仍由原请求字节上界和账本计算。 [P2 数据与结果](../evaluation/RESULTS.md#p2-token-估算与上下文专项)
-
-## 历史 USD / SQLite Full 说明（P5C 基线）
-
-当前正式中文演示使用 `cn-v1` 人民币 PostgreSQL 环境（见[PostgreSQL 产品模式](POSTGRES_PRODUCT.md#中文展示环境-cn-v1)与[Docker 部署指南](DEPLOYMENT.md)）；以下为历史 USD / SQLite P5C 基线说明。
-
-使用现有 Full 默认值启动。中文交互的历史业务数据库仍为合成美元沙箱，P5B 曾出现中文预览和回执币种符号差异。P5C 验证了美元预览与回执，S12 Multi 第六轮普通明细中部分金额省略币种。项目演示覆盖沙箱交易。 [P5C 实测和限制](../evaluation/P5_RESULTS.md#p5c-真实定向结果)
-
-中文回放首选「无线耳机排障转退货（8 轮）」，也可选择「公开退货政策咨询（2 轮）」。两项来自已封存的真实 P5C 评测。历史取消录制保留原版本与原话。配置详情在录制模式下为只读。 [公开回放与证据](TESTING.md#公开回放与证据)
+[历史 P5C 工作台](../assets/p5c-workbench.jpg)保留旧版界面，最新真实模型中文消费者界面演示见[首页 GIF](../assets/live-demo-cn-v180.gif)与[项目首页](../README.md)。内置的 13 条脱敏公开回放（含 `11-v180-c16-homepod-return`、`12-v180-c18-ax55-hybrid-rag`、`09-v120-r1-airpods-return`、`10-v120-k4-hybrid-rag` 与历史回放）均可在无密钥模式下离线播放，详情见[公开回放与证据](TESTING.md#公开回放与证据)。

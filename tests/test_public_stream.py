@@ -121,24 +121,3 @@ def test_unapproved_text_never_reaches_delivery():
         assert not eligible(context, "zh")
     finally:
         delivery.reset(token)
-
-
-@pytest.mark.parametrize("index", [0, 2])
-def test_direct_public_evidence_only_tracks_displayed_steps(index):
-    from agents.public_pairing import QUESTIONS
-    from agents.retail_support import analyze_v2_support_turn, update_support_record, technical_support_view, build_support_packet
-
-    question = list(QUESTIONS)[int(index == 2)]
-    analysis = analyze_v2_support_turn(question, None, "owner", has_pending=False)
-    record = update_support_record(None, analysis, question, 1, TIPS[index], [], public_pairing=True)
-    suggestion, = record["suggestions"]
-    assert suggestion["source"] == "public_pairing"
-    assert suggestion["evidence_id"] == f"RRV2.SUP.PAIR0{index + 1}"
-    assert not record["retrieved_evidence"] and not record["taken_steps"]
-    assert not update_support_record(None, analysis, question, 1, TIPS[index], [])["suggestions"]
-    for text in ("没试过", "还是连不上", "都试过了吗？"):
-        assert not analyze_v2_support_turn(text, record, "owner", has_pending=False).tried_steps
-    text = "都试过了，还是连不上。"
-    next_turn = analyze_v2_support_turn(text, record, "owner", has_pending=False)
-    view = technical_support_view(build_support_packet(record, next_turn, text, 2, "owner", []))
-    assert view["suggested_step_ids"] == view["tried_step_ids"] == [suggestion["step_id"]]

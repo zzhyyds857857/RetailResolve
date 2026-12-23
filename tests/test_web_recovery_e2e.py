@@ -214,7 +214,8 @@ def serve(fd, root, phase):
 
         RetailMCPClient.start = drop_one_result
 
-    web_console.asset_paths = lambda: (config.SEED_PATH, config.POLICY_PATH)
+    from api import web_core
+    web_core.asset_paths = lambda: (config.SEED_PATH, config.POLICY_PATH)
     if os.getenv("RETAIL_POSTGRES_DSN"):
         from api.postgres_web import PostgresSessionManager, create_app
 

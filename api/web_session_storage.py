@@ -19,10 +19,10 @@ from mcp_tools.web_publication import read_publications
 
 _CONFIG_PATHS = {
     "db_path", "checkpoint_path", "ledger_path", "event_log_path", "mcp_stderr_log", "existing_web_bundle",
-    "chroma_path", "qwen_python", "qwen_model_dir", "tokenizer_path", "semantic_model_path",
-    "seed_path", "policy_path", "knowledge_path", "support_knowledge_path", "support_manifest_path",
+    "chroma_path", "qwen_python", "qwen_model_dir",
+    "seed_path", "policy_path", "knowledge_path",
 }
-_ASSETS = ("seed_path", "policy_path", "knowledge_path", "support_knowledge_path", "support_manifest_path")
+_ASSETS = ("seed_path", "policy_path", "knowledge_path")
 
 
 def _asset_sha(path: Path) -> str | None:
@@ -44,7 +44,7 @@ def recipe_fingerprint(config) -> str:
     params["memory_target"] = _service_target(config.redis_url)
     params["assets"] = {name: _asset_sha(getattr(config, name)) for name in _ASSETS}
     params["resource_paths"] = {name: str(getattr(config, name)) for name in (
-        "chroma_path", "qwen_python", "qwen_model_dir", "tokenizer_path", "semantic_model_path",
+        "chroma_path", "qwen_python", "qwen_model_dir",
     )}
     params["format"] = "retail-workflow:1/langgraph:1.2.16/sqlite-saver:3.1.2"
     return hashlib.sha256(json.dumps(params, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

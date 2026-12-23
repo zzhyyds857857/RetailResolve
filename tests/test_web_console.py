@@ -215,7 +215,8 @@ def web_mcp_runtime(tmp_path, monkeypatch):
             self.closed = True
 
     monkeypatch.setattr(stdio, "_create_platform_compatible_process", track_process)
-    monkeypatch.setattr(web_console, "asset_paths", lambda: (cfg.SEED_PATH, cfg.POLICY_PATH))
+    from api import web_core
+    monkeypatch.setattr(web_core, "asset_paths", lambda: (cfg.SEED_PATH, cfg.POLICY_PATH))
     monkeypatch.setenv("LLM_MODEL", "scripted")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-test-key")
 
@@ -373,7 +374,8 @@ def test_web_shutdown_joins_active_sse_and_releases_resources(web_mcp_runtime, m
 def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypatch, caplog, authorize_http):
     manager, runtimes, processes = web_mcp_runtime
     app = web_console.create_app(manager)
-    monkeypatch.setattr(web_console, "MAX_SESSIONS", 1)
+    from api import web_core
+    monkeypatch.setattr(web_core, "MAX_SESSIONS", 1)
     settings = {"mode": "single", "language": "en"}
     path = "/api/web/sessions"
 
@@ -427,8 +429,9 @@ def test_web_closing_runtime_keeps_capacity_until_exit(web_mcp_runtime, monkeypa
 def test_replay_index_uses_verified_model_metadata_and_keeps_jsonl(tmp_path, monkeypatch, authorize_http):
     builtins = tmp_path / "builtin"
     builtins.mkdir()
-    monkeypatch.setattr(web_console, "BUILTIN_REPLAYS", builtins)
-    monkeypatch.setattr(web_console, "PUBLIC_REPLAYS", {"sample"})
+    from api import web_core
+    monkeypatch.setattr(web_core, "BUILTIN_REPLAYS", builtins)
+    monkeypatch.setattr(web_core, "PUBLIC_REPLAYS", {"sample"})
     events = [
         {"type": "session", "mode": "multi"},
         {"type": "turn_start", "turn": 1},

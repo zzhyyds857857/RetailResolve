@@ -23,17 +23,6 @@ from agents.agent_orchestrator import (
     BaseAgent,
     Request,
 )
-from agents.retail_support import (
-    MAX_HANDOFF_CHARS,
-    SUPPORT_CONTEXT_LIMIT,
-    SUPPORT_STATE_ERROR,
-    SupportAnalysis,
-    analyze_message,
-    analyze_v2_support_turn,
-    build_support_packet,
-    looks_dependent_continuation,
-    update_support_record,
-)
 from agents.retail_tools import RETAIL_READ_ONLY_TOOLS, retail_tool_scope, retail_tools
 from agents.retail_hooks import single_agent_hooks
 from agents.retail_refund_facts import order_ids as refund_order_ids, refund_query, render_refund
@@ -178,10 +167,7 @@ class RetailAgent(BaseAgent):
         self.profile = replace(self.profile, tool_scope=scope)
 
     def _tools_for_request(self, req: Request):
-        tools = super()._tools_for_request(req)
-        if req.retail_policy_topic:
-            return {name: tool for name, tool in tools.items() if name == "search_knowledge_base"}
-        return tools
+        return super()._tools_for_request(req)
 
     def _build_system_prompt(self, req: Request) -> str:
         prompt = super()._build_system_prompt(req)
@@ -290,7 +276,6 @@ class RetailService:
         max_context_chars: int = 12000,
         language: Optional[str] = None,
         support_enabled: bool = False,
-        support_max_chars: int = MAX_HANDOFF_CHARS,
         support_v2: bool = False,
         workflow_mode: str = "legacy",
         checkpoint_path: Optional[str | Path] = None,
@@ -301,11 +286,8 @@ class RetailService:
         confirmation_model: str = "",
         context_engine: Any = None,
         skill_library: Any = None,
-        fact_client: Any = None,
         publish_revision: bool = False,
         plan_client: Any = None,
-        adaptive_rag: bool = False,
-        task_facts_mode: str = "per_turn",
         memory_recall: str = "legacy",
         public_client: Any = None,
     ):
@@ -314,10 +296,6 @@ class RetailService:
         self.plan_client = plan_client
         # 发布前校验并让模型修订一次；关闭时只由发布守卫替换（对照）。
         self.publish_revision = bool(publish_revision)
-        self.adaptive_rag = adaptive_rag
-        # 为空时不维护事实账本（消融对照）。
-        self.fact_client = fact_client
-        self.task_facts_mode = task_facts_mode
         self.memory_recall = memory_recall
         self.skill_library = skill_library
         # 为空时沿用两轮可见窗口（消融对照）；否则由完整消息日志编排上下文。
@@ -344,7 +322,6 @@ class RetailService:
         self.max_message_chars = max(1, int(max_message_chars))
         self.max_context_chars = max(1, int(max_context_chars))
         self.support_enabled = bool(support_enabled)
-        self.support_max_chars = max(1000, int(support_max_chars))
         self.support_v2 = support_v2
         self._turn_locks: Dict[tuple[str, str], asyncio.Lock] = {}
         self._traces: Dict[str, Dict[str, Any]] = {}
@@ -425,36 +402,6 @@ class RetailService:
         if decisions is not None:
             self.store.record_confirmation_decisions(client_user_id, conv_id, turn, decisions, "classifier")
 
-    async def _update_facts(self, message, client_user_id, conv_id, turn) -> Dict[str, Any]:
-        """抽取本轮用户陈述的事实增量并校验引用后记账；同一轮只处理一次。"""
-        if self.fact_client is None:
-            return {}
-        from memory.task_facts import apply_ops, extract, is_social_turn
-
-        facts, processed = self.store.task_facts(client_user_id, conv_id)
-        if processed >= turn:
-            return {"skipped": "already_processed"}
-        trigger = "per_turn"
-        if self.task_facts_mode == "event_driven":
-            if is_social_turn(message):
-                self.store.save_task_facts(client_user_id, conv_id, facts, turn)
-                live_events.emit("check", "task_facts_trigger", decision="safe_skip")
-                return {"skipped": "no_fact_change", "trigger": "standalone_social"}
-            trigger = "conservative_fallback"
-        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
-        previous = next((h["content"] for h in reversed(history) if h.get("role") == "assistant"), "")
-        with live_events.span("step", "task_facts") as live:
-            ops = await extract(self.fact_client, self.confirmation_model, facts, previous, message)
-            live.set(ops=ops, trigger=trigger)
-        if ops is None:
-            return {"error": "extraction_failed", "trigger": trigger}
-        out = apply_ops(facts, ops, message, turn)
-        live_events.emit("check", "task_facts_validate", accepted=out["accepted"], rejected=out["rejected"])
-        self.store.save_task_facts(client_user_id, conv_id, out["facts"], turn)
-        return {"status": "extracted", "trigger": trigger,
-                "accepted": [a["action"] for a in out["accepted"]],
-                "rejected": [r["reason"] for r in out["rejected"]]}
-
     async def _update_plan(
         self,
         message,
@@ -525,26 +472,6 @@ class RetailService:
         self.store.save_request_plan(client_user_id, conv_id, plan, processed)
         return plan
 
-    def _has_v2_policy_corpus(self) -> bool:
-        """Only USD Knowledge V2 includes RRV2.POL/FAQ segments; Lite and cn-v1 use fixed policy prompts."""
-        from mcp_tools import retail_market
-        from agents.retail_tools import RetailV2KnowledgeTool
-
-        if retail_market.CN or self.agent is None:
-            return False
-        orchestrator = getattr(self.agent, "orchestrator", None)
-        if orchestrator is not None:
-            pool = getattr(orchestrator, "_pool", {}) or {}
-            for ag in pool.values():
-                getter = getattr(ag, "get_tools", None)
-                if callable(getter) and isinstance((getter() or {}).get("search_knowledge_base"), RetailV2KnowledgeTool):
-                    return True
-            return False
-        getter = getattr(self.agent, "get_tools", None)
-        if callable(getter):
-            return isinstance((getter() or {}).get("search_knowledge_base"), RetailV2KnowledgeTool)
-        return False
-
     async def _prepare_turn(self, message, client_user_id, conv_id):
         t0 = time.monotonic()
         # 进程重启后仍从真实会话事件末尾开始，不能重用历史成功。
@@ -576,11 +503,10 @@ class RetailService:
             if bound_user_id and not pending_before and withdrawal is None else None
         )
         pending_brief = self._pending_brief(pending_before)
-        # 确认判定、事实抽取与请求清单互不依赖，并行执行以免增加轮延迟。
-        _, facts_update, plan_update = await asyncio.gather(
+        # 确认判定与请求清单互不依赖，并行执行以免增加轮延迟。
+        _, plan_update = await asyncio.gather(
             self._judge_confirmations(message, client_user_id, conv_id, turn,
                                       [] if withdrawal is not None else pending_before),
-            self._update_facts(message, client_user_id, conv_id, turn),
             self._update_plan(
                 message, client_user_id, conv_id, turn, first_event_id,
                 pending_before=[] if withdrawal is not None else pending_before,
@@ -603,75 +529,8 @@ class RetailService:
                 if not pending_before:
                     support_blocked = True
 
-        if self.support_v2 and support_record and "v2_pairing_active" not in support_record:
-            # An existing legacy conversation may still have a return task, but its
-            # historical retrievals do not establish V2 pairing eligibility.
-            support_record = {**support_record, "v2_pairing_active": False,
-                              "suggestions": [], "retrieved_evidence": [], "taken_steps": []}
-        support_analyzer = analyze_v2_support_turn if self.support_v2 else analyze_message
-        analyzer_options = {}
-        from mcp_tools.retail_evidence import public_policy_topic
-
-        public_policy = (public_policy_topic(message) if self.language != "en"
-                         and query is None and withdrawal is None
-                         and self._has_v2_policy_corpus() else "")
-        if self.support_v2:
-            analyzer_options["policy_only"] = bool(public_policy)
-        analysis = (
-            support_analyzer(
-                message,
-                support_record,
-                bound_user_id,
-                has_pending=bool(pending_before),
-                **analyzer_options,
-            )
-            if self.support_enabled
-            else SupportAnalysis()
-        )
-        if support_blocked:
-            analysis = SupportAnalysis(scope_state="inactive")
-        # 取消、转排查或转人工时，先使未提交的待确认详情失效，避免旧详情
-        # 在流程退出后仍被下一轮确认提交。失败沿用显式支持状态错误。
-        if (
-            self.support_enabled
-            and not support_blocked
-            and withdrawal is None
-            and analysis.return_flow_action
-            in ("switch_to_troubleshooting", "human")
-            and pending_before
-        ):
-            try:
-                self.store.cancel_pending(
-                    client_user_id,
-                    conv_id,
-                    f"return_flow_{analysis.return_flow_action}",
-                )
-                pending_before = self.store.active_pending(
-                    client_user_id, conv_id
-                )
-                pending_brief = self._pending_brief(pending_before)
-            except SupportStateError as ex:
-                support_state_error = str(ex)
-                support_blocked = True
-                analysis = SupportAnalysis(scope_state="inactive")
-                logger.warning("取消待确认退货失败: %s", ex)
-        support_packet = None
-        if self.support_enabled and analysis.relevant and not support_blocked:
-            support_packet = build_support_packet(
-                support_record,
-                analysis,
-                message,
-                turn,
-                bound_user_id,
-                pending_brief,
-                max_chars=self.support_max_chars,
-            )
-
-        from core.retail_semantic_router import task_view, visible_history
-
         context_text = ""
-        memory_on_demand = self.memory_recall == "on_demand"
-        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False) or visible_history(support_record)
+        history = self.store.visible_history(client_user_id, conv_id, full_refund_reply=False)
         if self.memory is not None:
             try:
                 profile_access = (
@@ -679,21 +538,6 @@ class RetailService:
                      "profile_user_id": bound_user_id}
                     if self.product_runtime else {}
                 )
-                if memory_on_demand:
-                    from agents.retail_plan import open_goals
-                    from memory.task_facts import is_social_turn
-
-                    standalone_faq = message.strip().rstrip("?？") in {
-                        "你们支持哪些支付方式", "商店支持哪些支付方式",
-                        "What payment methods do you accept", "What payment methods does the store accept",
-                    }
-                    needs_history = (
-                        pending_brief or support_packet or support_blocked or plan_update.get("error")
-                        or (plan and open_goals(plan))
-                    )
-                    recall = bool(needs_history) or not (is_social_turn(message) or standalone_faq)
-                    profile_access["recall_episodic"] = recall
-                    live_events.emit("memory", "episodic_recall_decision", requested=recall)
                 memory_context = await self.memory.get_context(
                     client_user_id, conv_id, query=message, **profile_access
                 )
@@ -701,10 +545,7 @@ class RetailService:
                     live_events.emit("memory", "memory_read")
                     if getattr(memory_context, "user_profile", None):
                         live_events.emit("memory", "profile_read")
-                if memory_on_demand:
-                    context_text = memory_context.to_prompt_text(deduplicate=True)
-                else:
-                    context_text = memory_context.to_prompt_text()
+                context_text = memory_context.to_prompt_text()
                 # 普通对话也传入可见历史；摘要和画像不作为用户消息或确认授权。
                 recent = [
                     {"role": getattr(m.role, "value", m.role), "content": m.content[:300]}
@@ -712,7 +553,7 @@ class RetailService:
                     if getattr(m.role, "value", m.role) in ("user", "assistant")
                     and isinstance(m.content, str) and m.content.strip()
                 ]
-                history = (history or recent[-4:]) if memory_on_demand else (recent[-4:] or history)
+                history = recent[-4:] or history
                 if len(context_text) > self.max_context_chars:
                     context_text = (
                         "[较早上下文已截断]\n"
@@ -747,15 +588,13 @@ class RetailService:
             turn=turn,
             retail_user_id=bound_user_id,
             retail_pending=pending_brief,
-            retail_support=support_packet,
+            retail_support=None,
             retail_support_enabled=self.support_enabled,
             retail_support_blocked=support_blocked,
-            retail_policy_topic=public_policy,
+            retail_policy_topic="",
             history=history,
-            retail_task=task_view(support_packet or {
-                "current_state": {"stage": (support_record or {}).get("stage", "none")},
-                "return_flow": (support_record or {}).get("return_flow", {}),
-            }, pending_brief),
+            retail_task={"stage": "none", "flow_status": "idle", "awaiting": "", "action": "none",
+                         "pending": bool(pending_brief)},
         )
         if active_web is not None:
             request.request_id = active_web.request_id
@@ -787,9 +626,6 @@ class RetailService:
             request.retail_plan_check = check_plan_write
             if plan_update.get("error"):
                 live_events.emit("check", "request_plan_unavailable", turn=turn, reason=plan_update["error"])
-        if self.adaptive_rag:
-            from agents.retail_citations import protect_citations
-            request.retail_citation_guard = protect_citations
         if self.publish_revision and query is None:
             def publish_check(text, traces):
                 # Keep the existing revision trigger set. New checks run on the final reply only.
@@ -804,7 +640,8 @@ class RetailService:
                     language=self.language, session_events=session,
                     user_order_ids=self._user_order_ids(client_user_id, conv_id, message),
                     claim_order_ids=self._mentioned_order_ids(message),
-                    check_business_claims=False)
+                    check_business_claims=False,
+                    verified_citations=self._verified_citations(client_user_id, conv_id, support_record))
                 return list(checked.record.get("findings") or [])
 
             request.publish_check = publish_check
@@ -817,16 +654,10 @@ class RetailService:
                                      "pending_confirmation": pending_brief, "task": request.retail_task,
                                      "recent_events": [{"kind": e["event_type"], "order_id": e.get("order_id"),
                                                         "op_id": e.get("op_id")} for e in events_before[-6:]]}
-            if self.fact_client is not None:
-                from memory.task_facts import state_view
-
-                state["user_facts"] = state_view(self.store.task_facts(client_user_id, conv_id)[0])
             if plan is not None:
                 from agents.retail_plan import plan_view
 
                 state["requests"] = plan_view(plan)
-            if support_packet is not None:
-                state["support"] = support_packet
             if context_text:
                 state["memory"] = context_text
             user_content = engine.user_blocks(turn, state, message)
@@ -844,18 +675,8 @@ class RetailService:
                     # 主执行角色看到的附加块随本轮用户消息写入日志，使其下一轮前缀与本轮一致。
                     turn_extra[:] = extra
                 historical_states = []
-                public_candidates = {} if engine.adaptive else None
                 messages = engine.view(client_user_id, conv_id, user_content, tools.keys(), extra=extra,
-                                       historical_states=historical_states, public_candidates=public_candidates,
-                                       before_turn=turn - engine.keep_recent_turns,
-                                       memory_state=state if memory_on_demand and context_text else None)
-                if engine.adaptive or engine.soft_estimator is not None:
-                    from core.context_selection import select_request, selected_product
-
-                    product = selected_product(message, state, agent.agent_type.value) if engine.adaptive else None
-                    request.select_context = lambda payload: select_request(
-                        engine, payload, state, historical_states, public_candidates, product, engine.soft_estimator,
-                    )
+                                       historical_states=historical_states)
                 request.compact_context = lambda payload, project, ceiling: engine.compact_request(
                     payload, state, historical_states, project, ceiling)
                 return messages
@@ -876,12 +697,10 @@ class RetailService:
             "model_support": self.support_v2 and self.support_enabled,
             "support_state_error": support_state_error,
             "support_blocked": support_blocked,
-            "analysis": analysis,
             "request": request,
             "user_content": user_content,
             "turn_extra": turn_extra if engine is not None else [],
-            "compaction": {**compaction, **({"facts_update": facts_update} if facts_update else {}),
-                           **({"plan_update": plan_update} if plan_update else {})},
+            "compaction": {**compaction, **({"plan_update": plan_update} if plan_update else {})},
         }
 
     def _withdraw_pending(self, client_user_id, conv_id, op_ids, pending_before=()):
@@ -969,7 +788,6 @@ class RetailService:
         support_record = context["support_record"]
         support_state_error = context["support_state_error"]
         support_blocked = context["support_blocked"]
-        analysis = context["analysis"]
         request = context["request"]
         message = request.message
         client_user_id, conv_id = request.user_id, request.conv_id
@@ -1047,6 +865,7 @@ class RetailService:
             request_plan=plan,
             plan_update=plan_update,
             refund_reply=refund_reply,
+            verified_citations=self._verified_citations(client_user_id, conv_id, support_record),
         )
         focus = refund_reply.order_id if refund_reply is not None else self._verified_order_focus(
             message, current_bound_user, traces, guard_events)
@@ -1103,46 +922,6 @@ class RetailService:
         support_stage = ""
         support_limit = False
         support_to_publish = None
-        if (
-            self.support_enabled
-            and not support_blocked
-            and (analysis.scope_state == "active"
-                 or self.support_v2 and support_record is not None
-                 and support_record.get("v2_pairing_active") is True
-                 and analysis.pairing_scope_active is False)
-        ):
-            try:
-                pending_after = self.store.active_pending(
-                    client_user_id, conv_id
-                )
-                if self.support_v2:
-                    pending_after = [
-                        {**item, "status": "displayed"} if str(item.get("op_id")) in previews else item
-                        for item in pending_after
-                    ]
-                updated = update_support_record(
-                    support_record,
-                    analysis,
-                    message,
-                    turn,
-                    text,
-                    list(response.tool_traces or []),
-                    pending_after=pending_after,
-                    public_pairing=self.support_v2 and context.get("public_pairing_answer") == text,
-                )
-                if self.support_v2:
-                    support_to_publish = updated
-                else:
-                    self.store.save_support_state(client_user_id, conv_id, updated)
-                support_stage = str(updated.get("stage") or "")
-                support_limit = SUPPORT_CONTEXT_LIMIT in (
-                    updated.get("limit_flags") or []
-                )
-                support_record = updated
-            except SupportStateError as ex:
-                # 业务写入已完成时只报告支持记录失败，不回放任何业务动作。
-                support_state_error = str(ex)
-                logger.warning("支持记录保存失败: %s", ex)
         if support_state_error and not support_blocked:
             detail = ("" if refund_reply is not None else
                       f": {support_state_error}" if self.language == "en" else f"：{support_state_error}")
@@ -1190,10 +969,14 @@ class RetailService:
                 context["user_content"] + list(context.get("turn_extra") or []), request.transcript or [], text)
         if context.get("model_advice") and not support_state_error:
             from agents.public_pairing import published_case
-            from agents.retail_support import new_support_record
             if case := published_case(context, text):
-                support_to_publish = dict(support_record or new_support_record(turn), model_case=case,
-                                          v2_pairing_active=False, last_turn=turn)
+                support_to_publish = {
+                    **(support_record or {"format_version": 1}),
+                    "format_version": 1,
+                    "model_case": case,
+                    "last_turn": turn,
+                }
+                support_stage = "model_support"
         if support_to_publish is not None:
             try:
                 display_failed.extend(self.store.publish_turn(
@@ -1261,9 +1044,7 @@ class RetailService:
             role_traces=list(meta.get("role_traces") or []),
             semantic_routing=dict(request.retail_routing),
             support_enabled=self.support_enabled,
-            support_scope=(
-                analysis.scope_state if self.support_enabled else ""
-            ),
+            support_scope="active" if (self.support_enabled and support_stage) else "",
             support_stage=support_stage,
             support_state_error=support_state_error,
             support_context_limit=support_limit,
@@ -1286,6 +1067,39 @@ class RetailService:
         else:
             context["event"] = event
         return result
+
+    def _verified_citations(
+        self,
+        client_user_id: str,
+        conv_id: str,
+        support_record: Optional[Dict[str, Any]] = None,
+    ) -> set[str]:
+        """提取本会话历史工具回执及受限公开流已实际返回过的 RRCN 证据编号。"""
+        verified: set[str] = set()
+        model_case = (support_record or {}).get("model_case") if isinstance(support_record, dict) else None
+        if isinstance(model_case, dict):
+            for cid in model_case.get("suggested") or ():
+                if isinstance(cid, str) and cid.strip():
+                    verified.add(cid.strip().upper())
+        for row in self.store.conversation_log(client_user_id, conv_id):
+            if row.get("kind") != "tool_result":
+                continue
+            for block in row.get("content") or ():
+                if not isinstance(block, dict):
+                    continue
+                raw = block.get("content")
+                if not isinstance(raw, str) or "evidence_id" not in raw:
+                    continue
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(payload, dict) or not payload.get("success") or payload.get("degraded"):
+                    continue
+                for item in payload.get("results") or ():
+                    if isinstance(item, dict) and item.get("evidence_id") and not item.get("degraded"):
+                        verified.add(str(item["evidence_id"]).strip().upper())
+        return verified
 
     def _loaded_skills(self, client_user_id, conv_id) -> List[str]:
         """本会话此前成功加载过的 Skill；只来自消息日志中的真实工具结果。"""

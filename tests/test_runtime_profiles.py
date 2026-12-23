@@ -28,12 +28,11 @@ def test_product_profiles_cover_fixed_capabilities_and_explicit_options(monkeypa
     assert (lite.name, lite.agent_mode, lite.language) == ("lite", "multi", "zh")
     assert not lite.runtime_options()["enable_memory"] and not lite.runtime_options()["enable_knowledge"]
     monkeypatch.setenv("RETAIL_RUNTIME_PROFILE", "full")
-    monkeypatch.setenv("RETAIL_TASK_FACTS", "true")
     full = resolve_product_profile(agent_mode="single")
     options = full.runtime_options()
     assert options["enable_memory"] and options["enable_knowledge"] and options["support_enabled"]
-    assert options["knowledge_corpus"] == "retail-knowledge-v2"
-    assert options["task_facts"] and not options["profile_enabled"] and not options["semantic_routing"]
+    assert options["knowledge_corpus"] == "RR-CN-K2"
+    assert not options["profile_enabled"]
     assert options["agent_mode"] == "single"
     assert options["request_plan"] and options["publish_revision"]
     assert harness.PROFILES["legacy-single"].context_mode == "window"
@@ -48,7 +47,6 @@ def test_product_profiles_cover_fixed_capabilities_and_explicit_options(monkeypa
     ("lite", "RETAIL_PUBLISH_REVISION", "false"),
     ("lite", "RETAIL_WORKFLOW_MODE", "legacy"),
     ("lite", "RETAIL_PROFILE_ENABLED", "true"),
-    ("lite", "RETAIL_SEMANTIC_ROUTING", "true"),
 ])
 def test_incompatible_legacy_settings_are_diagnosed(monkeypatch, name, key, value):
     monkeypatch.setenv(key, value)

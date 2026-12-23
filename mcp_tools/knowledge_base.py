@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import chromadb
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from mcp_tools.hybrid_retrieval import BM25Index, CANDIDATE_K, reciprocal_rank_fusion
-from mcp_tools.retail_knowledge_v2 import CORPUS_ID as V2_CORPUS_ID, collection_name as v2_collection_name
+from mcp_tools.model_knowledge import CORPUS_ID as MODEL_CORPUS_ID, collection_name as corpus_collection_name
 
 logger = logging.getLogger(__name__)
 
@@ -114,10 +114,10 @@ class KnowledgeBase:
         metadata = {"description": "OrderWeave RAG 知识库"}
         if v2_corpus_sha is not None:
             encoder_key = identity or _minilm_cache_identity()
-            self._collection_name = v2_collection_name(self._collection_name, v2_corpus_sha, encoder_key)
-            metadata.update(corpus_id=V2_CORPUS_ID, corpus_sha256=v2_corpus_sha, embedding_identity=encoder_key)
-        elif self._collection_name.startswith("rr-knowledge-v2-"):
-            raise ValueError("rr-knowledge-v2- 集合名由 Knowledge V2 保留")
+            self._collection_name = corpus_collection_name(self._collection_name, v2_corpus_sha, encoder_key)
+            metadata.update(corpus_id=MODEL_CORPUS_ID, corpus_sha256=v2_corpus_sha, embedding_identity=encoder_key)
+        elif self._collection_name.startswith(("rr-knowledge-v2-", "rr-cn-k2-")):
+            raise ValueError("rr-cn-k2- / rr-knowledge-v2- 集合名由受控语料保留")
         if identity:
             self._collection_name += embedding_function.collection_suffix
             if len(self._collection_name) > 63:
@@ -152,7 +152,7 @@ class KnowledgeBase:
             stored_metadata.get(key) != metadata[key]
             for key in ("corpus_id", "corpus_sha256", "embedding_identity")
         ):
-            raise RuntimeError("已有集合的 Knowledge V2 语料或 Embedding 身份不符")
+            raise RuntimeError("已有集合的语料或 Embedding 身份不符")
         if identity and stored_metadata.get("embedding_identity") != identity:
             raise RuntimeError("已有集合的 Embedding 身份不符，拒绝读写且不会自动清理")
 

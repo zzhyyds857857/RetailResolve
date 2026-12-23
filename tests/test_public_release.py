@@ -99,15 +99,13 @@ def test_optional_retail_configuration_without_legacy_switch(monkeypatch):
         "RETAIL_ENABLE_MEMORY": "true",
         "RETAIL_ENABLE_KNOWLEDGE": "true",
         "RETAIL_PROFILE_ENABLED": "true",
-        "RETAIL_TASK_FACTS": "true",
-        "RETAIL_SEMANTIC_ROUTING": "true",
         "RETAIL_SUPPORT_ENABLED": "true",
     }.items():
         monkeypatch.setenv(key, value)
     config = RetailRuntimeConfig.from_env()
     assert config.agent_mode == "single"
     assert config.enable_memory and config.enable_knowledge and config.profile_enabled
-    assert config.task_facts and config.semantic_routing and config.support_enabled
+    assert config.support_enabled
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows内存接口")

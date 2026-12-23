@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-from mcp_tools.retail_knowledge_v2 import CORPUS_ID
+from mcp_tools.model_knowledge import CORPUS_ID
 
 
 class ProfileError(RuntimeError):
@@ -24,11 +24,8 @@ class ProductProfile:
     name: str
     agent_mode: str
     language: str
-    task_facts: bool
     profile_enabled: bool
-    semantic_routing: bool
     retrieval_strategy: str = "relevance"
-    task_facts_mode: str = "per_turn"
 
     @property
     def full(self) -> bool:
@@ -43,9 +40,7 @@ class ProductProfile:
             "knowledge_corpus": CORPUS_ID if self.full else "",
             "embedding_model": "qwen", "retrieval_mode": "hybrid",
             "reranker_model": "qwen", "retrieval_strategy": self.retrieval_strategy,
-            "task_facts": self.task_facts, "task_facts_mode": self.task_facts_mode,
             "profile_enabled": self.profile_enabled,
-            "semantic_routing": self.semantic_routing,
         }
 
 
@@ -64,15 +59,6 @@ def _flag(key: str) -> bool | None:
     return _BOOL.get(value)
 
 
-def task_facts_setting() -> tuple[bool, str]:
-    value = _text("RETAIL_TASK_FACTS")
-    if value == "event_driven":
-        return True, value
-    if value == "per_turn":
-        return True, value
-    return bool(_flag("RETAIL_TASK_FACTS")), "per_turn"
-
-
 def resolve_product_profile(
     *, name: str | None = None, agent_mode: str | None = None, language: str | None = None
 ) -> ProductProfile:
@@ -86,16 +72,15 @@ def resolve_product_profile(
     if language not in {"zh", "en"}:
         raise ProfileError("RETAIL_LANGUAGE 应设置为 zh 或 en。")
     if name == "full" and language != "zh":
-        raise ProfileError("Full 使用中文 Knowledge V2，请选择中文。英文会话可用 Lite。")
+        raise ProfileError("Full 使用中文 RR-CN-K2 排障语料，请选择中文。英文会话可用 Lite。")
 
     retrieval = _text("RETAIL_RETRIEVAL_STRATEGY") if name == "full" else ""
-    if retrieval not in {"", "relevance", "adaptive"}:
-        raise ProfileError("Full RETAIL_RETRIEVAL_STRATEGY 只支持 relevance 或 adaptive。")
-    task_facts, task_facts_mode = task_facts_setting()
+    if retrieval not in {"", "relevance"}:
+        raise ProfileError("Full RETAIL_RETRIEVAL_STRATEGY 只支持 relevance。")
     profile = ProductProfile(
         name, agent_mode, language,
-        task_facts, bool(_flag("RETAIL_PROFILE_ENABLED")),
-        bool(_flag("RETAIL_SEMANTIC_ROUTING")), retrieval or "relevance", task_facts_mode,
+        bool(_flag("RETAIL_PROFILE_ENABLED")),
+        retrieval or "relevance",
     )
     required_flags = {
         "RETAIL_REQUEST_PLAN": True,
@@ -125,6 +110,4 @@ def resolve_product_profile(
         )
     if profile.profile_enabled and not profile.full:
         raise ProfileError("RETAIL_PROFILE_ENABLED 需要 Full Memory。")
-    if profile.semantic_routing and (not profile.full or profile.agent_mode != "multi"):
-        raise ProfileError("RETAIL_SEMANTIC_ROUTING 需要中文 Full Multi Agent。")
     return profile

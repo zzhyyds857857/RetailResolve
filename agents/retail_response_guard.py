@@ -53,6 +53,7 @@ _HANDOFF = re.compile(
 )
 _IDENTITY = re.compile(r"身份.{0,5}(?:已核实|已验证|核对成功)|已.{0,4}(?:核实|验证).{0,4}身份|identity.{0,10}(?:verified|confirmed)", re.I)
 _ORDER_ID = re.compile(r"#?W\d+", re.I)
+_RRCN_CITATION = re.compile(r"(?<![\w.])RRCN\.[A-Z0-9_.-]+", re.I | re.ASCII)
 _STATUS = re.compile(r"(?:订单状态|order status)\s*(?:[:：]|为|是)\s*([^\n，。.,;；]+)", re.I)
 _AMOUNT = re.compile(r"(?:预计申请金额|预计退款金额|estimated refund amount)\s*[:：为是]?\s*[¥￥$]?\s*(\d[\d,]*(?:\.\d+)?)", re.I)
 
@@ -439,6 +440,7 @@ def constrain_response(
     request_plan: dict[str, Any] | None = None,
     plan_update: dict[str, Any] | None = None,
     refund_reply: RefundPublication | None = None,
+    verified_citations: set[str] | None = None,
 ) -> GuardedResponse:
     """输入仅限服务层选出的同会话本轮事实；开放语义仍需独立复核。"""
     started = time.perf_counter()
@@ -760,6 +762,21 @@ def constrain_response(
             _order_id(p["order_id"]) for p in pending_before + pending_after if p.get("order_id")
         })
         text = _check_business_claims(text, orders, events, history, context_ids, english, findings)
+    if not blocks:
+        cited_rrcn = [m.group().rstrip(".").upper() for m in _RRCN_CITATION.finditer(text)]
+        if cited_rrcn:
+            verified_rrcn: set[str] = {str(cid).upper() for cid in (verified_citations or ()) if cid}
+            for trace in traces:
+                if trace.get("tool_name") == "search_knowledge_base" and _ok(trace):
+                    res = trace.get("result") or {}
+                    if not res.get("degraded"):
+                        for item in res.get("results") or ():
+                            if isinstance(item, dict) and item.get("evidence_id") and not item.get("degraded"):
+                                verified_rrcn.add(str(item["evidence_id"]).upper())
+            if any(cid not in verified_rrcn for cid in cited_rrcn):
+                findings.append("unverified_citation")
+                text = ("The available evidence does not verify the cited knowledge reference."
+                        if english else "本轮未检索到可核实上述知识编号的公开证据。")
     if blocks:
         text = "\n\n".join(blocks)
     else:

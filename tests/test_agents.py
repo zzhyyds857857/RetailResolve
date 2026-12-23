@@ -91,29 +91,19 @@ def test_routing_decision_can_target_escalation_pool():
     assert not decision.multi_agent
 
 
-@pytest.mark.parametrize("semantic_mode", ["local", "rejected", "disabled"])
-def test_retail_role_selection_after_intent(semantic_mode):
+def test_retail_role_selection_after_intent():
     from core.intent_recognizer import IntentRecognizer
-    from core.retail_semantic_router import LABEL_ROLES, QUICK_LABELS
 
     intent_client = FakeClient()
     recognizer = IntentRecognizer(client=intent_client, model="scripted", language="zh")
-
-    def classify(message, history, state):
-        if semantic_mode == "local" and label in QUICK_LABELS:
-            return {"path": "local", "intent": label, "role": LABEL_ROLES[label], "score": 0.99}
-        return {"path": "llm", "reason": "uncertain"}
-
-    router = None if semantic_mode == "disabled" else SimpleNamespace(classify=classify)
     orchestrator = AgentOrchestrator(
         model="scripted", client=FakeClient(), intent_recognizer=recognizer,
-        language="zh", retail_support_enabled=True, retail_semantic_router=router,
+        language="zh", retail_support_enabled=True,
         retail_role_classes={"general": RetailGeneralAgent, "technical": RetailTechnicalAgent,
                              "billing": RetailBillingAgent, "escalation": RetailEscalationAgent},
     )
 
     async def run():
-        nonlocal label
         for message, label, expected in (
             ("商品 ID 9924732112 的型号是 X500 吗？支持哪些规格？", "query", AgentType.TECHNICAL),
             ("这款无线耳机兼容哪些蓝牙版本？", "query", AgentType.TECHNICAL),
@@ -129,27 +119,17 @@ def test_retail_role_selection_after_intent(semantic_mode):
                 {"intent": label, "confidence": 0.99, "reasoning": "scripted"}
             ))])
             req = Request(message, "user", "conversation")
-            before = len(intent_client.calls)
             decision = await orchestrator.prepare_route(req)
-            expected_local = semantic_mode == "local" and label in QUICK_LABELS
-            assert len(intent_client.calls) - before == (0 if expected_local else 1)
-            assert req.retail_routing.get("path", "llm") == ("local" if expected_local else "llm")
             assert req.intent.value == label
             assert decision.primary_agent is expected and not decision.supporting_agents, message
 
         before = len(intent_client.calls)
-        support = {"enabled": True, "scope_state": "active", "current_demand": {"kind": "troubleshooting"}}
-        req = Request("无线耳机蓝牙搜不到。", "user", "conversation", retail_support=support)
-        decision = await orchestrator.prepare_route(req)
-        assert decision.primary_agent is AgentType.TECHNICAL and not decision.supporting_agents
-        assert req.retail_routing["path"] == "rule"
-
         req = Request("请转人工客服", "user", "conversation")
         decision = await orchestrator.prepare_route(req)
         assert decision.primary_agent is AgentType.ESCALATION and not decision.supporting_agents
+        assert req.retail_routing["path"] == "rule"
 
-        support["return_flow"] = {"status": "awaiting_confirmation", "action": "provide_info"}
-        req = Request("确认按展示的退货详情执行。", "user", "conversation", retail_support=support,
+        req = Request("确认按展示的退货详情执行。", "user", "conversation",
                       retail_pending=[{"confirmation_approved": True}])
         decision = await orchestrator.prepare_route(req)
         assert decision.primary_agent is AgentType.BILLING and not decision.supporting_agents
@@ -158,7 +138,6 @@ def test_retail_role_selection_after_intent(semantic_mode):
 
         technical = orchestrator._best_agent(AgentType.TECHNICAL)
         technical.stats.monitor_penalty = 0.95
-        label = "query"
         intent_client.response = SimpleNamespace(content=[SimpleNamespace(
             type="text", text='{"intent":"query","confidence":0.99,"reasoning":"scripted"}'
         )])
@@ -166,7 +145,6 @@ def test_retail_role_selection_after_intent(semantic_mode):
         assert decision.primary_agent is AgentType.GENERAL
         assert "monitor_fallback=[technical]" in decision.reason
 
-    label = ""
     asyncio.run(run())
 
 
@@ -762,27 +740,13 @@ def test_guard_preserves_verified_compound_reply_for_different_operation_kinds()
     assert guarded.record["findings"] == []
 
 
-def test_support_return_order_lookup_requires_target_or_user_locating_request():
+def test_technical_role_keeps_public_product_tools_only():
     from agents.agent_orchestrator import Request
-    from agents.retail_multi_agent import RetailBillingAgent, RetailGeneralAgent, RetailTechnicalAgent
+    from agents.retail_multi_agent import RetailTechnicalAgent
 
     tools = {name: object() for name in ("get_user_details", "get_order_details", "find_user_id_by_email",
-                                        "get_product_details")}
-    request = Request(message="我的邮箱是test@example.com。", user_id="local", conv_id="session",
-                      retail_support={"return_flow": {"status": "active"}})
-    for role in (RetailBillingAgent, RetailGeneralAgent):
-        agent = role(None, "test", language="zh", support_enabled=True)
-        agent.set_shared_tools(tools)
-        assert set(agent._tools_for_request(request)) == {"find_user_id_by_email", "get_product_details"}
-        assert "请用户提供订单号" in agent._build_system_prompt(request)
-        request.history = [{"role": "assistant", "content": "我不知道订单号"}]
-        assert "get_order_details" not in agent._tools_for_request(request)
-        request.history = [{"role": "user", "content": "我不知道订单号，请帮我找订单。"}]
-        assert "get_order_details" in agent._tools_for_request(request)
-        request.history = []
-        request.message = "请核对订单 #W1234567。"
-        assert "get_order_details" in agent._tools_for_request(request)
-        request.message = "我的邮箱是test@example.com。"
+                                         "get_product_details")}
+    request = Request(message="请查询商品信息。", user_id="local", conv_id="session")
     technical = RetailTechnicalAgent(None, "test", language="zh", support_enabled=True)
     technical.set_shared_tools(tools)
     assert set(technical._tools_for_request(request)) == {"get_product_details"}

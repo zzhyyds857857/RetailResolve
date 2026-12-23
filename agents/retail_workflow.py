@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import json
+import re
 import time
 import uuid
 from contextvars import ContextVar
@@ -21,10 +22,28 @@ from langsmith import tracing_context
 
 from agents.agent_orchestrator import AgentResponse, AgentType, OrchestratorResult
 from agents.retail_handoff import RoleHandoff, RoleOutcome, build_role_handoff, role_outcome
-from agents.retail_support import analyze_message
 from mcp_tools.retail_domain import WRITE_KINDS
 from mcp_tools.retail_store import evaluate_confirmation
 from monitor import live_events
+
+_HUMAN_HANDOFF_RE = re.compile(
+    r"(?:转人工|找人工|联系人工|人工客服|真人客服|转接人工|转接客服|找真人|联系真人)"
+)
+_NEGATED_HUMAN_RE = re.compile(
+    r"(?:不想|不需要|不用|不要|别|不找|不转)(?:再|给我|帮我|转|找|要|联系){0,2}(?:人工|真人|转接|经理)"
+)
+_CANCEL_PENDING_RE = re.compile(
+    r"(?:取消退货|不退了|不要退了|不用退了|放弃退货|撤回退货|不申请退货|不办退货|不换了|不要换了|取消申请|撤回申请)"
+)
+
+
+def _wants_human_handoff(text: str) -> bool:
+    s = str(text or "")
+    return bool(_HUMAN_HANDOFF_RE.search(s)) and not bool(_NEGATED_HUMAN_RE.search(s))
+
+
+def _wants_cancel_pending(text: str) -> bool:
+    return bool(_CANCEL_PENDING_RE.search(str(text or "")))
 
 
 # 字典的字段结构 这些字段不要求在每个字典中全部出现
@@ -224,10 +243,6 @@ class RetailWorkflow:
         elif orchestrator.should_fallback(req, AgentType(state["active_role"]), response) and orchestrator._best_agent(AgentType.GENERAL):
             call["failed_response"] = response
             return self._step(state, "handoff_role", next_role="general", phase="role_fallback")
-        if len(call["responses"]) < len(call["supporting"]) and getattr(orchestrator, "retail_support_enabled", False):
-            from agents.retail_support import merge_role_handoff
-            req.retail_support = merge_role_handoff(req.retail_support, state["active_role"],
-                call["decision"].primary_agent.value, req.turn, response)
         call["responses"].append(response)
         queue = state["role_queue"][1:]
         return self._step(state, "handoff_role", role_queue=queue,
@@ -276,15 +291,14 @@ class RetailWorkflow:
         route = "normal"
         # 如果存在待确认操作，则进一步判断用户本轮想做什么
         if pending:
-            analysis = context.get("analysis")
-            # 支持未启用时 Host 分析没有动作，中文仍按待办消息本身判定退出；英文不用关键词改道，
-            # 撤回或转人工由业务角色理解后调用工具，待确认详情不会因提到某个词被作废。
-            if analysis is not None and analysis.return_flow_action != "none":
-                action = analysis.return_flow_action
-            elif self.service.language == "en":
+            if self.service.language == "en":
                 action = "none"
+            elif _wants_cancel_pending(text):
+                action = "cancel"
+            elif _wants_human_handoff(text):
+                action = "human"
             else:
-                action = analyze_message(text, has_pending=True).return_flow_action
+                action = "none"
             call = self._call.get()
             # 无法确定撤回范围时优先澄清，不能把分类器批准当成继续执行的授权。
             decisions = [self.service.store.confirmation_decision(call["user"], call["conv"], context["turn"],

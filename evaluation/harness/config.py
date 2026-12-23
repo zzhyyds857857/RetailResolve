@@ -65,11 +65,9 @@ class Profile:
     thinking: str = "disabled"
     # window 为旧两轮窗口；compiled 为 S1 完整消息日志＋上下文编排。
     context_mode: str = "window"
-    # inline 为整份政策常驻；on_demand 为 S2b 按需 Skill。
+    # inline 为整份政策常驻；on_demand 为按需 Skill。
     skill_mode: str = "inline"
-    # S3 会话事实账本。
-    task_facts: bool = False
-    # S4 发布前校验与修订。
+    # 发布前校验与修订。
     publish_revision: bool = False
     # 会话请求清单（多动作规划核对）。
     request_plan: bool = False
@@ -89,9 +87,6 @@ PROFILES = {
                             publish_revision=True),
     "plan-multi": Profile("plan-multi", context_mode="compiled", skill_mode="on_demand", publish_revision=True,
                           request_plan=True),
-    "facts-multi": Profile("facts-multi", context_mode="compiled", skill_mode="on_demand", task_facts=True),
-    "facts-single": Profile("facts-single", agent_mode="single", context_mode="compiled", skill_mode="on_demand",
-                            task_facts=True),
 }
 
 

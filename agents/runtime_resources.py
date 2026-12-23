@@ -59,12 +59,11 @@ class PublicRetailResources:
             try:
                 material = runtime._knowledge_material(config, True)
             except Exception as ex:
-                raise ProfileError("Full 的公开 Knowledge V2 语料未通过校验。") from ex
+                raise ProfileError("Full 的公开 RR-CN-K2 语料未通过校验。") from ex
             key = (namespace, embedding_key, ranking_key, material[1], config.retrieval_mode)
             cached = self._indexes.get(key)
-            adaptive = config.retrieval_strategy == "adaptive"
             if cached is not None:
-                if not adaptive and ranking_key not in self._warmed_rankers:
+                if ranking_key not in self._warmed_rankers:
                     cached.reranker.score("模型预热", [{"content": "政策帮助"}])
                     self._warmed_rankers.add(ranking_key)
                 return cached
@@ -86,7 +85,7 @@ class PublicRetailResources:
                     staged[ranking_key] = reranker(python=python, model_path=ranking_path)
                 embedding = self._workers.get(embedding_key) or staged[embedding_key]
                 ranking = self._workers.get(ranking_key) or staged[ranking_key]
-                if not adaptive and ranking_key not in self._warmed_rankers:
+                if ranking_key not in self._warmed_rankers:
                     qwen_reranker.verify_model(ranking_path)
                     ranking.score("模型预热", [{"content": "政策帮助"}])
             except Exception as ex:
@@ -100,8 +99,7 @@ class PublicRetailResources:
 
             acquired = PublicKnowledge(embedding, ranking, index)
             self._workers.update(staged)
-            if not adaptive:
-                self._warmed_rankers.add(ranking_key)
+            self._warmed_rankers.add(ranking_key)
             self._indexes[key] = acquired
             return acquired
 

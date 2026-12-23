@@ -195,18 +195,6 @@ async def _run_tool_loop(
         return LoopResult(content, list(tools_used), list(tool_traces), knowledge_hits, ctx.spans)
 
     try:
-        if getattr(req, "retail_policy_topic", ""):
-            from agents.retail_citations import collect_policy_evidence
-
-            live_events.emit("stage", "searching_knowledge")
-            answer, evidence = await collect_policy_evidence(req, tools.get("search_knowledge_base"), agent_name)
-            for trace in evidence:
-                name = trace["tool_name"]
-                tool_traces.append(trace)
-                tools_used.append(name)
-                observe_tool(name, trace["result_success"])
-                knowledge_hits += agent._knowledge_hit_count(name, trace["result"])
-            return result(answer)
         # 开始循环调用 LLM
         for _ in range(max_rounds):
             request: Dict[str, Any] = {
@@ -228,11 +216,6 @@ async def _run_tool_loop(
                 if compaction:
                     ctx.spans.append({"kind": "context_compaction", **compaction})
                     live_events.emit("context", "request_compaction", **compaction)
-            select = getattr(req, "select_context", None)
-            if select is not None and agent_name != "technical":
-                choice = await asyncio.to_thread(select, request)
-                ctx.spans.append({"kind": "context_selection", **choice})
-                live_events.emit("context", "task_selection", **choice)
             _dump_request(request, agent_name)
             t0 = time.monotonic()
             resp = await agent._client.messages.create(**request)
@@ -255,12 +238,6 @@ async def _run_tool_loop(
                     messages.append({"role": "assistant", "content": [{"type": "text", "text": draft or "(empty)"}]})
                     messages.append({"role": "user", "content": [{"type": "text", "text": feedback}]})
                     continue
-                citation_guard = getattr(req, "retail_citation_guard", None)
-                if citation_guard is not None:
-                    draft, reason = citation_guard(draft, req, tool_traces, role=agent_name,
-                                                   language=agent.language)
-                    if reason:
-                        ctx.spans.append({"kind": "citation_guard", "agent": agent_name, "reason": reason})
                 return result(draft)
 
             assistant_blocks = plain_blocks(resp.content)

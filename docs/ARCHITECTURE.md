@@ -4,12 +4,12 @@
 
 ## 5 分钟读懂正式主链路（`cn-v1` + PostgreSQL + Full）
 
-仓库同时保留了历史实验与兼容分支（USD / SQLite / `RRV2` / `adaptive` / `semantic_routing`）。若希望快速浏览当前线上（`:8081`）实际运行的正式主链路，按以下 12 个入口文件自顶向下阅读即可：
+仓库已移除历史实验开关（T17 `retail_support`、USD V2 语料、`adaptive_retrieval`、`task_facts`、`semantic_routing`、`context_selection` 与历史评测脚手架），聚焦唯一正式主线（PostgreSQL + Multi-Agent + `RR-CN-K2` + `on_demand` Skill + `compiled` Context），仅保留 SQLite `RetailStore` 与 `api/web_console.py` 作为离线测试与无密钥回放底座。按以下核心文件自顶向下阅读即可：
 
 | 层级 | 核心文件 | 职责边界 |
 | --- | --- | --- |
 | 消费端前端 | [web/src/Customer.tsx](../web/src/Customer.tsx) | 登录、会话列表、安全 SSE 进度/流式渲染、右侧白名单订单抽屉、确认/撤回交互 |
-| Web 与并发入口 | [api/postgres_web.py](../api/postgres_web.py) · [api/web_console.py](../api/web_console.py) | FastAPI 路由、Run/Attempt 幂等提交与断线回读、单会话执行锁、快照（`web_snapshots.py`）与回放加载（`web_replay_loader.py`） |
+| Web 与并发入口 | [api/postgres_web.py](../api/postgres_web.py) · [api/web_core.py](../api/web_core.py) · [api/web_console.py](../api/web_console.py) | 正式 PostgreSQL 入口与本地 SQLite/回放控制台平级复用 `web_core.py`（会话生命周期、SSE 回合执行、通用路由、快照 `web_snapshots.py`、回放 `web_replay_loader.py`） |
 | 认证与会话登记 | [api/auth.py](../api/auth.py) · [api/postgres_storage.py](../api/postgres_storage.py) | PBKDF2/Cookie 账号认证、授权客户白名单（`authorized_customer_ids`）、Run/Attempt 状态机持久化 |
 | 运行时装配 | [agents/retail_runtime.py](../agents/retail_runtime.py) · [agents/runtime_resources.py](../agents/runtime_resources.py) | Lite/Full 能力解析、预算账本、进程级 Qwen Embedding/Reranker 与公共 Chroma 索引复用 |
 | 回合与工作图 | [agents/retail_agent.py](../agents/retail_agent.py) · [agents/retail_workflow.py](../agents/retail_workflow.py) | 回合状态机、确认判定、Request Plan、LangGraph `AsyncPostgresSaver` 检查点与恢复节点 |
@@ -18,7 +18,7 @@
 | 业务事务与 MCP | [mcp_tools/postgres_retail_store.py](../mcp_tools/postgres_retail_store.py) · [mcp_tools/retail_domain.py](../mcp_tools/retail_domain.py) · [mcp_tools/retail_client.py](../mcp_tools/retail_client.py) | stdio MCP 子进程、两阶段预览/确认/撤回事务、订单行锁与版本号乐观校验 |
 | Hybrid RAG 与重排 | [mcp_tools/model_knowledge.py](../mcp_tools/model_knowledge.py) · [mcp_tools/hybrid_retrieval.py](../mcp_tools/hybrid_retrieval.py) · [mcp_tools/tool_manager.py](../mcp_tools/tool_manager.py) · [mcp_tools/qwen_reranker.py](../mcp_tools/qwen_reranker.py) | 192 条 `RR-CN-K2` 单型号 32 候选粗过滤、BM25 + Qwen3-Embedding 融合、锚定原问题的 `Qwen3-Reranker-0.6B` 与 `τ=0.50` 超纲拦截 |
 
-> 其余目录说明：`knowledge/retail_v2/` 与 `evaluation/p3*` 为历史 USD V2 兼容语料及实验脚本（仍在离线 CI 覆盖内，不参与 `cn-v1` 在线链路）；`evaluation/cn_retail_20/` 与 `evaluation/cn_rag_eval/` 为中文冻结评测基准。
+> 其余目录说明：`evaluation/cn_retail_20/` 与 `evaluation/cn_rag_eval/` 为现役中文冻结评测基准；历史 P2/P3/P4/P5/τ² 消融存档保留在 Git Tag `v1.9.0-pre-prune` 中。
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,7 @@ flowchart LR
 - stdio MCP 子进程使用同一沙箱业务数据库。模型的工具参数经过运行时和服务端核验。只读商品资料、客户私有数据和写工具分别受角色及身份约束。 [工具与事务](TOOL_SECURITY.md)
 - 已识别的退款事实查询在服务端汇合到确定性发布。目标来自绑定用户的可信订单，登记金额和渠道来自业务库。 [退款事实发布](TOOL_SECURITY.md#退款事实发布)
 - Redis 和 Chroma 为可选 Memory/知识路径提供存储。Profile 与 Task Facts 的更新和可见范围各有独立规则。 [上下文和记忆](AGENT_DESIGN.md#上下文与记忆) · [检索](RAG_DESIGN.md)
-- 客户 SSE 只接收经安全投影的进度与结果。临时文本与历史发布分离，见[消费者流式边界](CUSTOMER_STREAMING.md)。以下权限矩阵适用于旧版接口。 [账号和 API 权限矩阵](../SECURITY_V1_2.md#http-权限矩阵)
+- 客户 SSE 只接收经安全投影的进度与结果。临时文本与历史发布分离，见[消费者流式边界](CUSTOMER_STREAMING.md)，认证与路由权限见[账号认证与 HTTP 权限矩阵](TOOL_SECURITY.md#账号认证与-http-权限矩阵)。
 
 ### 兼容路径
 
@@ -147,6 +147,4 @@ MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以业务�
 
 ## 正式配置与评测边界
 
-当前产品验证范围见[评测收口](TESTING.md#pr-82-评测收口)。以下为历史 USD 对照。
-
-P5B 和 P5C 真实评测保留 Full 的 Multi Agent、LangGraph、既有 Memory 和 relevance RAG。SQLite 使用合成美元数据，身份和订单归属均由沙箱工具约束。银行结算、物流、邮件与生产认证处于本次验证范围之外。 [P5 实测](../evaluation/P5_RESULTS.md#p5b-真实批次结果)
+当前产品验证范围见 [CN-Retail-20 结果](../evaluation/CN_RETAIL_20_RESULTS.md) 与 [CN-RAG 消融结果](../evaluation/CN_RAG_ABLATION_RESULTS.md)。历史 USD/SQLite 阶段报告（P3–P5 / V4）已归档于 Git Tag `v1.9.0-pre-prune`。

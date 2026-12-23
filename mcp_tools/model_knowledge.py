@@ -45,9 +45,18 @@ _ROWS_BY_MODEL: dict[str, list[dict]] = {
 }
 
 
-def corpus(original):
-    rows = [r for r in original if r["scope"] == "earbuds_pairing"] + ROWS
+VERSION = "2.0.0"
+
+
+def corpus(original=None):
+    rows = list(ROWS)
     return rows, hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
+def collection_name(namespace: str, corpus_sha: str, embedding_identity: str) -> str:
+    """Separate releases, callers' namespaces, and encoders even with the same RETAIL_COLLECTION."""
+    key = hashlib.sha256(f"{CORPUS_ID}:{VERSION}:{corpus_sha}:{embedding_identity}:{namespace}".encode()).hexdigest()
+    return f"rr-cn-k2-{key[:28]}"
 
 
 def _normalize_model_text(message: str) -> str:

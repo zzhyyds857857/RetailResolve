@@ -15,9 +15,20 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional
 
-from memory.task_facts import quoted
 from mcp_tools.retail_domain import WRITE_KINDS
 from mcp_tools.retail_store import normalize_order_id
+
+
+def _norm_quote(text: str) -> str:
+    text = str(text or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    text = text.replace("‑", "-").replace("–", "-").replace("—", "-")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def quoted(quote: str, message: str) -> bool:
+    """引用逐字校验：只规范空白、大小写与引号／连字符的排版差异。"""
+    q = _norm_quote(quote)
+    return len(q) >= 2 and q in _norm_quote(message)
 
 logger = logging.getLogger(__name__)
 
