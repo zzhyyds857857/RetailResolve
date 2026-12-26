@@ -125,7 +125,7 @@ flowchart LR
     F --> G["后续确认与事务"]
 ```
 
-旧版 USD / V2 可选 Support 的资料范围是固定耳机与配对步骤；当前 `cn-v1` Full 通过 `RR-CN-K1` 覆盖 6 型号 30 段技术摘要（见[知识设计](RAG_DESIGN.md)）。最终 L3 实际覆盖排障、Hybrid/Rerank、证据引用、身份绑定、交接和目标订单读取。随后查询了固定场景白名单之外的同客户订单，评测在 MCP 转发前停止。图中的预览和执行是设计路径，最后一次补测未到达。 [检索](RAG_DESIGN.md) · [真实结果](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#2026-12-01-真实执行)
+当前 `cn-v1` Full 通过 `RR-CN-K2` 覆盖 6 型号共 192 条原创结构化排障文档（见[知识设计](RAG_DESIGN.md)），并由 `Technical` 只读角色完成检索与排查后交接给 `Billing` 执行订单核验与两阶段写确认（端到端闭环实测见 `CN-Retail-20` 中的 `C15–C17`）。早期 USD / V2 阶段 L3 历史记录保留于 [历史测试报告](https://github.com/zzhyyds857857/RetailResolve/blob/454f3e810e281a5fb6267177e853bcfc12cae17d/docs/TEST_REPORT.md#2026-12-01-真实执行)。
 
 ## 写入结果未知后的核对
 
@@ -148,3 +148,11 @@ MCP 连接异常与业务拒绝属于不同状态。发生歧义后应以业务�
 ## 正式配置与评测边界
 
 当前产品验证范围见 [CN-Retail-20 结果](../evaluation/CN_RETAIL_20_RESULTS.md) 与 [CN-RAG 消融结果](../evaluation/CN_RAG_ABLATION_RESULTS.md)。历史 USD/SQLite 阶段报告（P3–P5 / V4）已归档于 Git Tag `v1.9.0-pre-prune`。
+
+## 架构权衡与生产演进路线
+
+当前版本面向确定性可控的合成零售沙箱完成收口；若进一步向真实高并发生产环境演进，核心架构取舍与下一步改造边界如下：
+
+1. **确定性规则守卫 vs 开放域语义校验**：当前 [Response Guard](../agents/retail_response_guard.py) 与 [Request Plan](../agents/retail_plan.py) 在 7 类固定交易动作内采用零延迟正则与事务事件核验，换取了 `0` 违规底线与低成本；若扩展到更复杂的开放业务域，规则维护成本会上升，演进方向是收敛为配置化领域策略 Schema + 独立轻量校验模型（SLM）兜底。
+2. **Multi-Agent vs Single-Agent 权衡**：实测消融（[CN-Retail-20 消融](../evaluation/CN_RETAIL_20_RESULTS.md#1-历史消融核心结果2026-12-17k--1full--relevance66-条-rr-cn-k1)）表明，在 7 个工具的复杂度下，Single 在费用（`-16.9%`）与延迟（`-12.6%`）上更省；正式主线仍保留 4 角色 Multi-Agent，核心收益在于通过 `Technical` 物理工具白名单隔离将“排障检索”与“账户/订单写入”解耦，防止长上下文或提示注入跨越权限边界。
+3. **进程内本地重排向独立推理服务拆解**：当前 Full 模式的 `Qwen3-Embedding-0.6B` / `Qwen3-Reranker-0.6B` 以进程内 CPU Worker 运行（峰值 RSS ~3.85 GiB、精排均值 ~5.0 s），适合单机零外网复现但不利于多实例水平扩展；生产化应将其剥离为独立无状态推理服务（GPU / ONNX Runtime / 远程 Rerank API），并配套真实订单/支付/物流 Adapter 与多模型 `pass^k` 压力评测。

@@ -234,7 +234,7 @@ docs/          Architecture map, agent/RAG/security design, deployment guides & 
 
 - Sandbox only: no real payments, refund receipts, carriers or live support agents.
 - Controlled synthetic benchmarks only: overall production-scale live-model statistical accuracy remains `NOT_MEASURED`.
-- Public internet exposure (TLS/WAF), multi-instance Full scaling and high-QPS load testing (single local Qwen worker peaks around ~3.85 GiB RSS) remain unverified.
+- Public internet exposure (TLS/WAF), multi-instance Full scaling and high-QPS load testing (single local Qwen worker peaks around ~3.85 GiB RSS) remain unverified. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#架构权衡与生产演进路线) for architectural trade-offs and the production evolution roadmap.
 
 ## Credits and license
 

@@ -494,7 +494,7 @@ export function Chat({
                   rows={2}
                   maxLength={4000}
                   aria-label="输入消息"
-                  placeholder={turns.length ? "输入你的问题…" : "例如：Wireless Earbuds 蓝牙连接失败怎么办？"}
+                  placeholder={turns.length ? "输入你的问题…" : "例如：我的 HomePod mini 连电脑闪橙光怎么办？"}
                   value={r.draft}
                   onChange={(e) => draft(e.target.value)}
                   onKeyDown={(e) => {

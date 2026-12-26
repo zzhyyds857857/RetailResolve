@@ -69,7 +69,7 @@
 
 - **缺陷修复闭环**：修复 `CN-Retail-20` 暴露的两例互补缺陷——`C16`（Multi 复合句同时包含退货与到账追问时不再被 `external_refund` 裁掉写工具）与 `C11`（Single 对已绑定身份会话不再重复索要邮箱或姓名加邮编），并在 `b1` 实测暴露 `T07` 隐患后完成根因修复（`agents/tools.py` 透传 `original_query=req.message`，`mcp_tools/tool_manager.py` 将 `model_support` 精排与 `τ=0.50` 门禁始终锚定用户原问题，防止宽泛二次查询绕过超纲拦截）。
 - **`RR-CN-K2` 知识库与 `CN-RAG-72` 本地 Qwen 消融（0 API 费用）**：知识库由 66 条扩容至 **192 条**原创结构化中文文档（6 型号 × 32 条，保留全部 66 条 `RRCN.K1.*` ID，新增 126 条 `RRCN.K2.*` 高相似细分专题），去除故障正则硬剪枝改为单型号 32 候选粗过滤。在 `--network none` 容器内以真实本地 `Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B` 跑通 72 题 4 组消融：`Hybrid + Qwen3-Reranker (τ=0.50)` 取得最高 **Recall@1 `0.9630` (52/54)、Recall@3 `1.0000`、MRR@5 `0.9815`、NDCG@5 `0.9826`**、0% 跨型号泄漏、100% 未收录/歧义拒答（10/10）及 37.5% 同型号超纲拦截（3/8，0 误伤正例）。详见 [CN_RAG_ABLATION_RESULTS.md](../evaluation/CN_RAG_ABLATION_RESULTS.md)。
-- **9 题真模型定点端到端复验（一次性隔离 Full 栈，DeepSeek `deepseek-flash`，硬上限 ¥0.50）**：`b1`（`C16` + `C11` + `T01–T07`）8/9 通过并暴露 `T07` 二次宽泛查询隐患，修复后独立批次 `b2` 定点复验 `T07` 通过，实现 **9/9 闭环 PASS**；合计 **80/80 笔结算（`UNKNOWN = 0`）**、保守峰值账本 **¥0.18350536**，详见 [V150_LIVE_VALIDATION.md](../evaluation/V150_LIVE_VALIDATION.md)。**仅 9 题定点复验，不代表大规模线上统计准确率（仍为 `NOT_MEASURED`）**。
+- **9 题真模型定点端到端复验（一次性隔离 Full 栈，DeepSeek `deepseek-flash`，硬上限 ¥0.50）**：`b1`（`C16` + `C11` + `T01–T07`）8/9 通过并暴露 `T07` 二次宽泛查询隐患，修复后独立批次 `b2` 定点复验 `T07` 通过，实现 **9/9 闭环 PASS**；合计 **80/80 笔结算（`UNKNOWN = 0`）**、保守峰值账本 **¥0.18350536**，详见 Git Tag `v1.9.0-pre-prune` 中的 `evaluation/V150_LIVE_VALIDATION.md`。**仅 9 题定点复验，不代表大规模线上统计准确率（仍为 `NOT_MEASURED`）**。
 
 ## `v1.3.0` 工程打磨与 5 场景定向真实模型验证（`0cbfb44`，批次 `v1.2.2-live-targeted-b1`）
 
@@ -153,8 +153,8 @@
 
 ### D. 历史真实模型结果
 
-- [V4 Final](../evaluation/RESULTS.md#v4-final-合并结果) 在 `90bd4bf` 上使用旧版中文合成售后场景与 SQLite，12 类各 3 次，严格通过 33/36，11/12 类三次均通过。36 个有效会话共 105 轮，中断尝试单列。
-- [P5C](../evaluation/P5_RESULTS.md#p5c-真实定向结果) 在 `d2f76fe` 上使用中文 USD 零售沙箱与 SQLite，包含 Full Multi 和 Single 对照。9 个槽位含 1 个 Usage 冒烟及 8 个定向业务槽。自动评分 1 PASS、8 NEEDS_REVIEW，独立复核后 9/9 通过，业务共 29 轮。
+- **V4 Final**（完整报告归档于 Git Tag `v1.9.0-pre-prune` 中的 `evaluation/RESULTS.md`）在 `90bd4bf` 上使用旧版中文合成售后场景与 SQLite，12 类各 3 次，严格通过 33/36，11/12 类三次均通过。36 个有效会话共 105 轮，中断尝试单列。
+- **P5C**（完整报告归档于 Git Tag `v1.9.0-pre-prune` 中的 `evaluation/P5_RESULTS.md`）在 `d2f76fe` 上使用中文 USD 零售沙箱与 SQLite，包含 Full Multi 和 Single 对照。9 个槽位含 1 个 Usage 冒烟及 8 个定向业务槽。自动评分 1 PASS、8 NEEDS_REVIEW，独立复核后 9/9 通过，业务共 29 轮。
 
 历史结果仅适用于各自版本、场景与评分规则。以上自建场景均不代表官方中文 τ² 全量成绩。
 

@@ -65,7 +65,7 @@ uv run --locked uvicorn api.web_console:app --host 127.0.0.1 --port 8010 --worke
 3. 应用回退前启用默认拒绝的部署网关。旧进程只绑定内部接口，网关仅公开经核验的健康检查及 Auth 登录、Token、身份查询和注销。关闭旧 DELETE、归档、恢复、新建、释放、回合、业务直读、快照、诊断和旧录制。要保留客户历史，使用经验证的新版本只读服务；旧应用不写 #2A 会话。
 4. 同一维护窗口备份 Auth 数据库及整个会话卷。使用已关闭服务的完整卷或经验证的 SQLite backup，避免单独复制仍在使用的 WAL 主文件。先在隔离副本按相同路径恢复，核验权限、原会话、原线程、账本和安全锚点。应用或配置回退不自动覆盖持久数据。
 
-[冻结 PRD](archive/PR2A_SESSION_RECOVERY_PRD.md) · [分阶段验证记录](archive/PR2A_IMPLEMENTATION_EVIDENCE.md)
+> 历史 SQLite 会话恢复冻结 PRD 与分阶段验证记录已归档于 Git Tag `v1.9.0-pre-prune`（原 `docs/archive/PR2A_*`）。
 
 ## 准备 Full 资源
 
